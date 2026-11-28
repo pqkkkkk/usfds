@@ -127,6 +127,7 @@ class RuleStatus(StrEnum):
     DRAFT = "DRAFT"              
     ACTIVE = "ACTIVE"            
     INACTIVE = "INACTIVE"        
+    ARCHIVED = "ARCHIVED"        
 
 
 class ProjectStatus(StrEnum):

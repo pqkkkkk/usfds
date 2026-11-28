@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import { screen } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
+import { http, HttpResponse } from 'msw';
+import { API, server } from '@/test/server';
+import { renderWithProviders } from '@/test/renderWithProviders';
+import { TrainingRunDetailView } from './TrainingRunDetailView';
+
+describe('TrainingRunDetailView', () => {
+	const renderRunDetail = (runId: string) =>
+		renderWithProviders(
+			<Routes>
+				<Route path="/models/runs/:runId" element={<TrainingRunDetailView />} />
+			</Routes>,
+			{ initialEntries: [`/models/runs/${runId}`] }
+		);
+
+	it('test_training_run_detail_renders_task105_metrics_and_card_pr_curve', async () => {
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [{ project_id: 'proj-1', project_name: 'Project One', status: 'ACTIVE', created_at: '2026-11-28T00:00:00Z' }],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-105`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						run_id: 'run-105',
+						project_id: 'proj-1',
+						model_id: 'm1',
+						version_id: 'v1',
+						run_name: 'XGBoost TASK-105',
+						status: 'COMPLETED',
+						accuracy: 0.99,
+						precision_score: 0.78,
+						recall_score: 0.74,
+						f1_score: 0.76,
+						default_threshold: 0.5,
+						recommended_threshold: 0.42,
+						created_at: '2026-11-28T00:00:00Z',
+						custom_metrics: {
+							pr_auc: 0.8421,
+							roc_auc: 0.9512,
+							f2_score: 0.75,
+							mcc: 0.7123,
+							best_mcc: 0.7456,
+							precision_at_100: 0.82,
+							precision_at_0_2_recall: 0.9012,
+							auc_pr_card: 0.8765,
+							cp_at_100: 0.79,
+							precision_at_k: {
+								'50': { overall: 0.88, daily_avg: 0.84, days_evaluated: 5 },
+								'100': { overall: 0.82, daily_avg: 0.78, days_evaluated: 5 },
+								'200': { overall: 0.71, daily_avg: 0.69, days_evaluated: 5 },
+								'500': { overall: 0.52, daily_avg: 0.5, days_evaluated: 5 },
+							},
+							card_precision_at_k: {
+								'50': { overall: 0.86, daily_avg: 0.81, days_evaluated: 5 },
+								'100': { overall: 0.79, daily_avg: 0.75, days_evaluated: 5 },
+								'200': { overall: 0.66, daily_avg: 0.62, days_evaluated: 5 },
+								'500': { overall: 0.48, daily_avg: 0.45, days_evaluated: 5 },
+							},
+							card_metrics_meta: {
+								available: true,
+								card_column: 'card_id',
+								unique_cards: 1200,
+								fraud_cards: 90,
+							},
+							confusion_matrix: { tn: 900, fp: 10, fn: 12, tp: 78 },
+							threshold_tuning_grid: [
+								{ threshold: 0.42, precision: 0.8, recall: 0.78, f1_score: 0.79, f2_score: 0.78, accuracy: 0.99, mcc: 0.7456, tp: 80, fp: 8, fn: 10, tn: 902 },
+							],
+							recommended_thresholds: {
+								best_f1: { threshold: 0.42, precision: 0.8, recall: 0.78, f1_score: 0.79, f2_score: 0.78, accuracy: 0.99, mcc: 0.7456, tp: 80, fp: 8, fn: 10, tn: 902 },
+								best_f2: { threshold: 0.35, precision: 0.72, recall: 0.85, f1_score: 0.78, f2_score: 0.82, accuracy: 0.98, mcc: 0.72, tp: 85, fp: 15, fn: 5, tn: 895 },
+								best_mcc: { threshold: 0.42, precision: 0.8, recall: 0.78, f1_score: 0.79, f2_score: 0.78, accuracy: 0.99, mcc: 0.7456, tp: 80, fp: 8, fn: 10, tn: 902 },
+							},
+							roc_curve: { fpr: [0, 0.1, 1], tpr: [0, 0.8, 1] },
+							pr_curve: { precision: [1, 0.85, 0.1], recall: [0, 0.7, 1] },
+							pr_curve_card: { precision: [1, 0.89, 0.2], recall: [0, 0.75, 1] },
+						},
+					},
+				})
+			),
+			http.get(`${API}/v1/training/models/m1`, () =>
+				HttpResponse.json({ success: true, data: { model_id: 'm1', model_name: 'xgboost', display_name: 'XGBoost', execution_type: 'BUILTIN', created_at: '2026-11-28T00:00:00Z' } })
+			),
+			http.get(`${API}/v1/training/versions/v1`, () =>
+				HttpResponse.json({
+					success: true,
+					data: { version_id: 'v1', model_id: 'm1', semver: '1.0.0', artifact_uri: 'models/v1/model.joblib', decision_threshold: 0.42, status: 'DRAFT', registered_at: '2026-11-28T00:00:00Z' },
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-105/lineage`, () =>
+				HttpResponse.json({ success: true, data: { nodes: [], edges: [] } })
+			)
+		);
+
+		renderRunDetail('run-105');
+
+		expect((await screen.findAllByText('XGBoost TASK-105')).length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('Best MCC')).toBeInTheDocument();
+		expect(screen.getAllByText('0.7456').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('0.9012')).toBeInTheDocument();
+		expect(screen.getByText(/0\.8765/)).toBeInTheDocument();
+		expect(screen.getByText(/Best MCC \(0\.42\)/)).toBeInTheDocument();
+		expect(screen.getByText(/Đường cong PR theo Thẻ/)).toBeInTheDocument();
+		expect(screen.getByText(/card_id/)).toBeInTheDocument();
+		expect(screen.getByText('1,200')).toBeInTheDocument();
+		expect(screen.getByText('5')).toBeInTheDocument();
+		expect(screen.queryByText(/Youden J/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/Recall ≥ 90%/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/Phân bố điểm/)).not.toBeInTheDocument();
+	});
+
+	it('test_training_run_detail_legacy_run_shows_fallback_dashes', async () => {
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [{ project_id: 'proj-1', project_name: 'Project One', status: 'ACTIVE', created_at: '2026-11-28T00:00:00Z' }],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-legacy`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						run_id: 'run-legacy',
+						project_id: 'proj-1',
+						model_id: 'm1',
+						run_name: 'Legacy Run',
+						status: 'COMPLETED',
+						f1_score: 0.65,
+						created_at: '2026-11-20T00:00:00Z',
+						custom_metrics: {
+							pr_auc: 0.71,
+							roc_auc: 0.85,
+						},
+					},
+				})
+			),
+			http.get(`${API}/v1/training/models/m1`, () =>
+				HttpResponse.json({ success: true, data: { model_id: 'm1', model_name: 'random_forest', display_name: 'Random Forest', execution_type: 'BUILTIN', created_at: '2026-11-20T00:00:00Z' } })
+			),
+			http.get(`${API}/v1/training/runs/run-legacy/lineage`, () =>
+				HttpResponse.json({ success: true, data: { nodes: [], edges: [] } })
+			)
+		);
+
+		renderRunDetail('run-legacy');
+
+		expect((await screen.findAllByText('Legacy Run')).length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('Không có dữ liệu đường cong PR theo thẻ')).toBeInTheDocument();
+		expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(4);
+	});
+
+	it('test_training_run_detail_surfaces_api_error_cleanly', async () => {
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [{ project_id: 'proj-1', project_name: 'Project One', status: 'ACTIVE', created_at: '2026-11-28T00:00:00Z' }],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-missing`, () =>
+				HttpResponse.json({ detail: 'Training run không tồn tại' }, { status: 404 })
+			)
+		);
+
+		renderRunDetail('run-missing');
+
+		expect(await screen.findByText('Training run không tồn tại')).toBeInTheDocument();
+		expect(screen.getByText('Không thể tải kết quả huấn luyện')).toBeInTheDocument();
+	});
+});

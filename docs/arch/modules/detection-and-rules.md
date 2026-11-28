@@ -21,8 +21,8 @@
 
 - **`predictions.parquet`:** input columns + `model_score`, `fraud_probability`, `triggered_rules`, `triggered_rule_details`, `raw_attributes`, `rule_action`, `final_action`, `is_flagged`, `prediction`.
 - **Hybrid decision (`BR-DT-07`, `INV-013`):** `Rule REJECT` → `REJECT`; else `Rule REVIEW` or `(has_model and model_score >= score_threshold)` → `REVIEW`; else `ALLOW`. `is_flagged = 1` for `REJECT` / `REVIEW`.
-- **JsonLogic evaluation payload:** `BatchInferenceExecutor` exposes `mapped.*`, `enriched.*`, and `"model_score"` / `"model": {"score", "fraud_probability"}`. Backtest compiles `enriched.*` on the fly via `materialize_rule_enriched_features()` but does not inject `model_score`.
-- **Artifact dependency on module 3 (`C3`):** for model jobs, `InferenceService` looks for companion `fitted_feature_engineers.joblib` and `column_mapping.json` in the run folder first, then falls back to lineage `TrainingRun → RunDataset → DatasetArtifact`.
+- **JsonLogic evaluation payload & validation:** `BatchInferenceExecutor` exposes `mapped.*`, `enriched.*`, and `"model_score"` / `"model": {"score", "fraud_probability"}`; `RuleExecutor._build_payload` exposes `"model_score"` / `"model"` for dry-run parity. `validate_rule_condition` (`BR-PM-05`) accepts canonical mapped columns (bare and `mapped.*`/`mapped_features.*`) plus `model_score` / `model.score` / `model.fraud_probability`. <!-- [26-11-28] -->
+- **Artifact dependency on module 3 (`C3`):** for model jobs, `InferenceService` looks for `artifact_manifest.json`, companion `fitted_feature_engineers.joblib`, `fitted_pipeline.joblib`, and `column_mapping.json` in the run folder first, then falls back to lineage `TrainingRun → RunDataset → DatasetArtifact`. Single-pass FE computes `apply_domain_feature_engineers` once (`model_fe_df` + shallow copy `rule_fe_df`). <!-- [26-11-28] -->
 
 ## 4. State machine & critical flow
 
@@ -36,12 +36,11 @@ flowchart LR
     OUT -->|"post-completion\nbest effort"| WH["ProjectWarehouse\nwrite_job_facts()"]
 ```
 
-- **`RuleStatus`:** `DRAFT ↔ ACTIVE ↔ INACTIVE`.
+- **`RuleStatus`:** `DRAFT ↔ ACTIVE ↔ INACTIVE`; `DRAFT | INACTIVE → ARCHIVED` (soft-archive, read-only, hidden from default list; `DELETE`/`ARCHIVE` blocked with `409` if `ACTIVE` or active `use_rules=True` job exists). <!-- [26-11-28] -->
 - **`DetectionJobStatus`:** `PENDING → RUNNING → COMPLETED | FAILED | CANCELLED` (terminal immutable).
 
 ## 5. Known traps & code / spec map
 - Legacy `Deployment` / `Pipeline` flows (`online_inference`, `batch_inference`) still exist next to the current `start_detection_job` flow; `DetectionJob.deployment_id` temporarily stores `model_version_id`.
-- Rule validation checks field names against `raw_schema` while execution evaluates mapped / enriched / model fields — the two can disagree (`ISS-053`).
-- Open gaps: `ISS-049` (feature engineers applied twice for built-in models → `INV-007`), `ISS-002` (active rules can be deleted → `INV-011`).
+- Resolved `[26-11-28]`: `ISS-053` (canonical mapped + `model_score` rule validation & dry-run parity), `ISS-049` (single-pass FE in batch inference), `ISS-002` (`RuleStatus.ARCHIVED` soft-archive + `409` conflict guard). <!-- [26-11-28] -->
 - **Code:** `usfds-core/src/usfds_core/services/{inference,rule_engine}/`, `usfds-server/src/usfds_server/routers/{detection,rule}_router.py`, `usfds-worker/src/usfds_worker/handlers.py` (`handle_batch_inference`, `handle_rule_backtest`).
 - **Spec:** [`detection/inference/suc-spec.md`](../../features/detection/inference/suc-spec.md), [`detection/rule_management/suc-spec.md`](../../features/detection/rule_management/suc-spec.md), [`detection/user-flow-and-ui-design.md`](../../features/detection/user-flow-and-ui-design.md). <!-- [26-11-28] -->

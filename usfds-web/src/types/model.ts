@@ -77,7 +77,7 @@ export interface ModelVersionResponse {
 	registered_at: string;
 }
 
-import type { RecommendedThresholds } from './metrics';
+import type { CardMetricsMeta, PrecisionAtKEntry, RecommendedThresholds } from './metrics';
 
 export interface ConfusionMatrixData {
 	tn: number;
@@ -93,6 +93,7 @@ export interface ThresholdGridPoint {
 	f1_score: number;
 	f2_score: number;
 	accuracy: number;
+	mcc?: number;
 	tp: number;
 	fp: number;
 	fn: number;
@@ -110,26 +111,29 @@ export interface PrCurveData {
 	recall: number[];
 }
 
-export interface ScoreDistributionData {
-	bin_edges: number[];
-	legit_counts: number[];
-	fraud_counts: number[];
-}
-
 export interface TrainingCustomMetrics {
 	accuracy?: number;
 	precision?: number;
 	recall?: number;
 	f1_score?: number;
 	f2_score?: number;
+	mcc?: number;
+	best_mcc?: number;
 	roc_auc?: number | null;
 	pr_auc?: number | null;
+	precision_at_100?: number | null;
+	precision_at_0_2_recall?: number | null;
+	precision_at_k?: Record<string, PrecisionAtKEntry> | null;
+	auc_pr_card?: number | null;
+	cp_at_100?: number | null;
+	card_precision_at_k?: Record<string, PrecisionAtKEntry> | null;
+	card_metrics_meta?: CardMetricsMeta | null;
+	pr_curve_card?: PrCurveData | null;
 	confusion_matrix?: ConfusionMatrixData;
 	threshold_tuning_grid?: ThresholdGridPoint[];
 	recommended_thresholds?: RecommendedThresholds;
 	roc_curve?: RocCurveData | null;
 	pr_curve?: PrCurveData | null;
-	score_distribution?: ScoreDistributionData | null;
 	[key: string]: any;
 }
 
@@ -227,8 +231,10 @@ export interface ModelMetrics {
 	f1_score: number;
 	precision: number;
 	recall: number;
-	ks_statistic?: number;
-	inference_latency_ms?: number;
+	mcc?: number;
+	best_mcc?: number;
+	precision_at_100?: number | null;
+	cp_at_100?: number | null;
 }
 export interface ModelTrainingJob {
 	id: string;

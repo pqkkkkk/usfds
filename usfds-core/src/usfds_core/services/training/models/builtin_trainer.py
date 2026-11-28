@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import joblib
 import numpy as np
 import pandas as pd
@@ -12,7 +12,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from usfds_core.domain.schemas.preprocessing_config import NON_ML_COLUMNS, SystemColumn
 from usfds_core.domain.schemas.system_metadata import resolve_canonical_column
-from usfds_core.services.training.evaluators.metric_evaluator import MetricEvaluator
+from usfds_core.services.training.evaluators.metric_evaluator import MetricEvaluator, resolve_card_column
 from usfds_core.services.training.models.base_trainer import BaseTrainer
 from usfds_core.services.training.workspace import TrainingRunWorkspace
 
@@ -33,14 +33,27 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
         **kwargs,
     ) -> Dict[str, Any]:
         """Execute template training pipeline."""
+        non_ml_columns = kwargs.get("non_ml_columns")
         X_train_raw, y_train, X_eval_raw, y_eval = self._load_data(workspace, target_column)
-        preprocessor, X_train, X_eval = self._fit_and_transform_features(X_train_raw, X_eval_raw)
+        eval_card_ids, eval_card_col = self._extract_eval_card_ids(X_eval_raw)
+        eval_timestamps = self._extract_eval_timestamps(X_eval_raw)
+        preprocessor, X_train, X_eval = self._fit_and_transform_features(
+            X_train_raw, X_eval_raw, non_ml_columns=non_ml_columns
+        )
 
         logger.info(f"Training {self.__class__.__name__} on {len(X_train)} samples...")
         model = self._fit_model(X_train, y_train, hyperparameters)
 
         self._save_artifacts(workspace, model, preprocessor=preprocessor)
-        metrics = self._evaluate_and_save(workspace, model, X_eval, y_eval)
+        metrics = self._evaluate_and_save(
+            workspace,
+            model,
+            X_eval,
+            y_eval,
+            card_ids=eval_card_ids,
+            timestamps=eval_timestamps,
+            card_column=eval_card_col,
+        )
         return metrics
 
     @staticmethod
@@ -88,11 +101,15 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
         self,
         X_train: pd.DataFrame,
         X_eval: pd.DataFrame,
+        non_ml_columns: Optional[Iterable[str]] = None,
     ) -> Tuple[Any, pd.DataFrame, pd.DataFrame]:
         """Filter non-predictive identifiers/timestamps and apply model-owned encoding & scaling."""
+        effective_non_ml = {str(c).lower() for c in NON_ML_COLUMNS}
+        if non_ml_columns:
+            effective_non_ml.update(str(c).lower() for c in non_ml_columns if c)
         drop_cols = [
             c for c in X_train.columns
-            if str(c).lower() in NON_ML_COLUMNS
+            if str(c).lower() in effective_non_ml
             or pd.api.types.is_datetime64_any_dtype(X_train[c])
         ]
         X_tr = X_train.drop(columns=drop_cols, errors="ignore").copy()
@@ -138,12 +155,34 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
         X_ev_df = pd.DataFrame(X_ev_arr, columns=feature_names, index=X_ev.index)
         return preprocessor, X_tr_df, X_ev_df
 
+    @staticmethod
+    def _extract_eval_card_ids(df_eval: pd.DataFrame) -> Tuple[Optional[List[Any]], Optional[str]]:
+        card_col = resolve_card_column([str(c) for c in df_eval.columns])
+        if card_col is None:
+            return None, None
+        return df_eval[card_col].tolist(), card_col
+
+    @staticmethod
+    def _extract_eval_timestamps(df_eval: pd.DataFrame) -> Optional[List[Any]]:
+        preferred = ("timestamp", "transaction_time", "tx_time", "event_timestamp", "datetime", "created_at")
+        lower_map = {str(c).lower(): str(c) for c in df_eval.columns}
+        for candidate in preferred:
+            if candidate in lower_map:
+                return df_eval[lower_map[candidate]].tolist()
+        for col in df_eval.columns:
+            if pd.api.types.is_datetime64_any_dtype(df_eval[col]):
+                return df_eval[col].tolist()
+        return None
+
     def _evaluate_and_save(
         self,
         workspace: TrainingRunWorkspace,
         model: Any,
         X_eval: pd.DataFrame,
         y_eval: pd.Series,
+        card_ids: Optional[List[Any]] = None,
+        timestamps: Optional[List[Any]] = None,
+        card_column: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Evaluate fitted model and write metrics.json to the workspace."""
         y_pred = model.predict(X_eval)
@@ -154,7 +193,14 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
             except Exception as e:
                 logger.warning(f"Could not compute prediction probabilities: {e}")
 
-        metrics = MetricEvaluator.evaluate(y_eval, y_pred, y_prob)
+        metrics = MetricEvaluator.evaluate(
+            y_eval,
+            y_pred,
+            y_prob,
+            card_ids=card_ids,
+            timestamps=timestamps,
+            card_column=card_column,
+        )
 
         workspace.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -197,6 +243,11 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
 class RandomForestTrainer(BuiltinModelTrainer):
     """Concrete trainer for Scikit-Learn Random Forest Classifier."""
 
+    framework: str = "scikit-learn"
+    artifact_format: str = "joblib"
+    primary_artifact_filename: str = "model.joblib"
+    export_artifacts: List[Tuple[str, str]] = []
+
     def _fit_model(
         self,
         X_train: pd.DataFrame,
@@ -226,6 +277,11 @@ class RandomForestTrainer(BuiltinModelTrainer):
 
 class XGBoostTrainer(BuiltinModelTrainer):
     """Concrete trainer for XGBoost Classifier."""
+
+    framework: str = "xgboost"
+    artifact_format: str = "joblib"
+    primary_artifact_filename: str = "model.joblib"
+    export_artifacts: List[Tuple[str, str]] = [("model.json", "xgboost_json")]
 
     def _fit_model(
         self,

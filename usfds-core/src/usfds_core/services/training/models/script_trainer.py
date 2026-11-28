@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
 from usfds_core.services.training.models.base_trainer import BaseTrainer
@@ -25,6 +25,11 @@ class ScriptPluginTrainer(BaseTrainer):
        and `run_inference(input_file, artifact_dir)`. Automatically converts Parquet to CSV if declared
        in `plugin_manifest.json`.
     """
+
+    framework: str = "custom"
+    artifact_format: str = "plugin_bundle_zip"
+    primary_artifact_filename: str = "model_bundle.zip"
+    export_artifacts: List[Tuple[str, str]] = []
 
     def __init__(self, entrypoint_uri: str, timeout_seconds: Optional[int] = 600):
         self.entrypoint_uri = entrypoint_uri
@@ -135,7 +140,20 @@ class ScriptPluginTrainer(BaseTrainer):
             data_format = "parquet"
             if manifest_path.exists():
                 with open(manifest_path, "r", encoding="utf-8") as f:
-                    data_format = json.load(f).get("data_format", "parquet")
+                    manifest_data = json.load(f)
+                data_format = manifest_data.get("data_format", "parquet")
+                if manifest_data.get("framework"):
+                    self.framework = str(manifest_data["framework"])
+                if manifest_data.get("artifact_format"):
+                    self.artifact_format = str(manifest_data["artifact_format"])
+                if manifest_data.get("primary_artifact_filename"):
+                    self.primary_artifact_filename = str(manifest_data["primary_artifact_filename"])
+                if isinstance(manifest_data.get("export_artifacts"), list):
+                    self.export_artifacts = [
+                        (str(exp["filename"]), str(exp["artifact_format"]))
+                        for exp in manifest_data["export_artifacts"]
+                        if isinstance(exp, dict) and exp.get("filename") and exp.get("artifact_format")
+                    ]
 
             train_file, test_file = self._prepare_data_files(workspace, data_format=data_format)
             runner_path = write_runner_script(script_path.parent)

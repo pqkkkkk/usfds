@@ -249,3 +249,122 @@ def test_rule_backtest_endpoint_with_dataset_artifact():
         assert bt_data["fraud_amount_caught"] == 5500.0
         assert len(bt_data["sample_hits"]) == 2
 
+
+def test_rule_archive_guards_and_mapped_model_score_evaluate():
+    """ISS-002 & ISS-053: Rule soft-archive 409 guards, ARCHIVED filter/read-only, mapped.* & model_score validation/dry-run."""
+    from uuid import UUID
+    from usfds_core.domain.entities.detection import DetectionJob
+    from usfds_core.domain.entities.enums import DetectionJobStatus, LogicalDataType
+    from usfds_core.domain.entities.system import Project
+    from usfds_infra.database import SqliteDetectionJobRepository, SqliteProjectRepository, SqlUserRepository
+    from usfds_server import dependencies
+
+    with TestClient(app) as client:
+        project_uuid = uuid4()
+        with dependencies._session_factory() as session:
+            admin_id = SqlUserRepository(session).get_by_username("admin").user_id
+            SqliteProjectRepository(session).save(
+                Project(
+                    project_id=project_uuid,
+                    user_id=admin_id,
+                    project_name="Rule Archive & Hybrid",
+                    base_dataset_id=uuid4(),
+                    raw_schema={
+                        "columns": {
+                            "tx_amt": {"name": "tx_amt", "logical_type": LogicalDataType.NUMERIC.value, "physical_dtype": "float64", "nullable": False, "sample_values": [100.0]},
+                        },
+                        "column_count": 1,
+                        "row_count_first_dataset": 10,
+                    },
+                )
+            )
+            session.commit()
+
+        # ISS-053: accepts mapped.* and model_score / model.score
+        create_res = client.post(
+            "/api/v1/rules",
+            json={
+                "project_id": str(project_uuid),
+                "rule_code": "R_HYBRID_ARCHIVE",
+                "name": "Hybrid Rule",
+                "condition": {
+                    "and": [
+                        {">": [{"var": "mapped.amount"}, 1000]},
+                        {">=": [{"var": "model_score"}, 0.8]},
+                        {">=": [{"var": "model.fraud_probability"}, 0.8]},
+                    ]
+                },
+                "action": "REJECT",
+                "status": "ACTIVE",
+            },
+        )
+        assert create_res.status_code == 201, create_res.text
+        rule_id = create_res.json()["data"]["rule_id"]
+
+        eval_res = client.post(
+            f"/api/v1/rules/{rule_id}/evaluate",
+            json={
+                "transaction_id": "TX-DRY-1",
+                "mapped_features": {"amount": 2500},
+                "model_score": 0.92,
+            },
+        )
+        assert eval_res.status_code == 200, eval_res.text
+        assert eval_res.json()["data"]["is_triggered"] is True
+
+        # ISS-002: Cannot DELETE or PATCH ARCHIVED while ACTIVE -> 409
+        assert client.delete(f"/api/v1/rules/{rule_id}").status_code == 409
+        assert client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "ARCHIVED"}).status_code == 409
+
+        # Deactivate to INACTIVE, but block archive while RUNNING DetectionJob(use_rules=True)
+        assert client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "INACTIVE"}).status_code == 200
+        with dependencies._session_factory() as session:
+            job = DetectionJob(
+                project_id=project_uuid,
+                user_id=admin_id,
+                deployment_id=uuid4(),
+                input_path="dummy.csv",
+                use_rules=True,
+                status=DetectionJobStatus.RUNNING,
+            )
+            SqliteDetectionJobRepository(session).save(job)
+            session.commit()
+            job_id = job.job_id
+
+        assert client.delete(f"/api/v1/rules/{rule_id}").status_code == 409
+
+        # Complete job -> DELETE soft-archives rule
+        with dependencies._session_factory() as session:
+            repo = SqliteDetectionJobRepository(session)
+            loaded = repo.get_by_id(job_id)
+            loaded.status = DetectionJobStatus.COMPLETED
+            repo.save(loaded)
+            session.commit()
+
+        assert client.delete(f"/api/v1/rules/{rule_id}").status_code == 200
+        # Hidden from default list, visible with ?status=ARCHIVED
+        default_list = client.get(f"/api/v1/rules?project_id={project_uuid}").json()["data"]["items"]
+        assert all(r["rule_id"] != rule_id for r in default_list)
+        archived_list = client.get(f"/api/v1/rules?project_id={project_uuid}&status=ARCHIVED").json()["data"]["items"]
+        assert any(r["rule_id"] == rule_id and r["status"] == "ARCHIVED" for r in archived_list)
+
+        # Read-only when ARCHIVED
+        assert client.put(f"/api/v1/rules/{rule_id}", json={"name": "Cannot Edit"}).status_code == 400
+        assert client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "ACTIVE"}).status_code == 400
+        # Cannot create a new rule directly in ARCHIVED status
+        assert (
+            client.post(
+                "/api/v1/rules",
+                json={
+                    "project_id": str(project_uuid),
+                    "rule_code": "R_BORN_ARCHIVED",
+                    "name": "Born Archived",
+                    "condition": {">": [{"var": "amount"}, 10]},
+                    "action": "REVIEW",
+                    "status": "ARCHIVED",
+                },
+            ).status_code
+            == 400
+        )
+
+

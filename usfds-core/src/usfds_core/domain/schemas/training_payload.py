@@ -13,6 +13,10 @@ class TrainingRunPayload(BaseModel):
     train_storage_path: str
     test_storage_path: Optional[str] = None
     fe_artifact_path: Optional[str] = None
+    dataset_prep_artifact_path: Optional[str] = None
+    non_ml_columns: List[str] = Field(default_factory=list)
+    primary_artifact_filename: Optional[str] = None
+    artifact_format: Optional[str] = None
     column_mapping: Dict[str, str] = Field(default_factory=dict)
     target_column: str = "is_fraud"
     hyperparameters: Dict[str, Any] = Field(default_factory=dict)

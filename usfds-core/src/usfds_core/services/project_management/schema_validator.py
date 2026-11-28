@@ -8,6 +8,7 @@ from usfds_core.domain.schemas.project_schema import (
     ProjectRawSchema,
     SchemaValidationResult,
 )
+from usfds_core.domain.schemas.system_metadata import DEFAULT_SYSTEM_COLUMN_SPECS
 
 
 class ProjectSchemaValidator:
@@ -385,7 +386,21 @@ class ProjectSchemaValidator:
         errors: List[str] = []
         var_usages = cls.extract_jsonlogic_vars(condition)
 
+        canonical_types: Dict[str, LogicalDataType] = {
+            str(spec["column_key"]): spec["logical_type"]
+            for spec in DEFAULT_SYSTEM_COLUMN_SPECS
+        }
+        model_score_vars = {"model_score", "model.score", "model.fraud_probability"}
+
         for var_path, parent_op, siblings in var_usages:
+            if var_path in model_score_vars:
+                has_string_literal = any(isinstance(sib, str) for sib in siblings)
+                if has_string_literal and parent_op in ("in", "==", "!="):
+                    errors.append(
+                        f"Không thể so sánh trường điểm mô hình '{var_path}' (kiểu số) với giá trị chuỗi bằng toán tử '{parent_op}'."
+                    )
+                continue
+
             if var_path.startswith(("enriched.", "enriched_features.")):
                 if active_by_key is None:
                     continue
@@ -412,6 +427,7 @@ class ProjectSchemaValidator:
                         )
                 continue
 
+            is_mapped_prefix = var_path.startswith(("mapped.", "mapped_features."))
             if var_path.startswith("raw."):
                 col_name = var_path[len("raw."):]
             elif var_path.startswith("raw_features."):
@@ -426,27 +442,38 @@ class ProjectSchemaValidator:
             if col_name == "transaction_id":
                 continue
 
-            if col_name not in schema.columns:
+            col_logical_type: Optional[LogicalDataType] = None
+            if is_mapped_prefix:
+                if col_name in canonical_types:
+                    col_logical_type = canonical_types[col_name]
+                elif col_name in schema.columns:
+                    col_logical_type = schema.columns[col_name].logical_type
+            else:
+                if col_name in schema.columns:
+                    col_logical_type = schema.columns[col_name].logical_type
+                elif not var_path.startswith(("raw.", "raw_features.")) and col_name in canonical_types:
+                    col_logical_type = canonical_types[col_name]
+
+            if col_logical_type is None:
                 errors.append(
-                    f"Trường '{var_path}' (cột '{col_name}') không tồn tại trong RAW schema của dự án. "
+                    f"Trường '{var_path}' (cột '{col_name}') không tồn tại trong RAW schema hoặc schema chuẩn hóa của dự án. "
                     f"Các cột hợp lệ: {', '.join(schema.columns.keys())}."
                 )
                 continue
 
             # Check numeric comparison operator against non-numeric/non-datetime column
-            col_spec = schema.columns[col_name]
             if parent_op in cls.NUMERIC_COMPARISON_OPERATORS:
                 has_numeric_literal = any(
                     isinstance(sib, (int, float)) and not isinstance(sib, bool)
                     for sib in siblings
                 )
-                if has_numeric_literal and col_spec.logical_type in (
+                if has_numeric_literal and col_logical_type in (
                     LogicalDataType.STRING,
                     LogicalDataType.BOOLEAN,
                 ):
                     errors.append(
                         f"Không thể áp dụng toán tử so sánh số học '{parent_op}' cho cột '{col_name}' "
-                        f"có kiểu dữ liệu '{col_spec.logical_type.value}'."
+                        f"có kiểu dữ liệu '{col_logical_type.value}'."
                     )
 
         return errors

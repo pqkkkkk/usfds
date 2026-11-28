@@ -45,7 +45,7 @@ def extract_zip_bytes_to_directory(zip_bytes: bytes, target_dir: Path) -> Path:
         zf.extractall(target_dir)
 
     entries = [p for p in target_dir.iterdir() if p.name != "__MACOSX"]
-    if len(entries) == 1 and entries[0].is_dir() and not (target_dir / "main.py").exists():
+    if len(entries) == 1 and entries[0].is_dir():
         nested_root = entries[0]
         for child in list(nested_root.iterdir()):
             shutil.move(str(child), str(target_dir / child.name))

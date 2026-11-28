@@ -9,6 +9,7 @@ class RuleExecutionContext:
     raw_features: Optional[Dict[str, Any]] = None
     mapped_features: Optional[Dict[str, Any]] = None
     enriched_features: Dict[str, Any] = field(default_factory=dict)
+    model_score: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.raw_features is None and self.mapped_features is not None:

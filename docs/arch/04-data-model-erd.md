@@ -164,7 +164,7 @@ erDiagram
         string rule_id PK
         string project_id FK "UQ(project_id, rule_code)"
         string user_id FK
-        string status "DRAFT | ACTIVE | INACTIVE"
+        string status "DRAFT | ACTIVE | INACTIVE | ARCHIVED" <!-- [26-11-28] -->
     }
     rule_versions {
         string rule_version_id PK

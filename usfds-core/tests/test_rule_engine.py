@@ -260,6 +260,92 @@ class TestRuleExecutor(unittest.TestCase):
         )
         self.assertEqual((bt_strict_none.tp, bt_strict_none.fp, bt_strict_none.tn, bt_strict_none.fn), (0, 0, 0, 0))
 
+    def test_archive_rule_lifecycle_and_model_score_parity(self):
+        from usfds_core.domain.entities.detection import DetectionJob
+        from usfds_core.domain.entities.enums import DetectionJobStatus
+        from usfds_core.repositories.in_memory_repos import (
+            InMemoryDetectionJobRepository,
+            InMemoryRuleRepository,
+            InMemoryRuleVersionRepository,
+        )
+        from usfds_core.services.rule_engine.manager import RuleInUseError
+
+        rule_repo = InMemoryRuleRepository()
+        version_repo = InMemoryRuleVersionRepository()
+        job_repo = InMemoryDetectionJobRepository()
+        manager = RuleManager(
+            rule_repo=rule_repo,
+            version_repo=version_repo,
+            detection_job_repo=job_repo,
+        )
+
+        project_id = uuid4()
+        rule, version = manager.create_rule(
+            project_id=project_id,
+            rule_code="R_MODEL_HYBRID",
+            name="Hybrid Model Rule",
+            description="",
+            condition={
+                "and": [
+                    {">": [{"var": "mapped.amount"}, 1000]},
+                    {">=": [{"var": "model.score"}, 0.85]},
+                    {">=": [{"var": "model_score"}, 0.85]},
+                ]
+            },
+            action=RuleAction.REJECT,
+            status=RuleStatus.ACTIVE,
+        )
+
+        res = self.executor.evaluate_rule(
+            rule,
+            version,
+            RuleExecutionContext(
+                transaction_id="TX-HYBRID",
+                mapped_features={"amount": 2500.0},
+                model_score=0.91,
+            ),
+        )
+        self.assertTrue(res.is_triggered)
+
+        # Cannot delete or archive ACTIVE rule
+        with self.assertRaises(RuleInUseError):
+            manager.delete_rule(rule.rule_id)
+        with self.assertRaises(RuleInUseError):
+            manager.set_rule_status(rule.rule_id, RuleStatus.ARCHIVED)
+
+        # Deactivate rule, but block archive while active DetectionJob(use_rules=True) runs
+        manager.set_rule_status(rule.rule_id, RuleStatus.INACTIVE)
+        running_job = DetectionJob(
+            project_id=project_id,
+            deployment_id=uuid4(),
+            input_path="dummy.csv",
+            use_rules=True,
+            status=DetectionJobStatus.RUNNING,
+        )
+        job_repo.save(running_job)
+        with self.assertRaises(RuleInUseError):
+            manager.delete_rule(rule.rule_id)
+
+        # Complete job -> soft archive succeeds
+        running_job.status = DetectionJobStatus.COMPLETED
+        job_repo.save(running_job)
+        self.assertTrue(manager.delete_rule(rule.rule_id))
+
+        archived = rule_repo.get_by_id(rule.rule_id)
+        self.assertIsNotNone(archived)
+        self.assertEqual(archived.status, RuleStatus.ARCHIVED)
+        self.assertEqual(manager.get_rules_by_project(project_id), [])
+        self.assertEqual(
+            [r.rule_id for r in manager.get_rules_by_project(project_id, status=RuleStatus.ARCHIVED)],
+            [rule.rule_id],
+        )
+
+        # Archived rules are strictly read-only
+        with self.assertRaises(ValueError):
+            manager.update_rule(rule.rule_id, name="Mutated")
+        with self.assertRaises(ValueError):
+            manager.set_rule_status(rule.rule_id, RuleStatus.ACTIVE)
+
 
 if __name__ == "__main__":
     unittest.main()

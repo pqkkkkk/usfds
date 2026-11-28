@@ -12,6 +12,8 @@ from usfds_core.storage.base_storage import IFileStorage
 _STANDARD_OUTPUT_FILENAMES: List[str] = [
 	"model.joblib",
 	"preprocessor.joblib",
+	"fitted_pipeline.joblib",
+	"artifact_manifest.json",
 	"model.pt",
 	"model.pth",
 	"model.onnx",
@@ -52,6 +54,8 @@ class RoutingTrainingDispatcher(ITrainingRunDispatcher):
 			read_paths.append(payload.test_storage_path)
 		if payload.fe_artifact_path:
 			read_paths.append(payload.fe_artifact_path)
+		if payload.dataset_prep_artifact_path:
+			read_paths.append(payload.dataset_prep_artifact_path)
 		if payload.entrypoint_uri and self.file_storage.exists(payload.entrypoint_uri):
 			read_paths.append(payload.entrypoint_uri)
 

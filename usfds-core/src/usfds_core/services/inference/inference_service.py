@@ -45,9 +45,13 @@ from usfds_core.repositories.pipeline_repo import IPipelineRepository
 from usfds_core.services.inference.dispatchers.base_dispatcher import IBatchInferenceDispatcher
 from usfds_core.services.inference.executor import (
     BatchInferenceExecutor,
+    apply_dataset_pipeline,
     apply_domain_feature_engineers,
     execute_plugin_bundle_inference,
+    load_artifact_manifest_from_storage,
+    load_model_by_format,
     prepare_and_validate_input,
+    resolve_artifact_format,
     run_feature_transformations,
 )
 from usfds_core.services.inference.prediction_results import (
@@ -141,43 +145,72 @@ class InferenceService:
                     f.write(fe_bytes)
                 fitted_engineers = joblib.load(workspace.fitted_engineers_path)
 
-        # 2. Preprocessing pipeline (.joblib), optional when model bundles its own preprocessor
-        preprocessing_pipeline = None
+        # 2. Dataset-level preprocessing pipeline (`fitted_pipeline.joblib`), chained FIRST
+        dataset_pipeline = None
         if (
             pipeline.preprocessed_dataset_artifact
             and pipeline.preprocessed_dataset_artifact.output_paths
         ):
             prep_path = pipeline.preprocessed_dataset_artifact.output_paths.get("pipeline")
-            if prep_path:
+            if prep_path and self.file_storage.exists(prep_path):
                 prep_bytes = self._read_bytes(prep_path)
-                with open(workspace.fitted_pipeline_path, "wb") as f:
-                    f.write(prep_bytes)
-                preprocessing_pipeline = joblib.load(workspace.fitted_pipeline_path)
+                ds_local = workspace.artifacts_dir / "dataset_fitted_pipeline.joblib"
+                ds_local.write_bytes(prep_bytes)
+                dataset_pipeline = joblib.load(ds_local)
 
-        # 3. Model weights or Plugin Bundle (.joblib or .zip)
+        # 3. Model weights or Plugin Bundle (.joblib, .json, or .zip) + manifest + companions
         if not pipeline.model_version or not pipeline.model_version.artifact_uri:
             raise FileNotFoundError("Missing artifact_uri in pipeline.model_version")
         model_uri = pipeline.model_version.artifact_uri
+        manifest = load_artifact_manifest_from_storage(self.file_storage, model_uri)
+        artifact_format = resolve_artifact_format(model_uri, manifest)
+
+        if dataset_pipeline is None:
+            comp_ds_name = (manifest or {}).get("companions", {}).get("fitted_pipeline", "fitted_pipeline.joblib")
+            comp_ds_uri = str(Path(model_uri).parent / comp_ds_name).replace("\\", "/")
+            if self.file_storage.exists(comp_ds_uri):
+                try:
+                    ds_local = workspace.artifacts_dir / "dataset_fitted_pipeline.joblib"
+                    ds_local.write_bytes(self._read_bytes(comp_ds_uri))
+                    dataset_pipeline = joblib.load(ds_local)
+                except Exception:
+                    pass
+
         model_bytes = self._read_bytes(model_uri)
 
-        if model_uri.lower().endswith(".zip"):
-            return fitted_engineers, preprocessing_pipeline, model_bytes
+        if artifact_format == "plugin_bundle_zip":
+            return fitted_engineers, dataset_pipeline, model_bytes
 
-        with open(workspace.model_path, "wb") as f:
+        local_model_path = (
+            workspace.artifacts_dir / Path(model_uri).name
+            if artifact_format == "xgboost_json"
+            else workspace.model_path
+        )
+        with open(local_model_path, "wb") as f:
             f.write(model_bytes)
-        model = joblib.load(workspace.model_path)
+        model = load_model_by_format(local_model_path, artifact_format)
 
-        if preprocessing_pipeline is None:
-            companion_uri = str(Path(model_uri).parent / "preprocessor.joblib").replace("\\", "/")
-            try:
+        # 4. Model-owned preprocessor (`preprocessor.joblib`), chained SECOND
+        model_preprocessor = None
+        companion_uri = str(Path(model_uri).parent / "preprocessor.joblib").replace("\\", "/")
+        try:
+            if self.file_storage.exists(companion_uri):
                 prep_bytes = self._read_bytes(companion_uri)
                 with open(workspace.fitted_pipeline_path, "wb") as f:
                     f.write(prep_bytes)
-                preprocessing_pipeline = joblib.load(workspace.fitted_pipeline_path)
-            except Exception:
-                pass
+                model_preprocessor = joblib.load(workspace.fitted_pipeline_path)
+        except Exception:
+            pass
 
-        return fitted_engineers, preprocessing_pipeline, model
+        manifest_non_ml = []
+        if manifest and isinstance(manifest.get("non_ml_columns"), list):
+            manifest_non_ml = [str(c) for c in manifest["non_ml_columns"] if c]
+
+        return fitted_engineers, {
+            "dataset_pipeline": dataset_pipeline,
+            "model_preprocessor": model_preprocessor,
+            "non_ml_columns": manifest_non_ml,
+        }, model
 
     def online_inference(
         self,
@@ -218,6 +251,13 @@ class InferenceService:
             # 4. Score using Plugin Bundle or Built-in Model
             if isinstance(model_or_bundle, bytes):
                 fe_df = apply_domain_feature_engineers(prepared_df, fitted_engineers)
+                ds_pipe = (
+                    preprocessing_pipeline.get("dataset_pipeline")
+                    if isinstance(preprocessing_pipeline, dict)
+                    else preprocessing_pipeline
+                )
+                if ds_pipe is not None:
+                    fe_df = apply_dataset_pipeline(fe_df, ds_pipe)
                 preds, fraud_probs = execute_plugin_bundle_inference(
                     feature_engineered_df=fe_df,
                     bundle_bytes=model_or_bundle,
@@ -225,8 +265,32 @@ class InferenceService:
                     threshold=threshold,
                 )
             else:
+                if isinstance(preprocessing_pipeline, dict):
+                    ds_pipe = preprocessing_pipeline.get("dataset_pipeline")
+                    model_prep = preprocessing_pipeline.get("model_preprocessor")
+                    manifest_non_ml = preprocessing_pipeline.get("non_ml_columns") or []
+                else:
+                    ds_pipe = None
+                    model_prep = preprocessing_pipeline
+                    manifest_non_ml = []
+                for src_art in (
+                    pipeline.preprocessed_dataset_artifact,
+                    pipeline.feature_engineered_dataset_artifact,
+                    pipeline.mapped_dataset_artifact,
+                ):
+                    vr = getattr(src_art, "validation_report", None)
+                    if isinstance(vr, dict):
+                        extra_vr = vr.get("non_ml_columns") or vr.get("dropped_identifier_columns") or []
+                        for c in extra_vr:
+                            if c and c not in manifest_non_ml:
+                                manifest_non_ml.append(str(c))
                 X = run_feature_transformations(
-                    prepared_df, fitted_engineers, preprocessing_pipeline, model_or_bundle
+                    prepared_df,
+                    fitted_engineers,
+                    model_prep,
+                    model_or_bundle,
+                    dataset_pipeline=ds_pipe,
+                    extra_non_ml_columns=manifest_non_ml,
                 )
                 preds, fraud_probs = ModelScorer.predict_with_probabilities(
                     model_or_bundle, X, threshold=threshold
@@ -319,6 +383,15 @@ class InferenceService:
             else:
                 effective_threshold = 0.5
 
+        non_ml_columns: list[str] = []
+        if (
+            pipeline.preprocessed_dataset_artifact
+            and isinstance(pipeline.preprocessed_dataset_artifact.validation_report, dict)
+        ):
+            vr = pipeline.preprocessed_dataset_artifact.validation_report
+            raw_non_ml = vr.get("non_ml_columns") or vr.get("dropped_identifier_columns") or []
+            non_ml_columns = [str(c) for c in raw_non_ml if c]
+
         # 5. Assemble BatchInferencePayload
         payload = BatchInferencePayload(
             job_id=job.job_id,
@@ -327,8 +400,10 @@ class InferenceService:
             input_path=input_path,
             output_storage_path=output_storage_path,
             fe_artifact_path=fe_path,
+            dataset_prep_artifact_path=prep_path,
             prep_artifact_path=prep_path,
             model_artifact_uri=model_uri,
+            non_ml_columns=non_ml_columns,
             decision_threshold=effective_threshold,
             column_mapping=column_mapping,
         )
@@ -440,8 +515,10 @@ class InferenceService:
                 display_name = model.display_name or model.model_name
 
         fe_path: Optional[str] = None
-        prep_path: Optional[str] = None
+        model_prep_path: Optional[str] = None
+        dataset_prep_path: Optional[str] = None
         column_mapping: Dict[str, str] = {}
+        non_ml_columns: List[str] = []
         label_value_mapping: Optional[Dict[str, int]] = None
 
         # 1. Check companion files bundled directly inside the model version's run folder first
@@ -451,9 +528,22 @@ class InferenceService:
             if self.file_storage.exists(cand_fe_uri):
                 fe_path = cand_fe_uri
 
+            cand_ds_prep_uri = f"{run_dir_str}/fitted_pipeline.joblib"
+            if self.file_storage.exists(cand_ds_prep_uri):
+                dataset_prep_path = cand_ds_prep_uri
+
             cand_prep_uri = f"{run_dir_str}/preprocessor.joblib"
             if self.file_storage.exists(cand_prep_uri):
-                prep_path = cand_prep_uri
+                model_prep_path = cand_prep_uri
+
+            cand_manifest_uri = f"{run_dir_str}/artifact_manifest.json"
+            if self.file_storage.exists(cand_manifest_uri):
+                try:
+                    m_raw = json.loads(self.file_storage.read_bytes(cand_manifest_uri).decode("utf-8"))
+                    if isinstance(m_raw, dict) and isinstance(m_raw.get("non_ml_columns"), list):
+                        non_ml_columns = [str(c) for c in m_raw["non_ml_columns"] if c]
+                except Exception:
+                    pass
 
             cand_cm_uri = f"{run_dir_str}/column_mapping.json"
             if self.file_storage.exists(cand_cm_uri):
@@ -482,10 +572,10 @@ class InferenceService:
                     out_paths = curr_artifact.output_paths or {}
                     val_rep = curr_artifact.validation_report or {}
 
-                    if stage_str == PipelineStage.PRE_PROCESSED.value and not prep_path:
+                    if stage_str == PipelineStage.PRE_PROCESSED.value and not dataset_prep_path:
                         cand_prep = out_paths.get("pipeline")
                         if cand_prep and (not self.file_storage or self.file_storage.exists(cand_prep)):
-                            prep_path = cand_prep
+                            dataset_prep_path = cand_prep
                     elif stage_str == PipelineStage.FEATURE_ENGINEERED.value and not fe_path:
                         cand_fe = out_paths.get("fitted_engineers") or (
                             f"{curr_artifact.storage_path}/fitted_feature_engineers.joblib"
@@ -500,6 +590,11 @@ class InferenceService:
                         if isinstance(cm, dict) and cm:
                             column_mapping = {str(k): str(v) for k, v in cm.items() if v}
 
+                    if not non_ml_columns and isinstance(val_rep, dict):
+                        raw_non_ml = val_rep.get("non_ml_columns") or val_rep.get("dropped_identifier_columns")
+                        if isinstance(raw_non_ml, list) and raw_non_ml:
+                            non_ml_columns = [str(c) for c in raw_non_ml if c]
+
                     if label_value_mapping is None and isinstance(val_rep, dict):
                         lvm = val_rep.get("label_value_mapping")
                         if isinstance(lvm, dict) and lvm:
@@ -510,6 +605,7 @@ class InferenceService:
                     else:
                         break
 
+        prep_path = model_prep_path or dataset_prep_path
         meta: Dict[str, Any] = {
             "model_id": str(version.model_id),
             "model_version_id": str(version.version_id),
@@ -518,6 +614,9 @@ class InferenceService:
             "semver": version.semver,
             "artifact_uri": version.artifact_uri,
             "default_threshold": version.decision_threshold,
+            "dataset_prep_artifact_path": dataset_prep_path,
+            "model_prep_artifact_path": model_prep_path,
+            "non_ml_columns": non_ml_columns,
         }
         if label_value_mapping:
             meta["label_value_mapping"] = label_value_mapping
@@ -608,42 +707,48 @@ class InferenceService:
 
         if not (self.file_storage and self.file_storage.exists(clean_path_str)):
             raise FileNotFoundError(f"Input file not found at '{clean_path_str}'.")
-        raw_bytes = self.file_storage.read_bytes(clean_path_str)
 
-        if not raw_bytes:
-            raise ValueError(f"Input file '{clean_path_str}' is empty (0 bytes).")
+        from usfds_core.services.data_management.duckdb_io import (
+            create_bounded_duckdb_connection,
+            register_file_view,
+        )
+        from usfds_core.storage.staging import cleanup_staged_upload
 
-        buffer = io.BytesIO(raw_bytes)
-        try:
-            if ext in (".parquet", ".pq"):
-                df = pd.read_parquet(buffer)
-            elif ext == ".json":
-                df = pd.read_json(buffer)
-            else:
-                df = pd.read_csv(buffer)
-        except Exception as err:
-            raise ValueError(f"Failed to parse input file '{clean_path_str}': {err}") from err
+        with self.file_storage.open_local_path(clean_path_str) as local_path:
+            if local_path.stat().st_size == 0:
+                raise ValueError(f"Input file '{clean_path_str}' is empty (0 bytes).")
 
-        if df.empty or len(df.columns) == 0:
-            raise ValueError(f"Input file '{clean_path_str}' contains no records or columns.")
+            conn = create_bounded_duckdb_connection()
+            try:
+                try:
+                    cols, _ = register_file_view(
+                        conn,
+                        local_path,
+                        view_name="src",
+                        source_hint=clean_path_str,
+                    )
+                    row_count = int(conn.execute("SELECT COUNT(*) FROM src").fetchone()[0])
+                except Exception as err:
+                    raise ValueError(f"Failed to parse input file '{clean_path_str}': {err}") from err
 
-        # Validate against project.raw_schema if locked (allow missing label/target column)
-        if project and project.is_schema_locked and project.raw_schema:
-            val_res = self.schema_validator.validate_dataframe(
-                df, project.raw_schema, allow_missing_target=True
-            )
-            if not val_res.is_valid:
-                raise ValueError(" ".join(val_res.errors))
+                if row_count == 0 or not cols:
+                    raise ValueError(f"Input file '{clean_path_str}' contains no records or columns.")
 
-        # Persist input snapshot into storage for reproducible auditability
+                # Validate against project.raw_schema if locked (allow missing label/target column)
+                if project and project.is_schema_locked and project.raw_schema:
+                    val_res = self.schema_validator.validate_duckdb_view(
+                        conn, "src", project.raw_schema, allow_missing_target=True
+                    )
+                    if not val_res.is_valid:
+                        raise ValueError(" ".join(val_res.errors))
+            finally:
+                conn.close()
+
+        # Persist input snapshot into storage via streaming copy (zero Python buffer load)
         filename = Path(clean_path_str).name or f"batch_input{ext}"
         stored_input_path = f"datasets/{project_id}/inferences/inputs/{job_id}/{filename}"
-        self.file_storage.save_bytes(stored_input_path, raw_bytes)
-        if clean_path_str.replace("\\", "/").lstrip("/").startswith(("uploads/", "staging/")):
-            try:
-                self.file_storage.delete(clean_path_str)
-            except Exception:
-                pass
+        self.file_storage.save_file(clean_path_str, stored_input_path)
+        cleanup_staged_upload(self.file_storage, clean_path_str)
 
         return stored_input_path, {
             "input_source_type": "FILE",
@@ -774,6 +879,10 @@ class InferenceService:
                     closure = DAGResolver.collect_transitive_closure(matched_feats, catalog)
                     rule_feature_definitions = [f.to_dict() for f in closure]
 
+        dataset_prep_path = model_meta.get("dataset_prep_artifact_path")
+        model_prep_path = model_meta.get("model_prep_artifact_path")
+        non_ml_columns = [str(c) for c in (model_meta.get("non_ml_columns") or []) if c]
+
         payload = BatchInferencePayload(
             job_id=job.job_id,
             project_id=project_id,
@@ -782,8 +891,11 @@ class InferenceService:
             input_path=resolved_input_path,
             output_storage_path=output_storage_path,
             fe_artifact_path=fe_path,
+            dataset_prep_artifact_path=dataset_prep_path,
+            model_prep_artifact_path=model_prep_path,
             prep_artifact_path=prep_path,
             model_artifact_uri=model_uri,
+            non_ml_columns=non_ml_columns,
             decision_threshold=effective_threshold,
             column_mapping=column_mapping,
             use_rules=use_rules,

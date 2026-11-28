@@ -1,10 +1,10 @@
-import React, { useCallback, useState, useEffect, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
 	Search,
 	Plus,
 	Edit,
-	Trash2,
+	Archive,
 	History,
 	RefreshCw,
 	Play,
@@ -16,8 +16,8 @@ import {
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import type { RuleResponse, RuleStatus } from '../../../types/rule';
-import { ruleApi } from '../../../api/ruleApi';
 import { useProject } from '../../../hooks/useProjects';
+import { useRuleCatalog } from '../../../hooks/useRuleCatalog';
 import { useActorContext } from '@/hooks/useActorContext';
 import { RuleVersionHistoryModal } from './RuleVersionHistoryModal';
 
@@ -29,79 +29,45 @@ export const RuleCatalogView: React.FC = () => {
 	const effectiveProjectId = currentProjectId || FALLBACK_PROJECT_ID;
 	const { features, canAccessRecord } = useActorContext(currentProjectId);
 	const canCreateRule = features.createRule.allowed;
-	const [rules, setRules] = useState<RuleResponse[]>([]);
-	const [nextCursor, setNextCursor] = useState<string | null>(null);
-	const [loadingMore, setLoadingMore] = useState(false);
-	const [loading, setLoading] = useState(false);
-	const [errorMsg, setErrorMsg] = useState<string | null>(null);
+	const {
+		rules,
+		nextCursor,
+		loading,
+		loadingMore,
+		errorMsg,
+		setErrorMsg,
+		statusFilter,
+		setStatusFilter,
+		fetchRules,
+		handleLoadMore,
+		toggleRuleStatus,
+		archiveRule,
+	} = useRuleCatalog({
+		projectId: effectiveProjectId,
+		onMutated: refetchProjects,
+	});
 	const [searchTerm, setSearchTerm] = useState('');
-	const [statusFilter, setStatusFilter] = useState<'ALL' | RuleStatus>('ALL');
 
 	// Modal version
 	const [inspectingRule, setInspectingRule] = useState<RuleResponse | null>(null);
 	const [isVersionModalOpen, setIsVersionModalOpen] = useState(false);
 
-	const fetchRules = useCallback(async () => {
-		setLoading(true);
-		setErrorMsg(null);
-		try {
-			const res = await ruleApi.listRules(effectiveProjectId);
-			setRules(res.data?.items || []);
-			setNextCursor(res.data?.nextCursor ?? null);
-		} catch (err: any) {
-			setErrorMsg(err?.message || 'Không thể tải danh sách quy tắc từ máy chủ.');
-		} finally {
-			setLoading(false);
-		}
-	}, [effectiveProjectId]);
+	const handleToggleStatus = (ruleId: string, currentStatus: RuleStatus) =>
+		toggleRuleStatus(ruleId, currentStatus);
 
-	const handleLoadMore = async () => {
-		if (!nextCursor || loadingMore) return;
-		setLoadingMore(true);
-		try {
-			const res = await ruleApi.listRules(effectiveProjectId, undefined, { cursor: nextCursor });
-			setRules((prev) => [...prev, ...(res.data?.items || [])]);
-			setNextCursor(res.data?.nextCursor ?? null);
-		} catch (err: any) {
-			setErrorMsg(err?.message || 'Không thể tải thêm quy tắc.');
-		} finally {
-			setLoadingMore(false);
-		}
-	};
-
-	useEffect(() => {
-		fetchRules();
-	}, [fetchRules]);
-
-	const handleToggleStatus = async (ruleId: string, currentStatus: RuleStatus) => {
-		setErrorMsg(null);
-		const nextStatus: RuleStatus = currentStatus === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
-		try {
-			const res = await ruleApi.setRuleStatus(ruleId, nextStatus);
-			if (res.data) {
-				setRules((prev) => prev.map((r) => (r.rule_id === ruleId ? res.data : r)));
-				refetchProjects();
-			}
-		} catch (err: any) {
-			setErrorMsg(
-				err?.message ||
-					`Không thể chuyển trạng thái quy tắc sang ${nextStatus}. Vui lòng kiểm tra lược đồ thô của dự án.`
-			);
-		}
-	};
-
-	const handleDeleteRule = async (ruleId: string) => {
-		if (!window.confirm('Bạn có chắc chắn muốn xóa quy tắc nghiệp vụ này cùng lịch sử phiên bản?')) {
+	const handleArchiveRule = async (rule: RuleResponse) => {
+		if (rule.status === 'ACTIVE') {
+			setErrorMsg('Cần chuyển quy tắc sang INACTIVE hoặc DRAFT trước khi lưu trữ.');
 			return;
 		}
-		setErrorMsg(null);
-		try {
-			await ruleApi.deleteRule(ruleId);
-			setRules((prev) => prev.filter((r) => r.rule_id !== ruleId));
-			refetchProjects();
-		} catch (err: any) {
-			setErrorMsg(err?.message || 'Không thể xóa quy tắc.');
+		if (
+			!window.confirm(
+				'Bạn có chắc chắn muốn lưu trữ quy tắc nghiệp vụ này? Quy tắc đã lưu trữ sẽ chuyển sang chế độ chỉ đọc.'
+			)
+		) {
+			return;
 		}
+		await archiveRule(rule.rule_id);
 	};
 
 	const handleOpenVersions = (rule: RuleResponse) => {
@@ -124,6 +90,7 @@ export const RuleCatalogView: React.FC = () => {
 	const activeCount = rules.filter((r) => r.status === 'ACTIVE').length;
 	const draftCount = rules.filter((r) => r.status === 'DRAFT').length;
 	const inactiveCount = rules.filter((r) => r.status === 'INACTIVE').length;
+	const archivedCount = rules.filter((r) => r.status === 'ARCHIVED').length;
 	const isSchemaLocked = Boolean(currentProject?.is_schema_locked);
 	const rawColCount = currentProject?.raw_schema?.columns
 		? Object.keys(currentProject.raw_schema.columns).length
@@ -265,6 +232,17 @@ export const RuleCatalogView: React.FC = () => {
 						>
 							INACTIVE ({inactiveCount})
 						</button>
+						<button
+							type="button"
+							onClick={() => setStatusFilter('ARCHIVED')}
+							className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+								statusFilter === 'ARCHIVED'
+									? 'bg-slate-700 text-slate-100 shadow-sm'
+									: 'text-slate-400 hover:text-slate-200'
+							}`}
+						>
+							ARCHIVED{statusFilter === 'ARCHIVED' ? ` (${archivedCount})` : ''}
+						</button>
 					</div>
 				</div>
 
@@ -376,7 +354,11 @@ export const RuleCatalogView: React.FC = () => {
 
 												{/* Status Toggle Switch */}
 												<td className="py-3.5 px-4 text-center">
-													{(rule.status === 'ACTIVE' ? canUndeployRule : canDeployRule) ? (
+													{rule.status === 'ARCHIVED' ? (
+														<span className="inline-block px-2.5 py-1 rounded-full text-[10px] font-bold font-mono border bg-slate-800/70 text-slate-400 border-slate-700">
+															ARCHIVED
+														</span>
+													) : (rule.status === 'ACTIVE' ? canUndeployRule : canDeployRule) ? (
 														<button
 															type="button"
 															onClick={() => handleToggleStatus(rule.rule_id, rule.status)}
@@ -419,7 +401,7 @@ export const RuleCatalogView: React.FC = () => {
 																<Play className="w-3.5 h-3.5" />
 															</button>
 														)}
-														{canUpdateRule && (
+														{canUpdateRule && rule.status !== 'ARCHIVED' && (
 															<button
 																type="button"
 																onClick={() => navigate(`/rules/${rule.rule_id}/step-builder`)}
@@ -429,14 +411,19 @@ export const RuleCatalogView: React.FC = () => {
 																<Edit className="w-3.5 h-3.5" />
 															</button>
 														)}
-														{canDeleteRule && (
+														{canDeleteRule && rule.status !== 'ARCHIVED' && (
 															<button
 																type="button"
-																onClick={() => handleDeleteRule(rule.rule_id)}
-																className="p-1.5 rounded hover:bg-red-950/30 text-slate-500 hover:text-red-400 transition-colors cursor-pointer"
-																title="Xóa luật"
+																disabled={rule.status === 'ACTIVE'}
+																onClick={() => void handleArchiveRule(rule)}
+																className="p-1.5 rounded hover:bg-amber-950/30 text-slate-500 hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+																title={
+																	rule.status === 'ACTIVE'
+																		? 'Tắt hoạt động trước khi lưu trữ quy tắc'
+																		: 'Lưu trữ quy tắc'
+																}
 															>
-																<Trash2 className="w-3.5 h-3.5" />
+																<Archive className="w-3.5 h-3.5" />
 															</button>
 														)}
 													</div>

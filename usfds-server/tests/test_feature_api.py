@@ -1,5 +1,6 @@
 """M2 acceptance tests for Feature Management REST API, RBAC, FE Execution & Rule Backtest (ISS-040)."""
 from pathlib import Path
+from uuid import uuid4
 
 import pandas as pd
 
@@ -441,3 +442,236 @@ def test_feature_and_feature_set_list_cursor_pagination(client):
 	assert fs_pages == 3
 	assert len(set_ids) == len(set(set_ids)) == 5
 	assert client.get(f"/api/v1/feature-sets?project_id={project_id}&cursor=bad").status_code == 400
+
+
+def test_feature_own_scope_anti_oracle_and_dataset_project_isolation(server_settings, monkeypatch, tmp_path):
+	"""ISS-052: Custom role with feature:read OWN sees builtin + own custom features only, 404 on peer custom & cross-project dataset."""
+	from fastapi.testclient import TestClient
+	from usfds_core.domain.entities.auth import Role, RolePermission
+	from usfds_core.domain.entities.enums import GrantScope, RoleScope
+	from usfds_infra.database import SqlPermissionRepository, SqlRoleRepository
+	from usfds_server import dependencies
+	from usfds_server.api import app
+
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+	with TestClient(app) as test_client:
+		admin_login = test_client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+		admin_headers = {"Authorization": f"Bearer {admin_login.json()['data']['access_token']}"}
+
+		u1_id, u1_headers = _create_user_and_login(test_client, admin_headers, "feat_own_1", "Pass1234!")
+		u2_id, u2_headers = _create_user_and_login(test_client, admin_headers, "feat_own_2", "Pass1234!")
+		_, outsider_headers = _create_user_and_login(test_client, admin_headers, "feat_outsider", "Pass1234!")
+
+		p1_id = test_client.post("/api/v1/projects", json={"project_name": "Own P1"}, headers=admin_headers).json()["data"]["project_id"]
+		p2_id = test_client.post("/api/v1/projects", json={"project_name": "Own P2"}, headers=admin_headers).json()["data"]["project_id"]
+
+		with dependencies._session_factory() as session:
+			role_repo = SqlRoleRepository(session)
+			perm_by_code = {p.code: p for p in SqlPermissionRepository(session).list_all()}
+			own_role = Role(
+				name="feature_own_reader",
+				display_name="Feature OWN Reader",
+				scope=RoleScope.PROJECT,
+				is_system=False,
+			)
+			role_repo.save(own_role)
+			role_repo.set_role_permissions(
+				own_role.role_id,
+				[
+					RolePermission(
+						role_id=own_role.role_id,
+						permission_id=perm_by_code["feature:read"].permission_id,
+						grant_scope=GrantScope.OWN,
+					),
+					RolePermission(
+						role_id=own_role.role_id,
+						permission_id=perm_by_code["feature:create"].permission_id,
+						grant_scope=GrantScope.PROJECT,
+					),
+					RolePermission(
+						role_id=own_role.role_id,
+						permission_id=perm_by_code["dataset:read"].permission_id,
+						grant_scope=GrantScope.PROJECT,
+					),
+				],
+			)
+			session.commit()
+			own_role_id = str(own_role.role_id)
+
+		for uid in (u1_id, u2_id):
+			res = test_client.post(
+				f"/api/v1/projects/{p1_id}/members",
+				json={"user_id": uid, "role_id": own_role_id},
+				headers=admin_headers,
+			)
+			assert res.status_code in (200, 201), res.text
+
+		# u1 creates custom feature
+		f_res = test_client.post(
+			"/api/v1/features",
+			json={
+				"project_id": p1_id,
+				"feature_key": "u1_secret_expr",
+				"display_name": "U1 Secret",
+				"megafamily": "MONETARY",
+				"compute_kind": "EXPRESSION",
+				"output_type": "NUMERIC",
+				"config_json": {"expr": "amount * 3"},
+				"required_inputs": ["amount"],
+			},
+			headers=u1_headers,
+		)
+		assert f_res.status_code == 201, f_res.text
+		u1_fid = f_res.json()["data"]["feature_id"]
+
+		# u2 sees builtins + only own custom features (not u1's)
+		u2_list = test_client.get(f"/api/v1/features?project_id={p1_id}", headers=u2_headers)
+		assert u2_list.status_code == 200
+		u2_items = u2_list.json()["data"]["items"]
+		assert any(item["is_builtin"] for item in u2_items)
+		assert all(item["feature_id"] != u1_fid for item in u2_items)
+
+		# Anti-404-oracle on peer custom feature GET & clone
+		assert test_client.get(f"/api/v1/features/{u1_fid}?project_id={p1_id}", headers=u2_headers).status_code == 404
+		assert test_client.post(f"/api/v1/features/{u1_fid}/clone?project_id={p1_id}", json={}, headers=u2_headers).status_code == 404
+
+		# Anti-404-oracle (INV-002): caller lacking feature:update / feature:delete receives 403 for nonexistent, peer, and builtin IDs
+		missing_id = uuid4()
+		builtin_fid = next(item["feature_id"] for item in u2_items if item["is_builtin"])
+		for target_fid in (missing_id, u1_fid, builtin_fid):
+			assert (
+				test_client.patch(
+					f"/api/v1/features/{target_fid}?project_id={p1_id}",
+					json={"display_name": "Probe"},
+					headers=u2_headers,
+				).status_code
+				== 403
+			)
+			assert (
+				test_client.delete(
+					f"/api/v1/features/{target_fid}?project_id={p1_id}",
+					headers=u2_headers,
+				).status_code
+				== 403
+			)
+		assert (
+			test_client.patch(
+				f"/api/v1/feature-sets/{missing_id}?project_id={p1_id}",
+				json={"name": "Probe"},
+				headers=u2_headers,
+			).status_code
+			== 403
+		)
+		assert (
+			test_client.delete(
+				f"/api/v1/feature-sets/{missing_id}?project_id={p1_id}",
+				headers=u2_headers,
+			).status_code
+			== 403
+		)
+
+		# u1 creates a custom feature set; u2 (OWN) must not see it in list, get-by-id, or compatibility
+		fs_res = test_client.post(
+			"/api/v1/feature-sets",
+			json={
+				"project_id": p1_id,
+				"set_key": "u1_secret_set",
+				"name": "U1 Secret Set",
+				"feature_ids": [u1_fid],
+			},
+			headers=u1_headers,
+		)
+		assert fs_res.status_code == 201, fs_res.text
+		u1_fs_id = fs_res.json()["data"]["feature_set_id"]
+
+		u2_fs_list = test_client.get(f"/api/v1/feature-sets?project_id={p1_id}", headers=u2_headers)
+		assert u2_fs_list.status_code == 200
+		u2_fs_items = u2_fs_list.json()["data"]["items"]
+		assert all(item["feature_set_id"] != u1_fs_id for item in u2_fs_items)
+		assert test_client.get(f"/api/v1/feature-sets/{u1_fs_id}?project_id={p1_id}", headers=u2_headers).status_code == 404
+		builtin_fs_id = next(item["feature_set_id"] for item in u2_fs_items if item["is_builtin"])
+		for target_fs_id in (u1_fs_id, builtin_fs_id):
+			assert (
+				test_client.patch(
+					f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}",
+					json={"name": "Probe"},
+					headers=u2_headers,
+				).status_code
+				== 403
+			)
+			assert (
+				test_client.delete(
+					f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}",
+					headers=u2_headers,
+				).status_code
+				== 403
+			)
+
+		# Non-member receives 403 (not 404) on GET/PATCH/DELETE for missing, peer, and builtin IDs
+		for target_fid in (missing_id, u1_fid, builtin_fid):
+			assert test_client.get(f"/api/v1/features/{target_fid}?project_id={p1_id}", headers=outsider_headers).status_code == 403
+			assert (
+				test_client.patch(
+					f"/api/v1/features/{target_fid}?project_id={p1_id}",
+					json={"display_name": "Probe"},
+					headers=outsider_headers,
+				).status_code
+				== 403
+			)
+			assert test_client.delete(f"/api/v1/features/{target_fid}?project_id={p1_id}", headers=outsider_headers).status_code == 403
+		for target_fs_id in (missing_id, u1_fs_id, builtin_fs_id):
+			assert test_client.get(f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}", headers=outsider_headers).status_code == 403
+			assert (
+				test_client.patch(
+					f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}",
+					json={"name": "Probe"},
+					headers=outsider_headers,
+				).status_code
+				== 403
+			)
+			assert test_client.delete(f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}", headers=outsider_headers).status_code == 403
+
+		u2_compat = test_client.get(f"/api/v1/features/compatibility?project_id={p1_id}", headers=u2_headers)
+		assert u2_compat.status_code == 200
+		assert all(item["feature_key"] != "u1_secret_expr" for item in u2_compat.json()["data"]["items"])
+
+		# Import dataset in p2 and verify p1 compatibility/preview rejects with 404 (not leaked across projects)
+		csv_path = tmp_path / "p2_ds.csv"
+		pd.DataFrame({"tx_id": ["1"], "tx_time": ["2026-10-01 00:00:00"], "amt": [100.0], "acct": ["a"], "is_fraud": [0]}).to_csv(csv_path, index=False)
+		p2_ds = test_client.post(
+			"/api/v1/datasets/import",
+			json={"project_id": p2_id, "dataset_name": "p2_ds", "file_path": str(csv_path)},
+			headers=admin_headers,
+		).json()["data"]
+		p2_art_id = p2_ds["artifacts"][0]["artifact_id"]
+
+		assert (
+			test_client.get(
+				f"/api/v1/features/compatibility?project_id={p1_id}&artifact_id={p2_art_id}",
+				headers=u2_headers,
+			).status_code
+			== 404
+		)
+		assert (
+			test_client.post(
+				"/api/v1/features/preview",
+				json={
+					"project_id": p1_id,
+					"artifact_id": p2_art_id,
+					"feature_spec": {
+						"feature_key": "p2_leak_test",
+						"display_name": "P2 Leak",
+						"megafamily": "MONETARY",
+						"compute_kind": "EXPRESSION",
+						"output_type": "NUMERIC",
+						"config_json": {"expr": "amount * 2"},
+						"required_inputs": ["amount"],
+					},
+				},
+				headers=u2_headers,
+			).status_code
+			== 404
+		)

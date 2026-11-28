@@ -265,6 +265,7 @@ def test_training_run_executor_runs_builtin_and_script_over_presigned_storage():
 		builtin_write_keys = [
 			f"{builtin_prefix}/model.joblib",
 			f"{builtin_prefix}/preprocessor.joblib",
+			f"{builtin_prefix}/artifact_manifest.json",
 			f"{builtin_prefix}/metrics.json",
 			f"{builtin_prefix}/eval_predictions.parquet",
 		]
@@ -289,6 +290,7 @@ def test_training_run_executor_runs_builtin_and_script_over_presigned_storage():
 		builtin_result = TrainingRunExecutor(file_storage=builtin_storage).run(builtin_payload)
 		assert builtin_result.is_success is True, builtin_result.error_message
 		assert f"{builtin_prefix}/model.joblib" in http_srv.files
+		assert f"{builtin_prefix}/artifact_manifest.json" in http_srv.files
 		assert f"{builtin_prefix}/metrics.json" in http_srv.files
 		assert f"{builtin_prefix}/eval_predictions.parquet" in http_srv.files
 
@@ -299,6 +301,7 @@ def test_training_run_executor_runs_builtin_and_script_over_presigned_storage():
 		script_write_keys = [
 			f"{script_prefix}/model.joblib",
 			f"{script_prefix}/model_bundle.zip",
+			f"{script_prefix}/artifact_manifest.json",
 			f"{script_prefix}/metrics.json",
 			f"{script_prefix}/eval_predictions.parquet",
 		]
@@ -325,6 +328,7 @@ def test_training_run_executor_runs_builtin_and_script_over_presigned_storage():
 		script_result = TrainingRunExecutor(file_storage=script_storage).run(script_payload)
 		assert script_result.is_success is True, script_result.error_message
 		assert f"{script_prefix}/model_bundle.zip" in http_srv.files
+		assert f"{script_prefix}/artifact_manifest.json" in http_srv.files
 		assert f"{script_prefix}/metrics.json" in http_srv.files
 
 
@@ -671,6 +675,7 @@ def run_inference(input_file, artifact_dir):
 	prefix = f"models/{model_id}/runs/{run_id}"
 	standard_write_keys = [
 		f"{prefix}/model_bundle.zip",
+		f"{prefix}/artifact_manifest.json",
 		f"{prefix}/metrics.json",
 		f"{prefix}/eval_predictions.parquet",
 	]
@@ -706,6 +711,7 @@ def run_inference(input_file, artifact_dir):
 
 		assert result.is_success is True, result.error_message
 		assert f"{prefix}/model_bundle.zip" in http_srv.files
+		assert f"{prefix}/artifact_manifest.json" in http_srv.files
 		assert f"{prefix}/metrics.json" in http_srv.files
 		assert f"{prefix}/custom_scaler.pkl" not in http_srv.files
 		assert f"{prefix}/vocab.json" not in http_srv.files
@@ -730,6 +736,7 @@ def test_remote_entrypoint_reads_spec_url_and_emits_structured_result_json(monke
 	write_keys = [
 		f"{prefix}/model.joblib",
 		f"{prefix}/preprocessor.joblib",
+		f"{prefix}/artifact_manifest.json",
 		f"{prefix}/metrics.json",
 		f"{prefix}/eval_predictions.parquet",
 	]
@@ -778,6 +785,7 @@ def test_remote_entrypoint_reads_spec_url_and_emits_structured_result_json(monke
 		assert parsed.is_success is True
 		assert parsed.run_id == run_id
 		assert f"{prefix}/model.joblib" in http_srv.files
+		assert f"{prefix}/artifact_manifest.json" in http_srv.files
 		assert f"{prefix}/metrics.json" in http_srv.files
 
 

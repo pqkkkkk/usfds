@@ -19,7 +19,7 @@ Dưới đây là danh mục use case hệ thống (SUC) cho các chức năng q
 | --- | --- | --- | --- | --- |
 | **SUC-27** | **View models & training runs** | Data Scientist | Xem danh mục mô hình đã đăng ký (`BUILTIN` & `SCRIPT`), các phiên bản mô hình (`ModelVersion`) và lịch sử các lần chạy huấn luyện (`TrainingRun`) trong dự án. | High |
 | **SUC-08** | **Start model training** | Data Scientist | Chọn tập dữ liệu đầu vào (`FEATURE_ENGINEERED` / `PRE_PROCESSED`), chọn mô hình mục tiêu, cấu hình siêu tham số (`hyperparameters`) và khởi chạy huấn luyện. | High |
-| **SUC-09** | **View model training result** | Data Scientist | Xem các chỉ số đánh giá (`ROC-AUC`, `PR-AUC`, `F1`, `F2`, `Precision`, `Recall`, `Confusion Matrix`), đồ thị đường cong và mô phỏng điều chỉnh ngưỡng quyết định (`Threshold Simulator`). | High |
+| **SUC-09** | **View model training result** | Data Scientist | Xem các chỉ số đánh giá `TASK-105` (`ROC-AUC`, `PR-AUC`, `F1`, `F2`, `MCC`, `Best MCC`, `Precision@k`, `P@0.2-R`, `AUC-PR Card`, `CP@100`, `Confusion Matrix`), đường cong `ROC` / `PR` / `Card PR` và mô phỏng ngưỡng quyết định (`Threshold Simulator`). <!-- [26-11-28] --> | High |
 | **SUC-10** | **Activate model** | Data Scientist | Kiểm tra tính toàn vẹn artifact, thiết lập ngưỡng quyết định (`decision_threshold`) và đưa phiên bản mô hình (`ModelVersion`) vào trạng thái hoạt động (`APPROVED`) để sẵn sàng phục vụ phát hiện gian lận (`SUC-15`). | High |
 | **SUC-17** | **Import custom model** | Data Scientist | Tải lên gói mã nguồn `.zip` hoặc trỏ đường dẫn thư mục/tệp mô hình tùy chỉnh, kiểm tra an toàn 2 giai đoạn (Static AST + Dynamic Dry-Run) và đăng ký vào Model Registry. | High |
 
@@ -51,7 +51,7 @@ Dưới đây là danh mục use case hệ thống (SUC) cho các chức năng q
 	- Số lượng phiên bản mô hình đang hoạt động (`Active / Approved Versions`).
 	- Chỉ số `Best PR-AUC` cao nhất đạt được trong dự án kèm tên lần chạy tương ứng.
 4. Tại tab **Training Runs**:
-	- Hệ thống hiển thị bảng danh sách các lần chạy huấn luyện sắp xếp theo thời gian mới nhất, gồm: Tên lần chạy (`run_name`), Thuật toán (`model_name`), Tập dữ liệu (`dataset_artifact_id`), Trạng thái (`PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`), các chỉ số chính (`PR-AUC`, `ROC-AUC`, `F1-Score`), Thời lượng (`duration_seconds`), và cột Hành động (`View Result`, `Activate`).
+	- Hệ thống hiển thị bảng danh sách các lần chạy huấn luyện sắp xếp theo thời gian mới nhất, gồm: Tên lần chạy (`run_name`), Thuật toán (`model_name`), Tập dữ liệu (`dataset_artifact_id`), Trạng thái (`PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`), các chỉ số chính (`PR-AUC`, `ROC-AUC`, `F1-Score`, `CP@100`, `P@100`, `Best MCC`), Thời lượng (`duration_seconds`), và cột Hành động (`View Result`, `Activate`). <!-- [26-11-28] -->
 	- Data Scientist có thể tìm kiếm theo tên lần chạy hoặc lọc theo trạng thái (`status`) và mô hình (`model_id`).
 5. Tại tab **Model Registry**:
 	- Hệ thống hiển thị danh sách các mô hình (`Model`) gồm: Tên hiển thị (`display_name`), Mã định danh (`model_name`), Loại thực thi (`BUILTIN` hoặc `SCRIPT`), Mô tả, và cấu hình siêu tham số mặc định (`default_hyperparameters`).
@@ -76,7 +76,7 @@ Dưới đây là danh mục use case hệ thống (SUC) cho các chức năng q
 	1. Người dùng đang làm việc trong một Dự án (`Active Project`).
 	2. Trong dự án đã có ít nhất một `DatasetArtifact` đạt trạng thái `FEATURE_ENGINEERED` (từ `SUC-05`) hoặc `PRE_PROCESSED` và có `validation_status != 'FAILED'`.
 - **Hậu điều kiện:**
-	- *Thành công:* Bản ghi `training_runs` được cập nhật trạng thái `COMPLETED` kèm bộ chỉ số đánh giá (`accuracy`, `precision_score`, `recall_score`, `f1_score`, `loss`, `custom_metrics`) và `recommended_threshold`; liên kết dữ liệu huấn luyện được ghi nhận vào bảng `run_datasets`; tệp trọng số mô hình và `preprocessor.joblib` (hoặc `model_bundle.zip`) được lưu trữ bất biến trên `IFileStorage` kèm mã băm `checksum_sha256`; một phiên bản mô hình mới (`model_versions`) được tự động cấp phát số hiệu `semver` và đăng ký vào Model Registry ở trạng thái `CANDIDATE`.
+	- *Thành công:* Bản ghi `training_runs` được cập nhật trạng thái `COMPLETED` kèm bộ chỉ số đánh giá (`accuracy`, `precision_score`, `recall_score`, `f1_score`, `custom_metrics` theo chuẩn `TASK-105`) và `recommended_threshold`; liên kết dữ liệu huấn luyện được ghi nhận vào bảng `run_datasets`; tệp trọng số mô hình, `preprocessor.joblib` (hoặc `model_bundle.zip`), tùy chọn `fitted_pipeline.joblib`, và `artifact_manifest.json` được lưu trữ bất biến trên `IFileStorage` kèm mã băm `checksum_sha256`; một phiên bản mô hình mới (`model_versions`) được tự động cấp phát số hiệu `semver` và đăng ký vào Model Registry ở trạng thái `CANDIDATE`. <!-- [26-11-28] -->
 	- *Thất bại:* Bản ghi `training_runs` chuyển sang trạng thái `FAILED` kèm thông tin lỗi (`error_message`); không sinh bản ghi `model_versions` mới.
 - **Sự kiện kích hoạt (Trigger):** Data Scientist nhấn nút **“+ New Training Run”** tại màn hình Model Hub (`/models`) hoặc điều hướng từ bước hoàn tất làm giàu dữ liệu (`SUC-05`).
 
@@ -119,7 +119,7 @@ Dưới đây là danh mục use case hệ thống (SUC) cho các chức năng q
 - **Tên Use Case:** View model training result (Xem kết quả huấn luyện mô hình)
 - **Tác nhân chính (Primary Actor):** Data Scientist
 - **Tác nhân phụ (Secondary Actor):** `TrainingOrchestrationService`, `MetricEvaluator`
-- **Mô tả:** Cho phép Data Scientist xem báo cáo đánh giá hiệu năng chi tiết của mô hình sau khi huấn luyện (`ROC-AUC`, `PR-AUC`, `Precision`, `Recall`, `F1-Score`, `F2-Score`, `Confusion Matrix`), quan sát đồ thị `ROC Curve`, `Precision-Recall Curve`, `Score Distribution` và mô phỏng điều chỉnh ngưỡng cắt điểm rủi ro (`Decision Threshold Simulator`) để chọn ngưỡng vận hành tối ưu trước khi kích hoạt mô hình (`SUC-10`).
+- **Mô tả:** Cho phép Data Scientist xem báo cáo đánh giá hiệu năng chi tiết của mô hình sau khi huấn luyện theo chuẩn `TASK-105` (`ROC-AUC`, `PR-AUC`, `Precision`, `Recall`, `F1-Score`, `F2-Score`, `MCC`, `Best MCC`, `Precision@k`, `Precision@0.2 Recall`, `AUC-PR (Card)`, `Card Precision@k`, `CP@100`, `Confusion Matrix`), quan sát đồ thị `ROC Curve`, `Precision-Recall Curve`, `Card-Level Precision-Recall Curve` và mô phỏng điều chỉnh ngưỡng cắt điểm rủi ro (`Decision Threshold Simulator`) để chọn ngưỡng vận hành tối ưu trước khi kích hoạt mô hình (`SUC-10`). <!-- [26-11-28] -->
 - **Tiền điều kiện:** Bản ghi `TrainingRun` đã tồn tại trong hệ thống (ở trạng thái `COMPLETED` hoặc `FAILED`).
 - **Hậu điều kiện:** Báo cáo hiệu năng, biểu đồ đánh giá và trình mô phỏng ngưỡng được hiển thị trực quan; người dùng có thể chuyển tiếp ngưỡng quyết định đã chọn sang hộp thoại kích hoạt mô hình (`SUC-10`).
 - **Sự kiện kích hoạt (Trigger):** Data Scientist chọn một lần chạy từ danh sách `Training Runs` (`SUC-27`) hoặc được điều hướng tự động ngay sau khi `SUC-08` hoàn tất.
@@ -130,17 +130,16 @@ Dưới đây là danh mục use case hệ thống (SUC) cho các chức năng q
 2. Hệ thống gọi `GET /api/v1/training/runs/{run_id}` (và `GET /api/v1/training/versions/{version_id}` nếu có `version_id`).
 3. Hệ thống hiển thị bảng điều khiển kết quả huấn luyện gồm 4 khu vực chính:
 	- **Thông tin định danh & Truy vết (Lineage Metadata):** Tên lần chạy (`run_name`), tên mô hình, số hiệu phiên bản (`semver`), trạng thái phiên bản (`CANDIDATE` / `APPROVED`), thời gian thực thi (`duration_seconds`), mã kiểm tra `checksum_sha256`, và liên kết tới `dataset_artifact_id`.
-	- **Bộ chỉ số hiệu năng cốt lõi (Core Performance KPIs):**
-		- Các chỉ số chuyên biệt cho dữ liệu gian lận mất cân bằng: `PR-AUC` (Average Precision), `ROC-AUC`, `F1-Score`, `F2-Score` (ưu tiên Recall gấp 2 lần Precision).
-		- Các chỉ số chuẩn: `Precision`, `Recall`, `Accuracy`, `Loss`.
+	- **Bộ chỉ số hiệu năng cốt lõi (Core Performance KPIs — `TASK-105`):** <!-- [26-11-28] -->
+		- Các chỉ số chuyên biệt cho dữ liệu gian lận mất cân bằng: `PR-AUC` (Average Precision), `ROC-AUC`, `F1-Score`, `F2-Score`, `MCC` (Matthews Correlation Coefficient), `Best MCC`, `Precision@100`, `P@0.2-R`, `AUC-PR (Card)`, và `CP@100` (Card Precision@100), cùng các chỉ số chuẩn `Precision`, `Recall`, `Accuracy`.
+		- Bảng xếp hạng Top-k (`Precision@k` & `Card-Precision@k` cho `k ∈ {50, 100, 200, 500}` tổng thể & trung bình theo ngày với chuẩn hóa `min(k, n_day)` khi ngày có ít giao dịch hơn `k`) và siêu dữ liệu thẻ (`card_metrics_meta`).
 	- **Mô phỏng ngưỡng quyết định & Ma trận nhầm lẫn (Interactive Threshold Simulator & Confusion Matrix):**
-		- Thanh trượt **Decision Threshold Slider** (từ `0.01` đến `0.99`, tra cứu tức thời trên lưới 100 điểm `threshold_tuning_grid` của `MetricEvaluator`) cùng các nút chọn nhanh ngưỡng khuyến nghị (`recommended_thresholds`: `Best F1`, `Best F2`, `Youden's J`, `Target Recall ≥ 90%`, `Target Recall ≥ 95%`).
+		- Thanh trượt **Decision Threshold Slider** (từ `0.01` đến `0.99`, tra cứu tức thời trên lưới 100 điểm `threshold_tuning_grid` của `MetricEvaluator`) cùng các nút chọn nhanh ngưỡng khuyến nghị (`recommended_thresholds`: `Best F1`, `Best F2`, `Best MCC`).
 		- Khi Data Scientist kéo thanh trượt hoặc chọn một preset, hệ thống cập nhật tức thời:
 			- Ma trận nhầm lẫn 2x2 (`Confusion Matrix`: `TP` - bắt đúng gian lận, `FP` - báo động giả, `TN` - hợp lệ đúng, `FN` - bỏ sót gian lận) hỗ trợ chuyển đổi hiển thị giữa số lượng tuyệt đối và tỷ lệ phần trăm.
-			- Bộ chỉ số tại ngưỡng đang chọn: `Precision`, `Recall`, `F1-Score`, `F2-Score`, và `False Positive Rate (FPR)`.
-	- **Đồ thị đường cong & Phân phối điểm rủi ro (Evaluation Charts & Configuration):**
-		- Biểu đồ đường cong `ROC Curve` (`FPR` vs `TPR`) và `Precision-Recall Curve` (`Recall` vs `Precision`).
-		- Biểu đồ `Score Distribution Histogram`: Phân bố xác suất dự đoán giữa nhóm giao dịch Hợp lệ (`Legit`) và Gian lận (`Fraud`) kèm vạch đánh dấu ngưỡng quyết định hiện tại.
+			- Bộ chỉ số tại ngưỡng đang chọn: `Precision`, `Recall`, `F1-Score`, `F2-Score`, `MCC`, và `False Positive Rate (FPR)`.
+	- **Đồ thị đường cong & Cấu hình (Evaluation Curves & Configuration):**
+		- Biểu đồ đường cong `ROC Curve` (`FPR` vs `TPR`), `Precision-Recall Curve` (`Recall` vs `Precision`), và `Card-Level Precision-Recall Curve` (`pr_curve_card` kèm `AUC-PR (Card)`).
 		- Khung thông tin `Hyperparameters` và đường dẫn lưu trữ `artifact_uri`.
 4. Data Scientist nhấn nút **Activate Model Version** để mở hộp thoại `SUC-10` kèm ngưỡng `decision_threshold` đang chọn trên thanh trượt.
 

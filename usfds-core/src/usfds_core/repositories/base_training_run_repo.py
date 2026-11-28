@@ -46,6 +46,11 @@ class ITrainingRunRepository(ABC):
         """List PENDING or RUNNING training runs referencing any of the given dataset artifact IDs."""
         pass
 
+    @abstractmethod
+    def list_active_by_project(self, project_id: UUID) -> List[TrainingRun]:
+        """List PENDING or RUNNING training runs belonging to the given project."""
+        pass
+
     def list_active_remote_runs(self) -> List[TrainingRun]:
         """List RUNNING training runs that have an external_job_id for remote polling (ISS-009)."""
         return []

@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from usfds_core.domain.entities.auth import ActorContext
+from usfds_core.domain.entities.auth import AccessTarget, ActorContext
 from usfds_core.domain.entities.feature import Feature, FeatureSet
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.authz_service import AuthzService
@@ -109,13 +109,15 @@ def list_features(
 	service: FeatureManagementService = Depends(get_feature_management_service),
 	user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[CursorPage[FeatureResponse]]:
-	authz.require_project_scope(actor, "feature:read", project_id)
+	owner_filter = authz.resolve_project_list_owner(actor, "feature:read", project_id)
 	items = service.list_features(
 		project_id=project_id,
 		include_builtin=include_builtin,
 		megafamily=megafamily,
 		status=status_filter,
 	)
+	if owner_filter is not None:
+		items = [f for f in items if f.is_builtin or f.user_id == owner_filter]
 	if origin:
 		origin_upper = origin.strip().upper()
 		if origin_upper == "BUILTIN":
@@ -154,12 +156,16 @@ def get_feature_compatibility(
 	authz: AuthzService = Depends(get_authz_service),
 	service: FeatureManagementService = Depends(get_feature_management_service),
 ) -> ApiResponse[FeatureCompatibilityReportResponse]:
-	authz.require_project_scope(actor, "feature:read", project_id)
-	report = service.check_compatibility(
-		project_id=project_id,
-		dataset_id=dataset_id,
-		artifact_id=artifact_id,
-	)
+	owner_filter = authz.resolve_project_list_owner(actor, "feature:read", project_id)
+	try:
+		report = service.check_compatibility(
+			project_id=project_id,
+			dataset_id=dataset_id,
+			artifact_id=artifact_id,
+			owner_id=owner_filter,
+		)
+	except LookupError as exc:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 	dto = FeatureCompatibilityReportResponse(
 		available_columns=report.available_columns,
 		items=[FeatureCompatibilityItemResponse(**it.model_dump()) for it in report.items],
@@ -213,13 +219,14 @@ def preview_feature(
 	authz: AuthzService = Depends(get_authz_service),
 	service: FeatureManagementService = Depends(get_feature_management_service),
 ) -> ApiResponse[FeaturePreviewResponse]:
-	authz.require_project_scope(actor, "feature:read", req.project_id)
+	owner_filter = authz.resolve_project_list_owner(actor, "feature:read", req.project_id)
 	try:
 		res = service.preview_feature(
 			project_id=req.project_id,
 			artifact_id=req.artifact_id,
 			feature_id=req.feature_id,
 			feature_spec=req.feature_spec,
+			owner_id=owner_filter,
 		)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -243,6 +250,10 @@ def get_feature(
 		feat = service.get_feature(feature_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	if not feat.is_builtin and not authz.can_read(
+		actor, "feature:read", AccessTarget(project_id=project_id, owner_id=feat.user_id)
+	):
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Không tìm thấy đặc trưng '{feature_id}'.")
 	owner = resolve_owners(user_repo, [feat.user_id] if feat.user_id else []).get(feat.user_id)
 	return ApiResponse.ok(data=_to_feature_response(feat, owner=owner))
 
@@ -257,14 +268,13 @@ def update_feature(
 	service: FeatureManagementService = Depends(get_feature_management_service),
 	user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[FeatureResponse]:
+	authz.require_project_scope(actor, "feature:update", project_id)
 	try:
 		existing = service.get_feature(feature_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-	if existing.is_builtin:
-		authz.require_project_scope(actor, "feature:update", project_id)
-	else:
+	if not existing.is_builtin:
 		authz.require_project_permission(
 			actor, "feature:update", project_id, owner_id=existing.user_id, action="mutate"
 		)
@@ -302,14 +312,13 @@ def delete_feature(
 	authz: AuthzService = Depends(get_authz_service),
 	service: FeatureManagementService = Depends(get_feature_management_service),
 ) -> ApiResponse[bool]:
+	authz.require_project_scope(actor, "feature:delete", project_id)
 	try:
 		existing = service.get_feature(feature_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-	if existing.is_builtin:
-		authz.require_project_scope(actor, "feature:delete", project_id)
-	else:
+	if not existing.is_builtin:
 		authz.require_project_permission(
 			actor, "feature:delete", project_id, owner_id=existing.user_id, action="mutate"
 		)
@@ -335,6 +344,21 @@ def clone_feature(
 	user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[FeatureResponse]:
 	authz.require_project_permission(actor, "feature:create", project_id, action="create")
+	try:
+		src = service.get_feature(feature_id)
+	except LookupError as exc:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	if not src.is_builtin:
+		src_project_id = src.project_id
+		if src_project_id != project_id or not authz.can_read(
+			actor,
+			"feature:read",
+			AccessTarget(project_id=src_project_id, owner_id=src.user_id),
+		):
+			raise HTTPException(
+				status_code=status.HTTP_404_NOT_FOUND,
+				detail=f"Không tìm thấy đặc trưng '{feature_id}' trong dự án.",
+			)
 	try:
 		cloned = service.clone_feature(
 			feature_id=feature_id,
@@ -369,8 +393,10 @@ def list_feature_sets(
 	service: FeatureManagementService = Depends(get_feature_management_service),
 	user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[CursorPage[FeatureSetResponse]]:
-	authz.require_project_scope(actor, "feature:read", project_id)
+	owner_filter = authz.resolve_project_list_owner(actor, "feature:read", project_id)
 	sets = service.list_feature_sets(project_id=project_id, include_builtin=include_builtin)
+	if owner_filter is not None:
+		sets = [s for s in sets if s.is_builtin or s.user_id == owner_filter]
 	if search and search.strip():
 		q = search.strip().lower()
 		sets = [
@@ -436,6 +462,10 @@ def get_feature_set(
 		fs = service.get_feature_set(feature_set_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	if not fs.is_builtin and not authz.can_read(
+		actor, "feature:read", AccessTarget(project_id=project_id, owner_id=fs.user_id)
+	):
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Không tìm thấy gói đặc trưng '{feature_set_id}'.")
 	owner = resolve_owners(user_repo, [fs.user_id] if fs.user_id else []).get(fs.user_id)
 	return ApiResponse.ok(data=_to_feature_set_response(fs, owner=owner))
 
@@ -450,14 +480,13 @@ def update_feature_set(
 	service: FeatureManagementService = Depends(get_feature_management_service),
 	user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[FeatureSetResponse]:
+	authz.require_project_scope(actor, "feature:update", project_id)
 	try:
 		existing = service.get_feature_set(feature_set_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-	if existing.is_builtin:
-		authz.require_project_scope(actor, "feature:update", project_id)
-	else:
+	if not existing.is_builtin:
 		authz.require_project_permission(
 			actor, "feature:update", project_id, owner_id=existing.user_id, action="mutate"
 		)
@@ -489,14 +518,13 @@ def delete_feature_set(
 	authz: AuthzService = Depends(get_authz_service),
 	service: FeatureManagementService = Depends(get_feature_management_service),
 ) -> ApiResponse[bool]:
+	authz.require_project_scope(actor, "feature:delete", project_id)
 	try:
 		existing = service.get_feature_set(feature_set_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-	if existing.is_builtin:
-		authz.require_project_scope(actor, "feature:delete", project_id)
-	else:
+	if not existing.is_builtin:
 		authz.require_project_permission(
 			actor, "feature:delete", project_id, owner_id=existing.user_id, action="mutate"
 		)

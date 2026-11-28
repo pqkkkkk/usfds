@@ -120,7 +120,7 @@ Read this file for **every** task (plan and review).
 
 ### `INV-011` — Safe deletion & zero orphans
 - **Rule:**
-  - In-use resources cannot be deleted: dataset with an active job → `409`; feature with dependents / in a `FeatureSet` / used by an `ACTIVE` rule → `400`; `CORE` metadata → `400`; project with active jobs → `400`. Deleting an active / in-use rule is not guarded yet (`ISS-002`).
+  - In-use resources cannot be deleted: dataset with an active job → `409`; feature with dependents / in a `FeatureSet` / used by an `ACTIVE` rule → `400`; `CORE` metadata → `400`; project with active jobs or training runs (`ITrainingRunRepository.list_active_by_project`) → `400`; active rules or rules in a project with active `use_rules=True` jobs → `409` (non-active rules soft-archive to read-only `RuleStatus.ARCHIVED`, `ISS-002`, `ISS-048`). <!-- [26-11-28] -->
   - Deleting a DB record that owns files (e.g. `delete_dataset`) also deletes its artifacts on `IFileStorage` (`ISS-017`). `user_id` foreign keys use `ON DELETE RESTRICT` (`ISS-023`).
 - **Enforcement:** Tier 2 (`test_dataset_api.py`, `test_feature_api.py`, `test_migrations.py`) + Tier 3.
 
@@ -162,15 +162,15 @@ Read this file for **every** task (plan and review).
 | `P-04` | Dependency inversion | 1 | `test_architecture_guards.py` (`INV-005` + engine allowlist) | `ISS-057` |
 | `INV-001` | Auth-by-default & CORS | 1 | `test_route_security_guard.py`, `test_auth_and_rbac_api.py` | — |
 | `INV-002` | Project isolation & storage auth | 1 + 2 | `test_route_security_guard.py`, `test_auth_and_rbac_api.py` | — |
-| `INV-003` | 3-scope RBAC & `OWN` | 2 + 3 | `test_auth_and_rbac_api.py`, `usfds-review` | `ISS-052` |
+| `INV-003` | 3-scope RBAC & `OWN` | 2 + 3 | `test_auth_and_rbac_api.py`, `test_feature_api.py`, `usfds-review` | — <!-- [26-11-28] --> |
 | `INV-004` | File I/O & code sandbox | 2 + 3 | `test_feature_management.py`, `test_modal_provider.py`, `test_s3_storage.py` | — |
 | `INV-005` | Clean Architecture layering | 1 | `test_architecture_guards.py`, `test_route_security_guard.py` | — |
 | `INV-006` | PG compat & single-head Alembic | 1 | `test_pg_compat_guard.py`, `test_migrations.py` | — |
-| `INV-007` | Bounded memory for large data | 1 + 3 | `test_architecture_guards.py` | `ISS-049` |
+| `INV-007` | Bounded memory for large data | 1 + 3 | `test_architecture_guards.py`, `test_staging_streaming.py` | — <!-- [26-11-28] --> |
 | `INV-008` | Queue sync, idempotency, DB hygiene | 1 + 2 | `test_worker_guards.py`, `test_queue_mode_api.py`, `test_remote_poller.py` | — |
-| `INV-009` | Two-tier prep & anti-leakage | 2 + 3 | `test_architecture_guards.py`, `test_feature_engineering_service.py` | `ISS-050` |
+| `INV-009` | Two-tier prep & anti-leakage | 2 + 3 | `test_architecture_guards.py`, `test_feature_engineering_service.py`, `test_artifact_manifest_and_pipeline.py` | — <!-- [26-11-28] --> |
 | `INV-010` | Single-source columns & labels | 2 + 3 | `test_system_metadata.py`, `test_mapping_service.py`, `test_project_warehouse.py`, `test_rule_engine.py` | — |
-| `INV-011` | In-use & zero-orphan delete | 2 + 3 | `test_dataset_api.py`, `test_feature_api.py`, `test_migrations.py` | `ISS-002`, `ISS-048` |
+| `INV-011` | In-use & zero-orphan delete | 2 + 3 | `test_dataset_api.py`, `test_feature_api.py`, `test_rule_api.py`, `test_project_api.py`, `test_migrations.py` | — <!-- [26-11-28] --> |
 | `INV-012` | Optimistic lock & immutability | 2 | `test_case_repositories.py`, `test_model_version_uniqueness.py`, `test_rule_api.py` | — |
 | `INV-013` | Hybrid decision & metric math | 2 + 3 | `test_architecture_guards.py`, `test_insight_report_service.py` | — |
 | `INV-014` | FE layering & error propagation | 1 + 2 | `test_layering_guard.mjs`, `client.test.ts`, `usfds-review` | `ISS-032` |
