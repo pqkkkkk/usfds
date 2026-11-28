@@ -2,6 +2,12 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-11-28 — Runtime Worker Diagram
+Plan: `.plan/runtime_worker_diagram.md` · Board: `.plan/BOARD.md`
+
+- Docs: clarified the BullMQ queue, dedicated and remote worker grouping, and remote status polling in the client–server runtime diagram.
+- Verified: Mermaid syntax parsed successfully; runtime interactions checked against implementation.
+
 ## 2026-11-28 — Docs Dashboard Review Redesign
 Plan: `.plan/docs_dashboard_review_redesign.md` · Board: `.plan/BOARD.md`
 
