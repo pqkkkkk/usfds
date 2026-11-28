@@ -10,6 +10,11 @@ Plan: `.plan/pipeline_governance_and_metrics.md` · Board: `.plan/BOARD.md`
 - Feature AuthZ & Staging Streaming (`ISS-052`, `ISS-004` — `core`, `infra`, `server`): enforced `GrantScope.OWN`, anti-404-oracle (`require_project_scope` before lookup on read and mutation routes), DAG catalog owner filtering, and `dataset.project_id` checks on `feature_router.py`/`feature_service.py`; streamed staged inference inputs via `duckdb_io` + `save_file()`, moved staged plugin zip cleanup post-validation, and added an idempotent 1-day `uploads/` lifecycle rule in `S3FileStorage.ensure_bucket()`.
 - TASK-105 Training Metrics (`ISS-038` — `core`, `web`): implemented all 11 pure-NumPy `TASK-105` metrics (`mcc`, `precision_at_k`, `precision_at_0_2_recall`, `auc_pr_card`, `pr_curve_card`, `card_precision_at_k`, `cp_at_100`, `card_metrics_meta`) in `MetricEvaluator` and `_usfds_runner.py`, removed legacy metrics (`youden_j`, `high_recall_90/95`, `score_distribution`, `log_loss`), extracted `useRuleCatalog`/`useModelHub`/`useTrainingRunDetail` hooks (`INV-014`), and updated `TrainingRunDetailView` and `ModelHubView`.
 - Docs & Verification: synced `docs/arch/*`, `docs/features/detection/training/suc-spec.md`, `docs/issues/*`, `.plan/BOARD.md`; verified `core` (`238 passed, 9 skipped`), `infra` (`58 passed`), `server` (`72 passed`), `worker` (`13 passed`), `cli` (`5 passed`), and `usfds-web` (`pretest 3 passed`, `npm run build && npm run lint` 0 errors, 5 targeted Vitest suites `14 passed`).
+## 2026-11-28 — Runtime Worker Diagram
+Plan: `.plan/runtime_worker_diagram.md` · Board: `.plan/BOARD.md`
+
+- Docs: clarified the BullMQ queue, dedicated and remote worker grouping, and remote status polling in the client–server runtime diagram.
+- Verified: Mermaid syntax parsed successfully; runtime interactions checked against implementation.
 
 ## 2026-11-28 — Docs Dashboard Review Redesign
 Plan: `.plan/docs_dashboard_review_redesign.md` · Board: `.plan/BOARD.md`

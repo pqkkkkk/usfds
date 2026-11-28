@@ -38,3 +38,4 @@
 | [`agent_context_and_guard_refinement`](agent_context_and_guard_refinement.md) | ISS-059 | Done (26-11-28) | M1–M3 | `arch_docs_principles_english` | `AGENTS.md`, `CLAUDE.md`, `docs/design-system.md`, `docs/arch/**`, `docs/features/{detection/suc-spec,critical_changes}.md`, `.claude/skills/**`, `.agents/skills/**`, `usfds-core/tests/test_architecture_guards.py`, `usfds-infra/tests/test_migrations.py`, `usfds-web/tests/test_layering_guard.mjs` |
 | [`docs_dashboard_review_redesign`](docs_dashboard_review_redesign.md) | — | Done (26-11-28) | M1–M2 | — | per plan §3 |
 | [`pipeline_governance_and_metrics`](pipeline_governance_and_metrics.md) | ISS-001, ISS-002, ISS-004, ISS-038, ISS-048, ISS-049, ISS-050, ISS-051, ISS-052, ISS-053 | Done (26-11-28) | M1–M6 | — | per plan §3 <!-- [26-11-28] --> |
+| [`runtime_worker_diagram`](runtime_worker_diagram.md) | — | Done (26-11-28) | M1 | — | `docs/arch/01-context-and-runtime.md` |

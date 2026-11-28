@@ -66,18 +66,38 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 | Job queue | **BullMQ on PostgreSQL** (`bullmq` schema) | No Redis / RabbitMQ. |
 
 ## 4. Client–server–worker runtime & remote compute
+<!-- [26-11-28] Clarify BullMQ and remote worker communication. -->
 
 ```mermaid
 flowchart LR
-    Client["usfds-web"] -->|"HTTP REST"| API["usfds-server\n(FastAPI + RemoteTrainingPoller)"]
+    Client["usfds-web"] -->|"HTTP REST"| API
     Client -.->|"Presigned PUT/GET"| S3["RustFS / S3"]
-    API -->|"OLTP SQL"| PG["PostgreSQL\n(tables + bullmq schema)"]
-    API -->|"enqueue / enqueue_and_wait"| PG
-    PG -->|"Poll & lock"| W["usfds-worker\n(4 BullMQ queues)"]
-    W -->|"Read/write Parquet & models"| S3
-    W -->|"Update job / facts"| PG
-    API -->|"spawn(RemoteTrainingJobSpec)\npresigned URLs only"| Modal["Modal remote compute\n(CPU / GPU T4)"]
-    Modal -.->|"Presigned GET/PUT\n(zero credentials)"| S3
+    subgraph Server["usfds-server"]
+        API["FastAPI / dispatch"]
+        Poller["RemoteTrainingPoller"]
+    end
+    subgraph PG["PostgreSQL"]
+        DB["OLTP tables"]
+        Queue["BullMQ queues<br/>(bullmq schema)"]
+    end
+    subgraph Workers["Workers / compute"]
+        W["usfds-worker<br/>(BullMQ consumer)"]
+        Remote["Remote provider worker<br/>(Modal CPU / GPU)"]
+    end
+    API -->|"OLTP SQL"| DB
+    API -->|"enqueue job"| Queue
+    API -.->|"enqueue_and_wait: poll status / result"| Queue
+    W -->|"poll and lock job"| Queue
+    Queue -->|"deliver job"| W
+    W -->|"completion / failure"| Queue
+    W -->|"update job / facts"| DB
+    W -->|"read/write Parquet & models"| S3
+    API -->|"submit job spec + presigned URLs"| Remote
+    Remote -.->|"external job ID"| API
+    Poller -->|"poll external job ID (default: 15 s)"| Remote
+    Remote -.->|"status / result"| Poller
+    Poller -->|"update terminal status"| DB
+    Remote -.->|"presigned GET/PUT, no storage credentials"| S3
 ```
 
 ### BullMQ queues & jobs (`usfds-worker/src/usfds_worker/main.py`)
