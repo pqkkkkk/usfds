@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import numpy as np
 import polars as pl
+from sklearn.metrics import roc_curve
 import yaml
 
 from usfds_core.services.training.evaluators.metric_evaluator import MetricEvaluator
@@ -108,6 +109,16 @@ def _extract_val_threshold(val_metrics: Dict[str, Any], preset_key: str, default
 	if isinstance(entry, dict) and entry.get("threshold") is not None:
 		return float(entry["threshold"])
 	return float(default)
+
+
+def _compute_recall_at_fpr(y_true: np.ndarray, y_prob: np.ndarray, max_fpr: float) -> Optional[float]:
+	if len(y_true) == 0 or len(np.unique(y_true)) < 2:
+		return None
+	fpr, tpr, _ = roc_curve(y_true, y_prob)
+	mask = fpr <= max_fpr
+	if not np.any(mask):
+		return 0.0
+	return round(float(np.max(tpr[mask])), 4)
 
 
 def load_experiment_config(exp_path: Path) -> Dict[str, Any]:
@@ -280,7 +291,8 @@ def run_experiment_suite(
 
 			# Delegate all metric computation strictly to usfds-core MetricEvaluator.
 			if len(y_val) > 0:
-				val_metrics = MetricEvaluator.evaluate_at_threshold(y_val, val_prob, threshold=0.5)
+				val_pred_05 = (val_prob >= 0.5).astype(int)
+				val_metrics = MetricEvaluator.evaluate(y_val, val_pred_05, y_prob=val_prob)
 				t_best_f1 = _extract_val_threshold(val_metrics, "best_f1", default=0.5)
 				t_best_f2 = _extract_val_threshold(val_metrics, "best_f2", default=0.5)
 			else:
@@ -288,10 +300,30 @@ def run_experiment_suite(
 				t_best_f2 = 0.5
 
 			if len(y_test) > 0:
+				test_pred_05 = (test_prob >= 0.5).astype(int)
+				test_prob_metrics = MetricEvaluator.evaluate(y_test, test_pred_05, y_prob=test_prob)
+				test_ranking = {
+					"pr_auc": test_prob_metrics.get("pr_auc"),
+					"roc_auc": test_prob_metrics.get("roc_auc"),
+					"precision_at_100": test_prob_metrics.get("precision_at_100"),
+					"precision_at_0_2_recall": test_prob_metrics.get("precision_at_0_2_recall"),
+					"precision_at_k": test_prob_metrics.get("precision_at_k"),
+					"recall_at_fpr_1pct": _compute_recall_at_fpr(y_test, test_prob, 0.01),
+					"recall_at_fpr_5pct": _compute_recall_at_fpr(y_test, test_prob, 0.05),
+				}
 				test_default_05 = MetricEvaluator.evaluate_at_threshold(y_test, test_prob, threshold=0.5)
+				test_default_05.update({
+					"pr_auc": test_ranking["pr_auc"],
+					"roc_auc": test_ranking["roc_auc"],
+					"precision_at_100": test_ranking["precision_at_100"],
+					"precision_at_0_2_recall": test_ranking["precision_at_0_2_recall"],
+					"recall_at_fpr_1pct": test_ranking["recall_at_fpr_1pct"],
+					"recall_at_fpr_5pct": test_ranking["recall_at_fpr_5pct"],
+				})
 				test_val_tuned_f1 = MetricEvaluator.evaluate_at_threshold(y_test, test_prob, threshold=t_best_f1)
 				test_val_tuned_f2 = MetricEvaluator.evaluate_at_threshold(y_test, test_prob, threshold=t_best_f2)
 			else:
+				test_ranking = {}
 				test_default_05 = {}
 				test_val_tuned_f1 = {}
 				test_val_tuned_f2 = {}
@@ -315,6 +347,7 @@ def run_experiment_suite(
 					"best_f1": t_best_f1,
 					"best_f2": t_best_f2,
 				},
+				"test_ranking": test_ranking,
 				"test_default_05": test_default_05,
 				"test_val_tuned_f1": test_val_tuned_f1,
 				"test_val_tuned_f2": test_val_tuned_f2,

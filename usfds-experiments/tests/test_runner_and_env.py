@@ -156,6 +156,10 @@ def test_runner_writes_standard_metrics_json_and_resumes(tmp_path: Path) -> None
 	assert "val_thresholds" in payload
 	assert payload["test_default_05"]["pr_auc"] is not None
 	assert payload["test_default_05"]["roc_auc"] is not None
+	assert payload["test_default_05"]["recall_at_fpr_1pct"] is not None
+	assert payload["test_default_05"]["recall_at_fpr_5pct"] is not None
+	assert payload["test_ranking"]["precision_at_100"] is not None
+	assert payload["test_ranking"]["precision_at_0_2_recall"] is not None
 	assert payload["train_time_sec"] >= 0.0
 	assert payload["infer_latency_ms"] >= 0.0
 
