@@ -1,3 +1,4 @@
+import math
 from typing import Optional, Tuple
 import pandas as pd
 
@@ -33,7 +34,7 @@ class TemporalDataSplitter(BaseDataSplitter):
         )
 
         if time_col and time_col in df.columns:
-            df_sorted = df.sort_values(by=time_col).reset_index(drop=True)
+            df_sorted = df.sort_values(by=time_col, kind="mergesort").reset_index(drop=True)
         else:
             df_sorted = df.reset_index(drop=True)
 
@@ -44,6 +45,60 @@ class TemporalDataSplitter(BaseDataSplitter):
         train_df = df_sorted.iloc[:split_idx].copy().reset_index(drop=True)
         test_df = df_sorted.iloc[split_idx:].copy().reset_index(drop=True)
         return train_df, test_df
+
+    def split_train_val_test(
+        self, df: pd.DataFrame
+    ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Chronologically splits the full DataFrame into train, validation, and test sets.
+
+        Characteristics:
+        - Keeps all original columns intact (features, target/label, identifiers, timestamp).
+        - Validates `test_size >= 0`, `val_size >= 0`, and `test_size + val_size < 1.0`.
+        - Uses stable chronological sort and preserves exact test-split parity with `split_train_test()`.
+
+        Args:
+            df: Input pandas DataFrame to split.
+
+        Returns:
+            Tuple of (train_df, val_df, test_df) with reset indices.
+
+        Raises:
+            ValueError: If split ratios are negative or leave no room for training data.
+        """
+        test_size = float(self.config.test_size)
+        val_size = float(self.config.val_size) if self.config.val_size is not None else 0.0
+
+        if (
+            not math.isfinite(test_size)
+            or not math.isfinite(val_size)
+            or test_size < 0.0
+            or val_size < 0.0
+            or (test_size + val_size) >= 1.0
+        ):
+            raise ValueError(
+                f"Invalid split ratios: test_size={test_size}, val_size={val_size}. "
+                "Both must be finite, >= 0, and test_size + val_size must be < 1.0."
+            )
+
+        time_col = (
+            resolve_canonical_column(df, SystemColumn.TIMESTAMP, requested_col=self.config.time_column)
+            if self.config.time_column
+            else None
+        )
+
+        if time_col and time_col in df.columns:
+            df_sorted = df.sort_values(by=time_col, kind="mergesort").reset_index(drop=True)
+        else:
+            df_sorted = df.reset_index(drop=True)
+
+        n_rows = len(df_sorted)
+        val_end = n_rows if test_size <= 0.0 else int(n_rows * round(1.0 - test_size, 12))
+        train_end = val_end if val_size <= 0.0 else int(n_rows * round(1.0 - test_size - val_size, 12))
+
+        train_df = df_sorted.iloc[:train_end].copy().reset_index(drop=True)
+        val_df = df_sorted.iloc[train_end:val_end].copy().reset_index(drop=True)
+        test_df = df_sorted.iloc[val_end:].copy().reset_index(drop=True)
+        return train_df, val_df, test_df
 
     def split_features_target(
         self, df: pd.DataFrame

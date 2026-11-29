@@ -94,3 +94,12 @@ usfds-server/.env
 usfds-agent/.env
 usfds-worker/.env
 .env.*
+
+# USFDS thesis experiments heavy datasets & binary model/prediction artifacts
+usfds-experiments/dataset/
+usfds-experiments/outputs/**/*.pt
+usfds-experiments/outputs/**/*.joblib
+usfds-experiments/outputs/**/*.npy
+usfds-experiments/outputs/**/*.parquet
+usfds-experiments/outputs/**/*.csv
+usfds-experiments/outputs/**/artifacts/
