@@ -1,6 +1,6 @@
 # USFDS Experiments — Agent Instructions
 
-> Read `usfds-experiments/README.md` and skill `.claude/skills/thesis-exp/SKILL.md` before working in `usfds-experiments/`.
+> Read `usfds-experiments/README.md` and skill `.agents/skills/thesis-exp/SKILL.md` before working in `usfds-experiments/`.
 
 ## Workflow Override
 

@@ -1,6 +1,6 @@
 ---
 name: thesis-exp
-description: "State-driven workflow for thesis ML experiments in usfds-experiments using Notion Experiment Agent Context and Experiment Board. Use whenever the user sends short commands like \"thesis-exp iss-NNN\", \"thesis-exp iss-NNN run\", \"thesis-exp iss-NNN done\", or asks to plan, configure, execute (local/Colab CLI), analyze results, or extract academic findings for fraud detection models (XGBoost, Random Forest, FFNN, CNN, LSTM, GNN)."
+description: "State-driven workflow for thesis ML experiments in usfds-experiments. Use whenever the user sends short commands like \"thesis-exp iss-NNN\", \"thesis-exp iss-NNN run\", \"thesis-exp iss-NNN done\", or asks to plan, configure, execute (local/Colab CLI), analyze results, or extract academic findings for fraud detection models (XGBoost, Random Forest, FFNN, CNN, LSTM, GNN)."
 ---
 # Thesis Experiment Workflow (`usfds-experiments`)
 
