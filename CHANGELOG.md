@@ -2,6 +2,14 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-11-29 — ISS-060: Thesis Experiment Runner (`usfds-experiments`)
+Plan: `.plan/thesis_experiment_runner.md` · Board: `.plan/BOARD.md`
+
+- Core (`usfds-core/.../splitters/temporal_splitter.py`, `usfds-core/tests/test_splitters.py`): added `TemporalDataSplitter.split_train_val_test()` (chronological 70/15/15, stable mergesort, fail-fast ratio validation) and made `split_train_test()` sort stable for parity.
+- Experiments (`usfds-experiments/**`, `.gitignore`): new package with a config-driven CLI (`--exp`, `--env local|colab`), canonical schema + cached 3-way split, `ModelAdapter` registry for XGBoost / RandomForest / FFNN / CNN / LSTM / GNN-Temporal / GNN-Bipartite (leakage and row-order defects of `ccfd-models` fixed; adapters skip when required roles such as `user_id` are missing), `MetricEvaluator` reused unchanged, atomic `--resume`.
+- Colab: `--env colab` from Local provisions a VM through `google-colab-cli`, mounts Drive by default, reads datasets from the default Drive dataset folder, mirrors results to the default Drive results folder and restores them on resume (folder IDs configurable via `colab.yaml` / `CCFD_DRIVE_DATA_DIR` / `CCFD_DRIVE_SYNC_DIR`).
+- Verified: `usfds-experiments` (`15 passed`), `core` (`PASS`); independent review passed with notes (GNN full-batch OOM risk on `ieee-cis`, `to_pandas()` RAM duplication in split cache, repeated curves in `metrics.json`); Drive folder-ID resolution via xattr and real Colab E2E (plan §9) not yet verified.
+
 ## 2026-11-28 — ISS-001, ISS-002, ISS-004, ISS-038, ISS-048, ISS-049, ISS-050, ISS-051, ISS-052, ISS-053: Pipeline Governance, Artifact Contracts, AuthZ & TASK-105 Metrics
 Plan: `.plan/pipeline_governance_and_metrics.md` · Board: `.plan/BOARD.md`
 

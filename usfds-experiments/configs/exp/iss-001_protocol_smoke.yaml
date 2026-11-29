@@ -1,0 +1,58 @@
+exp_id: iss-001_protocol_smoke
+description: "Protocol verification smoke suite for Notion ISS-001 (anti-leakage 3-way split, seed=42, standard metrics.json)"
+seed: 42
+split:
+  test_size: 0.15
+  val_size: 0.15
+datasets:
+  - name: e-commerce-fraud
+    path: e-commerce-fraud-detection/raw.csv
+  - name: creditcard-ulb
+    path: european-credit-card-fraud/creditcard.csv
+models:
+  - name: xgboost
+    hyperparameters:
+      n_estimators: 200
+      max_depth: 6
+      learning_rate: 0.1
+      scale_pos_weight: auto
+  - name: random_forest
+    hyperparameters:
+      n_estimators: 100
+      max_depth: 15
+      class_weight: auto
+  - name: ffnn
+    hyperparameters:
+      hidden_dims: [128, 64, 32]
+      epochs: 15
+      batch_size: 1024
+      learning_rate: 0.001
+      dropout: 0.2
+  - name: cnn
+    hyperparameters:
+      epochs: 12
+      batch_size: 512
+      learning_rate: 0.001
+      dropout: 0.25
+  - name: lstm
+    hyperparameters:
+      hidden_dim: 64
+      num_layers: 2
+      epochs: 15
+      batch_size: 64
+      learning_rate: 0.001
+  - name: gnn_temporal
+    hyperparameters:
+      arch: graphsage
+      hidden_dim: 128
+      num_layers: 2
+      epochs: 50
+      patience: 10
+      lr: 0.005
+  - name: gnn_bipartite
+    hyperparameters:
+      hidden_dim: 64
+      num_layers: 2
+      epochs: 50
+      patience: 10
+      lr: 0.005

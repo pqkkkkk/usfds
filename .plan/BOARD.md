@@ -39,3 +39,4 @@
 | [`docs_dashboard_review_redesign`](docs_dashboard_review_redesign.md) | — | Done (26-11-28) | M1–M2 | — | per plan §3 |
 | [`pipeline_governance_and_metrics`](pipeline_governance_and_metrics.md) | ISS-001, ISS-002, ISS-004, ISS-038, ISS-048, ISS-049, ISS-050, ISS-051, ISS-052, ISS-053 | Done (26-11-28) | M1–M6 | — | per plan §3 <!-- [26-11-28] --> |
 | [`runtime_worker_diagram`](runtime_worker_diagram.md) | — | Done (26-11-28) | M1 | — | `docs/arch/01-context-and-runtime.md` |
+| [`thesis_experiment_runner`](thesis_experiment_runner.md) | ISS-060 | Done (26-11-29) | M1–M3 | — | `usfds-experiments/**`, `usfds-core/src/usfds_core/services/preprocessing/splitters/temporal_splitter.py`, `usfds-core/tests/test_splitters.py`, `.gitignore` |
