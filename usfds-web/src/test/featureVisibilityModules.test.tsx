@@ -177,7 +177,7 @@ describe('M5 Domain Modules Feature Visibility', () => {
 		expect(screen.queryByText('Luật nghiệp vụ mới')).not.toBeInTheDocument();
 		expect(screen.queryByTitle('Chạy thử (dry run) trên dữ liệu lịch sử')).not.toBeInTheDocument();
 		expect(screen.queryByTitle('Chỉnh sửa trong trình thiết kế luật')).not.toBeInTheDocument();
-		expect(screen.queryByTitle('Xóa luật')).not.toBeInTheDocument();
+		expect(screen.queryByTitle('Lưu trữ quy tắc')).not.toBeInTheDocument();
 		ruleRender.unmount();
 
 		const detRender = renderWithProviders(<DetectionJobsHubView />);
@@ -504,7 +504,7 @@ describe('M5 Domain Modules Feature Visibility', () => {
 		expect(screen.getByText('R-OTHER')).toBeInTheDocument();
 		expect(screen.getAllByTitle('Chạy thử (dry run) trên dữ liệu lịch sử')).toHaveLength(2);
 		expect(screen.getAllByTitle('Chỉnh sửa trong trình thiết kế luật')).toHaveLength(1);
-		expect(screen.getAllByTitle('Xóa luật')).toHaveLength(1);
+		expect(screen.getAllByTitle('Lưu trữ quy tắc')).toHaveLength(1);
 		expect(screen.getAllByTitle('Nhấn để chuyển đổi trạng thái ACTIVE / INACTIVE')).toHaveLength(1);
 		ruleRender.unmount();
 
@@ -536,7 +536,7 @@ describe('M5 Domain Modules Feature Visibility', () => {
 
 		const paRuleRender = renderWithProviders(<RuleCatalogView />);
 		await waitFor(() => expect(screen.getByText('R-OWN')).toBeInTheDocument());
-		expect(screen.getAllByTitle('Xóa luật')).toHaveLength(2);
+		expect(screen.getAllByTitle('Lưu trữ quy tắc')).toHaveLength(2);
 		expect(screen.getAllByTitle('Nhấn để chuyển đổi trạng thái ACTIVE / INACTIVE')).toHaveLength(2);
 		paRuleRender.unmount();
 	});

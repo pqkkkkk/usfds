@@ -128,6 +128,25 @@ class TestS3FileStorage(unittest.TestCase):
 				with local.open_local_path("warehouse/none.parquet"):
 					pass
 
+	def test_ensure_bucket_configures_uploads_1day_lifecycle(self):
+		"""ISS-004: ensure_bucket attaches an idempotent 1-day expiration rule on uploads/."""
+		self.storage.ensure_bucket()
+		lifecycle = self.storage._client.get_bucket_lifecycle_configuration(Bucket=self.storage.bucket)
+		rules = lifecycle.get("Rules", [])
+		upload_rules = [
+			r for r in rules
+			if r.get("Filter", {}).get("Prefix") == "uploads/"
+			or r.get("Prefix") == "uploads/"
+		]
+		self.assertEqual(len(upload_rules), 1)
+		self.assertEqual(upload_rules[0]["Status"], "Enabled")
+		self.assertEqual(upload_rules[0]["Expiration"]["Days"], 1)
+
+		# Idempotent second ensure_bucket() call preserves the rule cleanly
+		self.storage.ensure_bucket()
+		lifecycle_after = self.storage._client.get_bucket_lifecycle_configuration(Bucket=self.storage.bucket)
+		self.assertEqual(len(lifecycle_after.get("Rules", [])), len(rules))
+
 
 if __name__ == "__main__":
 	unittest.main()

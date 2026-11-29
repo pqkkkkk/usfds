@@ -220,8 +220,14 @@ def test_project_lifecycle_and_schema_governance_api():
         proj_after_ds1 = client.get(f"/api/v1/projects/{project_id}").json()["data"]
         assert proj_after_ds1["is_schema_locked"] is True
 
-        # Delete rule and second dataset -> auto-unlocks schema!
-        client.delete(f"/api/v1/rules/{rule_id}")
+        # Deactivate & archive rule, then delete second dataset -> auto-unlocks schema!
+        deact_res = client.patch(
+            f"/api/v1/rules/{rule_id}/status",
+            json={"status": "INACTIVE"},
+        )
+        assert deact_res.status_code == 200, deact_res.text
+        del_rule_res = client.delete(f"/api/v1/rules/{rule_id}")
+        assert del_rule_res.status_code == 200, del_rule_res.text
         client.delete(f"/api/v1/datasets/{ds2_id}")
         proj_unlocked = client.get(f"/api/v1/projects/{project_id}").json()["data"]
         assert proj_unlocked["is_schema_locked"] is False
@@ -244,3 +250,53 @@ def test_project_lifecycle_and_schema_governance_api():
 
         get_deleted = client.get(f"/api/v1/projects/{project_id}")
         assert get_deleted.status_code == 404
+
+
+def test_project_archive_and_delete_blocked_by_active_training_run():
+    """ISS-048: Active TrainingRun (RUNNING/PENDING) blocks project archive/delete via API."""
+    from uuid import UUID
+    from usfds_core.domain.entities.enums import ExecutionType, TrainingRunStatus
+    from usfds_core.domain.entities.model import Model, TrainingRun
+    from usfds_infra.database import SqlUserRepository, SqliteModelRepository, SqliteTrainingRunRepository
+    from usfds_server import dependencies
+
+    with TestClient(app) as client:
+        proj_res = client.post("/api/v1/projects", json={"project_name": "Active Train Block"})
+        assert proj_res.status_code == 201
+        project_id = proj_res.json()["data"]["project_id"]
+
+        with dependencies._session_factory() as session:
+            admin_id = SqlUserRepository(session).get_by_username("admin").user_id
+            model_id = uuid4()
+            SqliteModelRepository(session).save(
+                Model(
+                    model_id=model_id,
+                    project_id=UUID(project_id),
+                    user_id=admin_id,
+                    model_name="xgb_block",
+                    execution_type=ExecutionType.BUILTIN,
+                )
+            )
+            run = TrainingRun(
+                project_id=UUID(project_id),
+                user_id=admin_id,
+                model_id=model_id,
+                run_name="running-block",
+                status=TrainingRunStatus.RUNNING,
+            )
+            SqliteTrainingRunRepository(session).save(run)
+            session.commit()
+            run_id = run.run_id
+
+        assert client.patch(f"/api/v1/projects/{project_id}", json={"status": "ARCHIVED"}).status_code == 400
+        assert client.delete(f"/api/v1/projects/{project_id}").status_code == 400
+
+        with dependencies._session_factory() as session:
+            repo = SqliteTrainingRunRepository(session)
+            loaded = repo.get_by_id(run_id)
+            loaded.status = TrainingRunStatus.COMPLETED
+            repo.save(loaded)
+            session.commit()
+
+        assert client.delete(f"/api/v1/projects/{project_id}").status_code == 200
+

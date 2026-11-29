@@ -3,7 +3,7 @@ import json
 import logging
 from pathlib import Path
 import time
-from typing import Optional, Union
+from typing import Dict, List, Optional, Union
 
 from usfds_core.domain.schemas.training_payload import TrainingRunPayload, TrainingRunResult
 from usfds_core.services.training.models.trainer_factory import ModelTrainerFactory
@@ -97,21 +97,39 @@ class TrainingRunExecutor:
                 workspace=workspace,
                 target_column=payload.target_column,
                 hyperparameters=payload.hyperparameters,
+                non_ml_columns=payload.non_ml_columns,
             )
 
-            # Upload model artifacts
+            # Upload model artifacts & enforce declared primary artifact contract
             model_files = [p for p in workspace.model_dir.rglob("*") if p.is_file()]
             if not model_files:
                 raise FileNotFoundError(f"No model artifacts found in {workspace.model_dir}")
 
-            is_script_plugin = (
+            run_prefix = f"models/{payload.model_id}/runs/{payload.run_id}"
+            primary_filename = payload.primary_artifact_filename or getattr(trainer, "primary_artifact_filename", "model.joblib")
+            primary_format = payload.artifact_format or getattr(trainer, "artifact_format", "joblib")
+            framework = getattr(
+                trainer,
+                "framework",
+                "xgboost" if "xgboost" in payload.model_name.lower() else ("custom" if str(payload.execution_type).upper() == "SCRIPT" else "scikit-learn"),
+            )
+            export_specs = list(getattr(trainer, "export_artifacts", []) or [])
+
+            has_plugin_dir = (
                 str(payload.execution_type).upper() == "SCRIPT"
                 and workspace.plugin_src_dir.exists()
                 and any(workspace.plugin_src_dir.iterdir())
             )
+            is_script_plugin = (
+                has_plugin_dir
+                and primary_format == "plugin_bundle_zip"
+                and primary_filename == "model_bundle.zip"
+            )
 
             main_artifact_uri = None
             main_checksum = None
+            exports_manifest: List[Dict[str, str]] = []
+            companions_manifest: Dict[str, str] = {}
 
             if is_script_plugin:
                 # Package self-contained model_bundle.zip for SCRIPT plugins without uploading arbitrary auxiliary files individually
@@ -119,54 +137,81 @@ class TrainingRunExecutor:
                     artifact_dir=workspace.model_dir,
                     plugin_src_dir=workspace.plugin_src_dir,
                 )
-                bundle_uri = f"models/{payload.model_id}/runs/{payload.run_id}/model_bundle.zip"
+                bundle_uri = f"{run_prefix}/{primary_filename}"
                 self.file_storage.save_bytes(bundle_uri, bundle_bytes)
                 main_artifact_uri = bundle_uri
                 main_checksum = hashlib.sha256(bundle_bytes).hexdigest()
+                if (workspace.model_dir / "preprocessor.joblib").exists():
+                    companions_manifest["preprocessor"] = "preprocessor.joblib"
             else:
-                preferred_model_names = (
-                    "model.joblib",
-                    "model.pt",
-                    "model.pth",
-                    "model.onnx",
-                    "model.json",
-                )
-                main_model_file = next(
-                    (
-                        file_path
-                        for preferred_name in preferred_model_names
-                        for file_path in model_files
-                        if file_path.name == preferred_name
-                    ),
-                    model_files[0],
-                )
+                primary_local_path = workspace.model_dir / primary_filename
+                if not primary_local_path.exists():
+                    raise FileNotFoundError(
+                        f"Declared primary artifact '{primary_filename}' not found in {workspace.model_dir}"
+                    )
 
+                export_map = {fname: fmt for fname, fmt in export_specs}
                 for file_path in model_files:
                     with open(file_path, "rb") as mf:
                         artifact_bytes = mf.read()
-                    storage_uri = f"models/{payload.model_id}/runs/{payload.run_id}/{file_path.name}"
+                    storage_uri = f"{run_prefix}/{file_path.name}"
                     self.file_storage.save_bytes(storage_uri, artifact_bytes)
 
-                    if file_path == main_model_file:
+                    if file_path.name == primary_filename:
                         main_artifact_uri = storage_uri
                         main_checksum = hashlib.sha256(artifact_bytes).hexdigest()
+                    elif file_path.name in export_map:
+                        exports_manifest.append(
+                            {
+                                "filename": file_path.name,
+                                "artifact_format": export_map[file_path.name],
+                                "uri": storage_uri,
+                            }
+                        )
+                    if file_path.name == "preprocessor.joblib":
+                        companions_manifest["preprocessor"] = "preprocessor.joblib"
+
+            # Copy PRE_PROCESSED fitted_pipeline.joblib into model run folder when present
+            if payload.dataset_prep_artifact_path:
+                try:
+                    prep_bytes = self._read_bytes(payload.dataset_prep_artifact_path)
+                    prep_uri = f"{run_prefix}/fitted_pipeline.joblib"
+                    self.file_storage.save_bytes(prep_uri, prep_bytes)
+                    companions_manifest["fitted_pipeline"] = "fitted_pipeline.joblib"
+                except Exception as prep_ex:
+                    logger.warning(f"Failed to bundle fitted_pipeline.joblib into model run: {prep_ex}")
 
             # Copy fitted_feature_engineers.joblib and column_mapping.json into the model run folder for self-contained inference
             if payload.fe_artifact_path:
                 try:
                     fe_bytes = self._read_bytes(payload.fe_artifact_path)
-                    fe_uri = f"models/{payload.model_id}/runs/{payload.run_id}/fitted_feature_engineers.joblib"
+                    fe_uri = f"{run_prefix}/fitted_feature_engineers.joblib"
                     self.file_storage.save_bytes(fe_uri, fe_bytes)
+                    companions_manifest["feature_engineer"] = "fitted_feature_engineers.joblib"
                 except Exception as fe_ex:
                     logger.warning(f"Failed to bundle fitted_feature_engineers.joblib into model run: {fe_ex}")
 
             if payload.column_mapping:
                 try:
                     cm_bytes = json.dumps(payload.column_mapping, indent=2).encode("utf-8")
-                    cm_uri = f"models/{payload.model_id}/runs/{payload.run_id}/column_mapping.json"
+                    cm_uri = f"{run_prefix}/column_mapping.json"
                     self.file_storage.save_bytes(cm_uri, cm_bytes)
+                    companions_manifest["column_mapping"] = "column_mapping.json"
                 except Exception as cm_ex:
                     logger.warning(f"Failed to bundle column_mapping.json into model run: {cm_ex}")
+
+            manifest_payload = {
+                "schema_version": 1,
+                "framework": framework,
+                "primary_artifact": primary_filename,
+                "artifact_format": primary_format,
+                "exports": exports_manifest,
+                "companions": companions_manifest,
+                "non_ml_columns": list(payload.non_ml_columns or []),
+            }
+            manifest_bytes = json.dumps(manifest_payload, indent=2).encode("utf-8")
+            (workspace.model_dir / "artifact_manifest.json").write_bytes(manifest_bytes)
+            self.file_storage.save_bytes(f"{run_prefix}/artifact_manifest.json", manifest_bytes)
 
             # Upload metrics.json to persistent storage
             metrics_uri = None
@@ -183,18 +228,6 @@ class TrainingRunExecutor:
                     eval_pred_bytes = epf.read()
                 eval_predictions_uri = f"models/{payload.model_id}/runs/{payload.run_id}/eval_predictions.parquet"
                 self.file_storage.save_bytes(eval_predictions_uri, eval_pred_bytes)
-
-            # Determine framework
-            framework = "scikit-learn"
-            manifest_file = workspace.plugin_src_dir / "plugin_manifest.json"
-            if manifest_file.exists():
-                try:
-                    with open(manifest_file, "r", encoding="utf-8") as mf:
-                        framework = json.load(mf).get("framework", "scikit-learn")
-                except Exception:
-                    pass
-            elif "xgboost" in payload.model_name.lower() or "xgb" in payload.model_name.lower():
-                framework = "xgboost"
 
             duration = int(time.time() - start_time)
 

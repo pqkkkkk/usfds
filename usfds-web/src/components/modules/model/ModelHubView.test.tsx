@@ -145,4 +145,94 @@ describe('ModelHubView', () => {
 			expect(seenProjectQueries).toContain('proj-1');
 		});
 	});
+
+	it('test_model_hub_displays_task105_metrics_with_legacy_fallback', async () => {
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								project_id: 'proj-1',
+								project_name: 'Project One',
+								status: 'ACTIVE',
+								created_at: '2026-11-28T00:00:00Z',
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/models`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								model_id: 'm1',
+								model_name: 'xgboost',
+								display_name: 'XGBoost',
+								execution_type: 'BUILTIN',
+								created_at: '2026-11-28T00:00:00Z',
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								run_id: 'run-new',
+								model_id: 'm1',
+								run_name: 'Run TASK-105',
+								status: 'COMPLETED',
+								f1_score: 0.72,
+								created_at: '2026-11-28T00:00:00Z',
+								custom_metrics: {
+									pr_auc: 0.8123,
+									roc_auc: 0.9123,
+									cp_at_100: 0.6543,
+									precision_at_100: 0.55,
+									best_mcc: 0.6812,
+								},
+							},
+							{
+								run_id: 'run-legacy',
+								model_id: 'm1',
+								run_name: 'Run Legacy',
+								status: 'COMPLETED',
+								f1_score: 0.61,
+								created_at: '2026-11-20T00:00:00Z',
+								custom_metrics: {
+									pr_auc: 0.7,
+									roc_auc: 0.8,
+								},
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/models/m1/versions`, () =>
+				HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })
+			)
+		);
+
+		renderWithProviders(<ModelHubView />);
+
+		expect((await screen.findAllByText('Run TASK-105')).length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('Run Legacy')).toBeInTheDocument();
+		expect(screen.getByText('CP@100')).toBeInTheDocument();
+		expect(screen.getByText('P@100')).toBeInTheDocument();
+		expect(screen.getByText('Best MCC')).toBeInTheDocument();
+		expect(screen.getAllByText('0.6543').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('0.5500')).toBeInTheDocument();
+		expect(screen.getByText('0.6812')).toBeInTheDocument();
+		expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3);
+	});
 });

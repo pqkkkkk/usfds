@@ -248,6 +248,12 @@ class RuleExecutor:
             "enriched_features": enriched_feats,
             "enriched": enriched_feats,
         }
+        if context.model_score is not None:
+            payload["model_score"] = context.model_score
+            payload["model"] = {
+                "score": context.model_score,
+                "fraud_probability": context.model_score,
+            }
 
         # Flat fallback keys so rules can write {"var": "tx_amount"} directly
         for k, v in raw_feats.items():

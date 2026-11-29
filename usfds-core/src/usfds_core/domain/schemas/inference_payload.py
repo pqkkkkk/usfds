@@ -25,8 +25,11 @@ class BatchInferencePayload(BaseModel):
 	input_path: str
 	output_storage_path: str
 	fe_artifact_path: Optional[str] = None
+	dataset_prep_artifact_path: Optional[str] = None
 	prep_artifact_path: Optional[str] = None
+	model_prep_artifact_path: Optional[str] = None
 	model_artifact_uri: Optional[str] = None
+	non_ml_columns: List[str] = Field(default_factory=list)
 	decision_threshold: float = 0.5
 	column_mapping: Dict[str, str] = Field(default_factory=dict)
 	use_rules: bool = True

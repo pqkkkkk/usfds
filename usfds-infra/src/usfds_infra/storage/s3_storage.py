@@ -98,6 +98,30 @@ class S3FileStorage(IFileStorage):
 				)
 			except Exception:
 				pass
+		if hasattr(self._client, "put_bucket_lifecycle_configuration"):
+			try:
+				uploads_rule = {
+					"ID": "usfds-uploads-expiry-1d",
+					"Filter": {"Prefix": "uploads/"},
+					"Status": "Enabled",
+					"Expiration": {"Days": 1},
+				}
+				existing_rules = []
+				if hasattr(self._client, "get_bucket_lifecycle_configuration"):
+					try:
+						current = self._client.get_bucket_lifecycle_configuration(Bucket=self.bucket)
+						existing_rules = [
+							r for r in current.get("Rules", [])
+							if r.get("ID") != "usfds-uploads-expiry-1d"
+						]
+					except Exception:
+						existing_rules = []
+				self._client.put_bucket_lifecycle_configuration(
+					Bucket=self.bucket,
+					LifecycleConfiguration={"Rules": [*existing_rules, uploads_rule]},
+				)
+			except Exception:
+				pass
 
 	def save_bytes(self, file_path: str, data: bytes) -> str:
 		key = self._key(file_path)

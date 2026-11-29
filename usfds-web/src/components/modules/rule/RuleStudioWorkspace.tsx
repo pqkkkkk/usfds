@@ -30,6 +30,7 @@ interface RuleStudioWorkspaceProps {
 	availableFields?: AvailableFeatureField[];
 	isSchemaLocked?: boolean;
 	isNew?: boolean;
+	isArchived?: boolean;
 	errorMessage?: string | null;
 }
 
@@ -52,10 +53,19 @@ export const RuleStudioWorkspace: React.FC<RuleStudioWorkspaceProps> = ({
 	availableFields,
 	isSchemaLocked = false,
 	isNew = true,
+	isArchived = false,
 	errorMessage,
 }) => {
 	return (
 		<div className="flex-1 p-6 overflow-y-auto space-y-5 bg-dark-950">
+			{isArchived && (
+				<div className="p-3.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 text-xs flex items-center gap-2.5">
+					<Lock className="w-4 h-4 text-slate-400 shrink-0" />
+					<span>
+						Quy tắc này đã được <strong>lưu trữ (ARCHIVED)</strong> và đang ở chế độ chỉ đọc; không thể chỉnh sửa hay kích hoạt lại.
+					</span>
+				</div>
+			)}
 			{/* Error Banner (BR-PM-04 / BR-PM-05 / Duplicate Code) */}
 			{errorMessage && (
 				<div className="p-3.5 rounded-xl bg-red-950/40 border border-red-500/50 text-red-300 text-xs flex items-start gap-2.5">
@@ -124,15 +134,17 @@ export const RuleStudioWorkspace: React.FC<RuleStudioWorkspaceProps> = ({
 						</label>
 						<select
 							value={status}
+							disabled={isArchived}
 							onChange={(e) => setStatus(e.target.value as RuleStatus)}
 							aria-label="Trạng thái"
-							className="w-full bg-dark-950 border border-slate-800 focus:border-brand-500 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 appearance-none focus:outline-none cursor-pointer"
+							className="w-full bg-dark-950 border border-slate-800 focus:border-brand-500 text-slate-200 text-xs font-mono rounded-lg px-3 py-2 appearance-none focus:outline-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
 						>
 							<option value="DRAFT">DRAFT</option>
 							<option value="ACTIVE" disabled={!isSchemaLocked}>
 								ACTIVE {!isSchemaLocked ? '(Cần lược đồ thô)' : ''}
 							</option>
 							<option value="INACTIVE">INACTIVE</option>
+							{isArchived && <option value="ARCHIVED">ARCHIVED</option>}
 						</select>
 					</div>
 				</div>

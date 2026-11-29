@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Optional, Tuple, Union
 import zipfile
 import joblib
 import numpy as np
@@ -131,21 +131,111 @@ def apply_domain_feature_engineers(
     return curr_df
 
 
+def load_artifact_manifest_from_storage(
+	file_storage: IFileStorage,
+	model_uri: str,
+) -> Optional[Dict[str, Any]]:
+	"""Loads `artifact_manifest.json` sibling of `model_uri`, returning None for legacy runs."""
+	manifest_uri = str(Path(model_uri).parent / "artifact_manifest.json").replace("\\", "/")
+	try:
+		if not file_storage.exists(manifest_uri):
+			return None
+		raw = file_storage.read_bytes(manifest_uri)
+		parsed = json.loads(raw.decode("utf-8"))
+		return parsed if isinstance(parsed, dict) else None
+	except Exception:
+		return None
+
+
+def resolve_artifact_format(
+	model_uri: str,
+	manifest: Optional[Dict[str, Any]] = None,
+) -> str:
+	"""Resolves model artifact format from manifest (matching filename) with legacy extension fallback."""
+	filename = Path(model_uri).name
+	if isinstance(manifest, dict):
+		if filename == manifest.get("primary_artifact") and manifest.get("artifact_format"):
+			return str(manifest["artifact_format"])
+		for exp in manifest.get("exports") or []:
+			if isinstance(exp, dict) and exp.get("filename") == filename and exp.get("artifact_format"):
+				return str(exp["artifact_format"])
+	lower = filename.lower()
+	if lower.endswith(".zip"):
+		return "plugin_bundle_zip"
+	if lower.endswith(".json"):
+		return "xgboost_json"
+	return "joblib"
+
+
+def load_model_by_format(local_path: Path, artifact_format: str) -> Any:
+	"""Loads a persisted model weight file according to its declared artifact format."""
+	if artifact_format == "xgboost_json":
+		import xgboost as xgb
+
+		booster = xgb.XGBClassifier()
+		booster.load_model(str(local_path))
+		return booster
+	return joblib.load(local_path)
+
+
+def apply_dataset_pipeline(df: pd.DataFrame, dataset_pipeline: Any) -> pd.DataFrame:
+	"""Applies PRE_PROCESSED `fitted_pipeline.joblib` while retaining row identifiers when needed."""
+	if dataset_pipeline is None:
+		return df
+	if hasattr(dataset_pipeline, "steps"):
+		X_curr: Any = df
+		for _, step in dataset_pipeline.steps:
+			if hasattr(step, "transform"):
+				X_curr = step.transform(X_curr)
+	elif hasattr(dataset_pipeline, "transform"):
+		X_curr = dataset_pipeline.transform(df)
+	else:
+		return df
+
+	if isinstance(X_curr, pd.DataFrame):
+		out_df = X_curr.copy()
+	else:
+		cols = None
+		if hasattr(dataset_pipeline, "get_feature_names_out"):
+			try:
+				cols = [str(c) for c in dataset_pipeline.get_feature_names_out()]
+			except Exception:
+				cols = None
+		if cols and hasattr(X_curr, "shape") and len(cols) == X_curr.shape[1]:
+			out_df = pd.DataFrame(X_curr, columns=cols, index=df.index)
+		else:
+			out_df = pd.DataFrame(X_curr, index=df.index)
+
+	# Re-attach any identifier/timestamp metadata columns dropped by a fitted ColumnTransformer
+	for col in df.columns:
+		if col not in out_df.columns and str(col).lower() in NON_ML_COLUMNS:
+			out_df[col] = df[col].values
+	return out_df
+
+
 def run_feature_transformations(
     df: pd.DataFrame,
     fitted_engineers: Any,
     preprocessing_pipeline: Any,
     model: Any,
+    dataset_pipeline: Any = None,
+    extra_non_ml_columns: Optional[Iterable[str]] = None,
+    apply_domain_fe: bool = True,
 ) -> Union[pd.DataFrame, np.ndarray]:
-    """Sequentially applies stateful cleansing, domain feature engineering,
-    column filtering, and fitted ML preprocessing transformations.
+    """Sequentially applies domain FE (optional), dataset preprocessing pipeline,
+    column filtering (static + dynamic non-ML), and fitted model preprocessor.
     """
-    curr_df = apply_domain_feature_engineers(df, fitted_engineers)
+    curr_df = apply_domain_feature_engineers(df, fitted_engineers) if apply_domain_fe else df
+    if dataset_pipeline is not None:
+        curr_df = apply_dataset_pipeline(curr_df, dataset_pipeline)
 
     # Step 3: Filter non-predictive metadata/identifier columns
+    effective_non_ml = {str(c).lower() for c in NON_ML_COLUMNS}
+    if extra_non_ml_columns:
+        effective_non_ml.update(str(c).lower() for c in extra_non_ml_columns if c)
     cols_to_drop = [
         c for c in curr_df.columns
-        if str(c).lower() in NON_ML_COLUMNS
+        if str(c).lower() in effective_non_ml
         or pd.api.types.is_datetime64_any_dtype(curr_df[c])
     ]
     X = curr_df.drop(columns=cols_to_drop, errors="ignore")
@@ -272,6 +362,25 @@ class BatchInferenceExecutor:
     def _read_bytes(self, file_path_or_storage: Union[str, Path]) -> bytes:
         """Reads file bytes through IFileStorage."""
         return self.file_storage.read_bytes(str(file_path_or_storage))
+
+    def _try_load_companion_dataset_pipeline(
+        self,
+        model_uri: str,
+        workspace: InferenceWorkspace,
+        filename: str = "fitted_pipeline.joblib",
+    ) -> Optional[Any]:
+        """Attempt to load PRE_PROCESSED `fitted_pipeline.joblib` bundled alongside the model."""
+        parent_uri = str(Path(model_uri).parent / filename).replace("\\", "/")
+        try:
+            if not self.file_storage.exists(parent_uri):
+                return None
+            prep_bytes = self._read_bytes(parent_uri)
+            local_path = workspace.artifacts_dir / "dataset_fitted_pipeline.joblib"
+            with open(local_path, "wb") as f:
+                f.write(prep_bytes)
+            return joblib.load(local_path)
+        except Exception:
+            return None
 
     def _try_load_companion_preprocessor(self, model_uri: str, workspace: InferenceWorkspace) -> Optional[Any]:
         """Attempt to load `preprocessor.joblib` saved alongside `model.joblib` for FEATURE_ENGINEERED models."""
@@ -590,8 +699,9 @@ class BatchInferenceExecutor:
             else:
                 prepared_df = raw_df.copy()
 
-            # Apply domain feature engineers if available so rules can reference enriched features too
-            fe_df = apply_domain_feature_engineers(prepared_df, fitted_engineers)
+            # Apply domain feature engineers ONCE and shallow-copy for rules (`ISS-049`)
+            model_fe_df = apply_domain_feature_engineers(prepared_df, fitted_engineers)
+            rule_fe_df = model_fe_df.copy(deep=False)
 
             # 3.1 Auto-compile any missing enriched.* features referenced by ACTIVE rules (Rule-only or cross-set parity)
             feature_warnings: list[str] = []
@@ -605,33 +715,77 @@ class BatchInferenceExecutor:
                         ProjectSchemaValidator.extract_enriched_feature_keys(rule_snap.condition or {})
                     )
                 if referenced_keys:
-                    fe_df, feature_warnings = materialize_rule_enriched_features(
-                        fe_df,
+                    rule_fe_df, feature_warnings = materialize_rule_enriched_features(
+                        rule_fe_df,
                         referenced_keys,
                         payload.rule_feature_definitions,
                     )
 
-            # 4. Branch between AI Model Scoring (.zip plugin / .joblib builtin) and Rule-Only Mode
+            # 4. Branch between AI Model Scoring (.zip plugin / .joblib / .json builtin) and Rule-Only Mode
             if has_model and payload.model_artifact_uri:
                 logger.info(f"Downloading model artifact from {payload.model_artifact_uri}...")
+                manifest = load_artifact_manifest_from_storage(self.file_storage, payload.model_artifact_uri)
+                artifact_format = resolve_artifact_format(payload.model_artifact_uri, manifest)
+
+                effective_non_ml = list(payload.non_ml_columns or [])
+                if manifest and isinstance(manifest.get("non_ml_columns"), list):
+                    for col in manifest["non_ml_columns"]:
+                        if col and col not in effective_non_ml:
+                            effective_non_ml.append(str(col))
+
+                # Load dataset-level PRE_PROCESSED pipeline (`fitted_pipeline.joblib`) FIRST
+                dataset_pipeline = None
+                ds_prep_uri = payload.dataset_prep_artifact_path
+                if ds_prep_uri and Path(ds_prep_uri).name == "preprocessor.joblib":
+                    ds_prep_uri = None
+                if not ds_prep_uri and payload.prep_artifact_path and Path(payload.prep_artifact_path).name != "preprocessor.joblib":
+                    ds_prep_uri = payload.prep_artifact_path
+                if ds_prep_uri:
+                    try:
+                        ds_bytes = self._read_bytes(ds_prep_uri)
+                        ds_local = workspace.artifacts_dir / "dataset_fitted_pipeline.joblib"
+                        ds_local.write_bytes(ds_bytes)
+                        dataset_pipeline = joblib.load(ds_local)
+                    except Exception:
+                        dataset_pipeline = None
+                if dataset_pipeline is None:
+                    comp_ds_name = (manifest or {}).get("companions", {}).get("fitted_pipeline", "fitted_pipeline.joblib")
+                    dataset_pipeline = self._try_load_companion_dataset_pipeline(
+                        payload.model_artifact_uri, workspace, filename=comp_ds_name
+                    )
+
                 model_bytes = self._read_bytes(payload.model_artifact_uri)
 
-                if payload.model_artifact_uri.lower().endswith(".zip"):
+                if artifact_format == "plugin_bundle_zip":
+                    plugin_fe_df = (
+                        apply_dataset_pipeline(model_fe_df, dataset_pipeline)
+                        if dataset_pipeline is not None
+                        else model_fe_df
+                    )
                     preds, fraud_probs = execute_plugin_bundle_inference(
-                        feature_engineered_df=fe_df,
+                        feature_engineered_df=plugin_fe_df,
                         bundle_bytes=model_bytes,
                         workspace=workspace,
                         threshold=threshold,
                     )
                 else:
-                    with open(workspace.model_path, "wb") as f:
+                    local_model_path = (
+                        workspace.artifacts_dir / Path(payload.model_artifact_uri).name
+                        if artifact_format == "xgboost_json"
+                        else workspace.model_path
+                    )
+                    with open(local_model_path, "wb") as f:
                         f.write(model_bytes)
-                    model = joblib.load(workspace.model_path)
+                    model = load_model_by_format(local_model_path, artifact_format)
 
+                    # Load model-owned preprocessor (`preprocessor.joblib`) SECOND
                     preprocessing_pipeline = None
-                    if payload.prep_artifact_path:
-                        logger.info(f"Downloading preprocessing pipeline from {payload.prep_artifact_path}...")
-                        prep_bytes = self._read_bytes(payload.prep_artifact_path)
+                    model_prep_uri = payload.model_prep_artifact_path
+                    if not model_prep_uri and payload.prep_artifact_path and Path(payload.prep_artifact_path).name == "preprocessor.joblib":
+                        model_prep_uri = payload.prep_artifact_path
+                    if model_prep_uri:
+                        logger.info(f"Downloading model preprocessing pipeline from {model_prep_uri}...")
+                        prep_bytes = self._read_bytes(model_prep_uri)
                         with open(workspace.fitted_pipeline_path, "wb") as f:
                             f.write(prep_bytes)
                         preprocessing_pipeline = joblib.load(workspace.fitted_pipeline_path)
@@ -641,17 +795,23 @@ class BatchInferenceExecutor:
                         )
 
                     X = run_feature_transformations(
-                        prepared_df, fitted_engineers, preprocessing_pipeline, model
+                        model_fe_df,
+                        None,
+                        preprocessing_pipeline,
+                        model,
+                        dataset_pipeline=dataset_pipeline,
+                        extra_non_ml_columns=effective_non_ml,
+                        apply_domain_fe=False,
                     )
                     preds, fraud_probs = ModelScorer.predict_with_probabilities(model, X, threshold=threshold)
             else:
-                fraud_probs = np.zeros(len(fe_df), dtype=float)
-                preds = np.zeros(len(fe_df), dtype=int)
+                fraud_probs = np.zeros(len(rule_fe_df), dtype=float)
+                preds = np.zeros(len(rule_fe_df), dtype=int)
 
             # 5. Evaluate Active Rules & Aggregate Final Decision (REJECT / REVIEW / ALLOW)
             result_df, summary_metrics = self._evaluate_hybrid_decisions(
                 raw_df=raw_df,
-                enriched_df=fe_df,
+                enriched_df=rule_fe_df,
                 model_scores=fraud_probs,
                 has_model=has_model,
                 threshold=threshold,

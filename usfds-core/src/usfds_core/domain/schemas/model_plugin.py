@@ -44,6 +44,13 @@ class ModelPluginManifest(BaseModel):
         default_factory=dict,
         description="Schema definition of hyperparameters for UI form rendering and validation",
     )
+    framework: str = Field(default="custom", description="ML framework identifier")
+    artifact_format: str = Field(default="plugin_bundle_zip", description="Primary artifact format")
+    primary_artifact_filename: str = Field(default="model_bundle.zip", description="Primary artifact filename")
+    export_artifacts: List[Dict[str, str]] = Field(
+        default_factory=list,
+        description="Optional secondary exported artifacts [{filename, artifact_format}]",
+    )
 
 
 class PluginValidationResult(BaseModel):

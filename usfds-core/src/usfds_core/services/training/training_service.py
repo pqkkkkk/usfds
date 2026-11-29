@@ -211,8 +211,10 @@ class TrainingOrchestrationService:
             raise ValueError("Dataset artifact must specify an output path for 'train'.")
         test_storage_path = output_paths.get("test") or output_paths.get("test_enriched")
 
-        # 2.1 Resolve fitted feature engineers path and column mapping across artifact lineage
+        # 2.1 Resolve fitted feature engineers, PRE_PROCESSED pipeline, non_ml_columns, and column mapping across artifact lineage
         fe_artifact_path: Optional[str] = None
+        dataset_prep_artifact_path: Optional[str] = None
+        non_ml_columns: List[str] = []
         column_mapping: Dict[str, str] = {}
         curr_art = artifact
         visited_ids = set()
@@ -232,11 +234,21 @@ class TrainingOrchestrationService:
                 if cand_fe and self.file_storage.exists(cand_fe):
                     fe_artifact_path = cand_fe
 
+            if not dataset_prep_artifact_path and curr_art.pipeline_stage == PipelineStage.PRE_PROCESSED:
+                cand_prep = curr_outputs.get("pipeline")
+                if cand_prep and self.file_storage.exists(cand_prep):
+                    dataset_prep_artifact_path = cand_prep
+
             vr = curr_art.validation_report or {}
-            if not column_mapping and isinstance(vr, dict):
-                cm = vr.get("column_mapping") or vr.get("mapping_config")
-                if isinstance(cm, dict):
-                    column_mapping = {str(k): str(v) for k, v in cm.items() if v}
+            if isinstance(vr, dict):
+                if not column_mapping:
+                    cm = vr.get("column_mapping") or vr.get("mapping_config")
+                    if isinstance(cm, dict):
+                        column_mapping = {str(k): str(v) for k, v in cm.items() if v}
+                if not non_ml_columns:
+                    raw_non_ml = vr.get("non_ml_columns") or vr.get("dropped_identifier_columns")
+                    if isinstance(raw_non_ml, list):
+                        non_ml_columns = [str(c) for c in raw_non_ml if c]
 
             if curr_art.parent_artifact_id:
                 curr_art = self.dataset_artifact_repo.get_by_id(curr_art.parent_artifact_id)
@@ -307,6 +319,8 @@ class TrainingOrchestrationService:
             train_storage_path=train_storage_path,
             test_storage_path=test_storage_path,
             fe_artifact_path=fe_artifact_path,
+            dataset_prep_artifact_path=dataset_prep_artifact_path,
+            non_ml_columns=non_ml_columns,
             column_mapping=column_mapping,
             target_column=target_column,
             hyperparameters=merged_params,
@@ -507,6 +521,7 @@ class TrainingOrchestrationService:
         zip_bytes: Optional[bytes] = None,
     ) -> Model:
         """Validate and register a user-imported custom model plugin from storage path, local directory/zip, or raw ZIP bytes."""
+        staged_plugin_path: Optional[str] = None
         if zip_bytes is not None:
             model, validation_result = self.plugin_registry.register_from_zip(
                 zip_bytes=zip_bytes,
@@ -521,17 +536,13 @@ class TrainingOrchestrationService:
             local_path = Path(model_artifact_path)
             if self.file_storage.exists(model_artifact_path):
                 model_source = self.file_storage.read_bytes(model_artifact_path)
-                if model_artifact_path.replace("\\", "/").lstrip("/").startswith(("uploads/", "staging/")):
-                    try:
-                        self.file_storage.delete(model_artifact_path)
-                    except Exception:
-                        pass
                 model, validation_result = self.plugin_registry.register_from_zip(
                     zip_bytes=model_source,
                     user_id=user_id,
                     manifest_override=manifest_override,
                     project_id=project_id,
                 )
+                staged_plugin_path = model_artifact_path
             elif hasattr(self.file_storage, "base_dir") and local_path.is_dir():
                 model, validation_result = self.plugin_registry.register_from_directory(
                     plugin_dir=local_path,
@@ -543,6 +554,10 @@ class TrainingOrchestrationService:
                 raise ValueError(f"Model artifact at {model_artifact_path} not found.")
 
         if model:
+            if staged_plugin_path:
+                from usfds_core.storage.staging import cleanup_staged_upload
+
+                cleanup_staged_upload(self.file_storage, staged_plugin_path)
             logger.info(f"Model registered: {model.model_name} (ID: {model.model_id})")
             return model
 

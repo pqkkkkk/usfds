@@ -275,6 +275,73 @@ class TestProjectManagementAndSchemaGovernance(unittest.TestCase):
         self.job_repo.save(running_job)
         self.assertTrue(self.project_service.delete_project(project.project_id))
 
+    def test_block_delete_project_with_running_training_run(self):
+        from usfds_core.domain.entities.enums import ExecutionType, TrainingRunStatus
+        from usfds_core.domain.entities.model import Model, TrainingRun
+        from usfds_core.repositories.in_memory_repos import InMemoryTrainingRunRepository
+
+        run_repo = InMemoryTrainingRunRepository()
+        svc = ProjectManagementService(
+            project_repo=self.project_repo,
+            dataset_repo=self.dataset_repo,
+            artifact_repo=self.artifact_repo,
+            rule_repo=self.rule_repo,
+            detection_job_repo=self.job_repo,
+            training_run_repo=run_repo,
+            file_storage=self.storage,
+        )
+        project = svc.create_project(project_name="Training Workload Project", user_id=uuid4())
+        run = TrainingRun(
+            run_id=uuid4(),
+            project_id=project.project_id,
+            user_id=uuid4(),
+            model_id=uuid4(),
+            run_name="active_run",
+            status=TrainingRunStatus.RUNNING,
+        )
+        run_repo.save(run)
+
+        with self.assertRaises(ValueError):
+            svc.update_project(project.project_id, status=ProjectStatus.ARCHIVED)
+        with self.assertRaises(ValueError):
+            svc.delete_project(project.project_id)
+
+        run.status = TrainingRunStatus.PENDING
+        run_repo.save(run)
+        with self.assertRaises(ValueError):
+            svc.delete_project(project.project_id)
+
+        run.status = TrainingRunStatus.COMPLETED
+        run_repo.save(run)
+        self.assertTrue(svc.delete_project(project.project_id))
+
+    def test_validate_rule_condition_mapped_and_model_score(self):
+        from usfds_core.domain.schemas.project_schema import ColumnSchemaSpec, ProjectRawSchema
+
+        schema = ProjectRawSchema(
+            columns={
+                "tx_amt": ColumnSchemaSpec(name="tx_amt", logical_type=LogicalDataType.NUMERIC, physical_dtype="float64"),
+                "tx_channel": ColumnSchemaSpec(name="tx_channel", logical_type=LogicalDataType.STRING, physical_dtype="object"),
+            }
+        )
+        cond_valid = {
+            "and": [
+                {">": [{"var": "mapped.amount"}, 1000]},
+                {"==": [{"var": "channel"}, "ONLINE"]},
+                {">=": [{"var": "model_score"}, 0.8]},
+                {">=": [{"var": "model.fraud_probability"}, 0.75]},
+            ]
+        }
+        self.assertEqual(ProjectSchemaValidator.validate_rule_condition(cond_valid, schema), [])
+
+        cond_bad_op = {">": [{"var": "mapped.channel"}, 10]}
+        errors = ProjectSchemaValidator.validate_rule_condition(cond_bad_op, schema)
+        self.assertTrue(any("STRING" in e or "mapped.channel" in e for e in errors))
+
+        cond_bad_score_op = {"in": ["high", {"var": "model.score"}]}
+        errors_score = ProjectSchemaValidator.validate_rule_condition(cond_bad_score_op, schema)
+        self.assertTrue(len(errors_score) > 0)
+
 
 if __name__ == "__main__":
     unittest.main()

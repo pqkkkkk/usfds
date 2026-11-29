@@ -72,6 +72,8 @@ def _build_data_management_service(session: Session, storage: IFileStorage) -> D
 		dataset_repo=dataset_repo,
 		artifact_repo=artifact_repo,
 		rule_repo=rule_repo,
+		detection_job_repo=SqliteDetectionJobRepository(session),
+		training_run_repo=SqliteTrainingRunRepository(session),
 		file_storage=storage,
 	)
 	return DataManagementService(

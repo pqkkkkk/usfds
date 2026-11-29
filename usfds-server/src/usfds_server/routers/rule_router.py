@@ -12,7 +12,7 @@ from usfds_core.domain.schemas.rule_schemas import RuleExecutionContext
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.authz_service import AuthzService
 from usfds_core.services.rule_engine.executor import RuleExecutor
-from usfds_core.services.rule_engine.manager import RuleManager
+from usfds_core.services.rule_engine.manager import RuleInUseError, RuleManager
 from usfds_infra.database import SqliteDatasetArtifactRepository, SqliteDatasetRepository
 from usfds_infra.job_queue import JOB_RULE_BACKTEST, QUEUE_BATCH_INFERENCE, QueueWaitTimeoutError
 from usfds_infra.storage.local_storage import LocalFileStorage
@@ -259,6 +259,8 @@ def set_rule_status(
         perm = "rule:deploy"
     elif request.status == RuleStatus.INACTIVE:
         perm = "rule:undeploy"
+    elif request.status == RuleStatus.ARCHIVED:
+        perm = "rule:delete"
     else:
         perm = "rule:update"
     authz.require_project_permission(
@@ -272,6 +274,8 @@ def set_rule_status(
             data=_to_rule_response(rule, current_ver, owner=owner),
             message=f"Rule status updated to {request.status}",
         )
+    except RuleInUseError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         err_msg = str(e)
         code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST
@@ -329,10 +333,13 @@ def delete_rule(
     authz.require_project_permission(
         actor, "rule:delete", rule.project_id, owner_id=rule.user_id, action="mutate"
     )
-    deleted = manager.delete_rule(rule_id)
+    try:
+        deleted = manager.delete_rule(rule_id)
+    except RuleInUseError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Rule not found with ID {rule_id}")
-    return ApiResponse.ok(data=True, message=f"Rule {rule_id} deleted successfully")
+    return ApiResponse.ok(data=True, message=f"Rule {rule_id} archived successfully")
 
 
 # ==========================================
@@ -377,6 +384,7 @@ def evaluate_single_rule(
         raw_features=request.raw_features,
         mapped_features=request.mapped_features,
         enriched_features=request.enriched_features,
+        model_score=request.model_score,
     )
 
     result = executor.evaluate_rule(rule, target_version, ctx)
@@ -421,6 +429,7 @@ def evaluate_project_rules(
         raw_features=request.raw_features,
         mapped_features=request.mapped_features,
         enriched_features=request.enriched_features,
+        model_score=request.model_score,
     )
 
     results = executor.evaluate_rules(active_pairs, ctx)

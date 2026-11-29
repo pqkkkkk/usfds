@@ -1,11 +1,16 @@
 from abc import ABC, abstractmethod
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 from usfds_core.services.training.workspace import TrainingRunWorkspace
 
 
 class BaseTrainer(ABC):
     """Abstract base class for all model trainers adhering to the TrainingRunWorkspace contract."""
+
+    framework: str = "scikit-learn"
+    artifact_format: str = "joblib"
+    primary_artifact_filename: str = "model.joblib"
+    export_artifacts: List[Tuple[str, str]] = []
 
     @abstractmethod
     def train(

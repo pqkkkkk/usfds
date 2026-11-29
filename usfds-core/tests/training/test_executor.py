@@ -1,4 +1,5 @@
 import io
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -108,6 +109,42 @@ class TestTrainingRunExecutor(unittest.TestCase):
         self.assertTrue(result.is_success, result.error_message)
         self.assertEqual(result.artifact_uri, f"{model_run_uri}/model.joblib")
         self.assertTrue(self.storage.exists(f"{model_run_uri}/model.json"))
+        self.assertTrue(self.storage.exists(f"{model_run_uri}/artifact_manifest.json"))
+        manifest = json.loads(self.storage.read_bytes(f"{model_run_uri}/artifact_manifest.json").decode("utf-8"))
+        self.assertEqual(manifest["framework"], "xgboost")
+        self.assertEqual(manifest["artifact_format"], "joblib")
+        self.assertEqual(manifest["primary_artifact"], "model.joblib")
+        self.assertTrue(any(e["filename"] == "model.json" and e["artifact_format"] == "xgboost_json" for e in manifest["exports"]))
+
+    def test_executor_fails_fast_when_primary_artifact_missing(self):
+        tmp_dir = Path(tempfile.mkdtemp())
+        try:
+            script_path = tmp_dir / "missing_primary.py"
+            script_path.write_text(
+                "from pathlib import Path\n"
+                "def run_training(train_file, test_file, artifact_dir, target_column, hyperparameters):\n"
+                "    (Path(artifact_dir) / 'unrelated.bin').write_text('x')\n"
+                "    return {'y_true': [0, 1], 'y_prob': [0.2, 0.8]}\n",
+                encoding="utf-8",
+            )
+            executor = TrainingRunExecutor(file_storage=self.storage)
+            payload = TrainingRunPayload(
+                run_id=uuid4(),
+                model_id=uuid4(),
+                model_name="broken_plugin",
+                execution_type="SCRIPT",
+                entrypoint_uri=str(script_path),
+                train_storage_path=self.train_path,
+                target_column="is_fraud",
+                hyperparameters={},
+                primary_artifact_filename="model.joblib",
+                artifact_format="joblib",
+            )
+            result = executor.run(payload)
+            self.assertFalse(result.is_success)
+            self.assertIn("primary artifact", (result.error_message or "").lower())
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def test_executor_failure_handling(self):
         executor = TrainingRunExecutor(

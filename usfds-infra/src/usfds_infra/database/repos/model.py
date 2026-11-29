@@ -490,6 +490,21 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
         records = self.session.execute(stmt).scalars().all()
         return [self._to_entity(r) for r in records]
 
+    def list_active_by_project(self, project_id: UUID) -> List[TrainingRun]:
+        stmt = (
+            select(TrainingRunModel)
+            .where(
+                TrainingRunModel.project_id == str(project_id),
+                TrainingRunModel.status.in_([
+                    TrainingRunStatus.PENDING.value,
+                    TrainingRunStatus.RUNNING.value,
+                ]),
+            )
+            .order_by(TrainingRunModel.created_at.desc())
+        )
+        records = self.session.execute(stmt).scalars().all()
+        return [self._to_entity(r) for r in records]
+
     def list_active_remote_runs(self) -> List[TrainingRun]:
         stmt = (
             select(TrainingRunModel)

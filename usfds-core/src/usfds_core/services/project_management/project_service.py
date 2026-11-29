@@ -54,7 +54,12 @@ class ProjectManagementService:
             else 0
         )
         rules_count = (
-            len(self.rule_repo.list_by_project(project_id))
+            len(
+                [
+                    r for r in self.rule_repo.list_by_project(project_id)
+                    if str(r.status.value if hasattr(r.status, "value") else r.status) != "ARCHIVED"
+                ]
+            )
             if self.rule_repo is not None
             else 0
         )
@@ -84,13 +89,8 @@ class ProjectManagementService:
                     f"tác vụ DetectionJob ở trạng thái RUNNING/PENDING."
                 )
 
-        if self.training_run_repo is not None and hasattr(self.training_run_repo, "_runs"):
-            runs = [
-                r for r in getattr(self.training_run_repo, "_runs", {}).values()
-                if getattr(r, "project_id", None) == project_id
-                and str(r.status.value if hasattr(r.status, "value") else r.status)
-                in (TrainingRunStatus.RUNNING.value, TrainingRunStatus.PENDING.value)
-            ]
+        if self.training_run_repo is not None:
+            runs = self.training_run_repo.list_active_by_project(project_id)
             if runs:
                 raise ValueError(
                     f"Không thể {action_label} dự án '{project_id}' khi đang có {len(runs)} "
@@ -238,7 +238,10 @@ class ProjectManagementService:
             else []
         )
         remaining_rules = (
-            self.rule_repo.list_by_project(p_uuid)
+            [
+                r for r in self.rule_repo.list_by_project(p_uuid)
+                if str(r.status.value if hasattr(r.status, "value") else r.status) != "ARCHIVED"
+            ]
             if self.rule_repo is not None
             else []
         )

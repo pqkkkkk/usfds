@@ -254,6 +254,7 @@ class PreprocessingExecutionService:
                 "feature_columns": [c for c in train_processed_df.columns if c != target_col],
                 "target_column": target_col,
                 "dropped_identifier_columns": cols_to_drop,
+                "non_ml_columns": sorted(effective_non_ml),
             }
 
             # 10. Build Schema Snapshot and return immutable DatasetArtifact

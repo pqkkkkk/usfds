@@ -444,24 +444,35 @@ class FeatureManagementService:
 
 	# --- Compatibility & Preview -------------------------------------------------------
 
+	def _verify_dataset_project(self, dataset_id: UUID, project_id: UUID) -> None:
+		if self.dataset_repo is None:
+			return
+		ds = self.dataset_repo.get_by_id(dataset_id)
+		if ds is None or ds.project_id != project_id:
+			raise LookupError(f"Không tìm thấy tập dữ liệu '{dataset_id}' trong dự án '{project_id}'.")
+
 	def check_compatibility(
 		self,
 		project_id: UUID,
 		dataset_id: Optional[UUID] = None,
 		artifact_id: Optional[UUID] = None,
+		owner_id: Optional[UUID] = None,
 	) -> FeatureCompatibilityReport:
 		available_cols: List[str] = []
 		semantic_types: Dict[str, str] = {}
 
 		if artifact_id is not None and self.artifact_repo is not None:
 			art = self.artifact_repo.get_by_id(artifact_id)
-			if art is not None:
-				if art.schema_snapshot:
-					available_cols = [str(k) for k in art.schema_snapshot.keys()]
-				vr = art.validation_report or {}
-				if isinstance(vr, dict) and isinstance(vr.get("column_semantic_types"), dict):
-					semantic_types = {str(k): str(v) for k, v in vr["column_semantic_types"].items()}
+			if art is None:
+				raise LookupError(f"Không tìm thấy DatasetArtifact '{artifact_id}'.")
+			self._verify_dataset_project(art.dataset_id, project_id)
+			if art.schema_snapshot:
+				available_cols = [str(k) for k in art.schema_snapshot.keys()]
+			vr = art.validation_report or {}
+			if isinstance(vr, dict) and isinstance(vr.get("column_semantic_types"), dict):
+				semantic_types = {str(k): str(v) for k, v in vr["column_semantic_types"].items()}
 		elif dataset_id is not None and self.artifact_repo is not None:
+			self._verify_dataset_project(dataset_id, project_id)
 			arts = self.artifact_repo.list_by_dataset(dataset_id)
 			mapped = next((a for a in arts if str(a.pipeline_stage) == "MAPPED"), None)
 			raw = next((a for a in arts if str(a.pipeline_stage) == "RAW"), None)
@@ -485,6 +496,8 @@ class FeatureManagementService:
 			else build_default_system_columns()
 		)
 		features = self.feature_repo.list_by_project(project_id, include_builtin=True)
+		if owner_id is not None:
+			features = [f for f in features if f.is_builtin or f.user_id == owner_id]
 		compat = FeatureCompatibilityService(system_metadata=meta_list, allowed_imports=self.allowed_imports)
 		return compat.evaluate(features, available_cols, column_semantic_types=semantic_types)
 
@@ -494,6 +507,7 @@ class FeatureManagementService:
 		artifact_id: UUID,
 		feature_id: Optional[UUID] = None,
 		feature_spec: Optional[Dict[str, Any]] = None,
+		owner_id: Optional[UUID] = None,
 	) -> FeaturePreviewResult:
 		t0 = time.perf_counter()
 		if self.artifact_repo is None or self.file_storage is None:
@@ -502,9 +516,12 @@ class FeatureManagementService:
 		art = self.artifact_repo.get_by_id(artifact_id)
 		if art is None:
 			raise LookupError(f"Không tìm thấy DatasetArtifact '{artifact_id}'.")
+		self._verify_dataset_project(art.dataset_id, project_id)
 
 		if feature_id is not None:
 			target_feat = self.get_feature(feature_id, project_id=project_id)
+			if owner_id is not None and not target_feat.is_builtin and target_feat.user_id != owner_id:
+				raise LookupError(f"Không tìm thấy đặc trưng '{feature_id}'.")
 		elif feature_spec is not None:
 			target_feat = Feature.from_dict({**feature_spec, "project_id": str(project_id)})
 			self._validate_feature_logic(target_feat, project_id)
@@ -519,6 +536,8 @@ class FeatureManagementService:
 			df = pd.read_parquet(io.BytesIO(raw_bytes)).head(self.preview_max_rows)
 
 		catalog = self.feature_repo.list_by_project(project_id, include_builtin=True)
+		if owner_id is not None:
+			catalog = [f for f in catalog if f.is_builtin or f.user_id == owner_id]
 		subset = DAGResolver.collect_transitive_closure([target_feat], catalog)
 		pipeline = CompiledFeaturePipeline(
 			specs=subset,

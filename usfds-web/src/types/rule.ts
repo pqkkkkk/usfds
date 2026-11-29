@@ -3,7 +3,7 @@
  * Matching FastAPI backend (api/v1/rules) & Core JsonLogic Engine
  */
 
-export type RuleStatus = 'ACTIVE' | 'INACTIVE' | 'DRAFT';
+export type RuleStatus = 'ACTIVE' | 'INACTIVE' | 'DRAFT' | 'ARCHIVED';
 
 import type { ResourceOwner } from './api';
 

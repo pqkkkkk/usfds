@@ -148,11 +148,9 @@ class DatasetIngestionService:
             self.file_storage.save_file(path_str, storage_dest)
         else:
             self.file_storage.save_bytes(storage_dest, self.file_storage.read_bytes(path_str))
-        if path_str.replace("\\", "/").lstrip("/").startswith(("uploads/", "staging/")):
-            try:
-                self.file_storage.delete(path_str)
-            except Exception:
-                pass
+        from usfds_core.storage.staging import cleanup_staged_upload
+
+        cleanup_staged_upload(self.file_storage, path_str)
 
         # 3-5. Inspect schema, strip extra columns if needed, hash, and profile via bounded DuckDB
         validation_status = ValidationStatus.PASSED

@@ -77,6 +77,7 @@ class EvaluateRuleRequest(BaseModel):
     raw_features: Dict[str, Any] = Field(default_factory=dict)
     mapped_features: Dict[str, Any] = Field(default_factory=dict)
     enriched_features: Dict[str, Any] = Field(default_factory=dict)
+    model_score: Optional[float] = None
 
 
 class EvaluateRulesRequest(BaseModel):
@@ -86,6 +87,7 @@ class EvaluateRulesRequest(BaseModel):
     raw_features: Dict[str, Any] = Field(default_factory=dict)
     mapped_features: Dict[str, Any] = Field(default_factory=dict)
     enriched_features: Dict[str, Any] = Field(default_factory=dict)
+    model_score: Optional[float] = None
 
 
 class RuleExecutionResultResponse(BaseModel):

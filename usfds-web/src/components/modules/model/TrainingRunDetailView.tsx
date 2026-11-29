@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
 	ArrowLeft,
@@ -14,114 +14,46 @@ import {
 	FileCode2,
 	Star,
 } from 'lucide-react';
-import { trainingApi } from '../../../api/trainingApi';
+import { useTrainingRunDetail } from '../../../hooks/useTrainingRunDetail';
 import { useProject } from '../../../hooks/useProjects';
 import { useTheme } from '../../../hooks/useTheme';
 import { useActorContext } from '@/hooks/useActorContext';
 import { formatModelVersion } from '@/utils/formatters';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
-import type {
-	ModelResponse,
-	ModelVersionResponse,
-	ThresholdGridPoint,
-	TrainingRunResponse,
-} from '../../../types/model';
+import type { ThresholdGridPoint } from '../../../types/model';
 import { ActivateModelModal } from './ActivateModelModal';
 import { ModelLineagePanel } from './ModelLineagePanel';
 
 export const TrainingRunDetailView: React.FC = () => {
 	const { runId } = useParams<{ runId: string }>();
 	const navigate = useNavigate();
-	const { currentProject } = useProject();
+	const { currentProject, isLoading: isProjectLoading } = useProject();
 	const { chartTokens } = useTheme();
 	const { features, canAccessRecord } = useActorContext(currentProject?.project_id);
 	const canCreateTraining = features.createTraining.allowed;
-
-	const [run, setRun] = useState<TrainingRunResponse | null>(null);
-	const [model, setModel] = useState<ModelResponse | null>(null);
-	const [version, setVersion] = useState<ModelVersionResponse | null>(null);
-	const canDeployModel = canAccessRecord('deployModel', version?.user_id ?? run?.user_id);
-	const [isLoading, setIsLoading] = useState<boolean>(true);
-	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
 	// Interactive Threshold Simulator state
 	const [selectedThreshold, setSelectedThreshold] = useState<number>(0.5);
 	const [cmDisplayMode, setCmDisplayMode] = useState<'count' | 'percent'>('count');
 	const [isActivateModalOpen, setIsActivateModalOpen] = useState<boolean>(false);
 
-	const loadRunDetails = useCallback(async (silent = false) => {
-		const projectId = currentProject?.project_id;
-		if (!runId || !projectId) {
-			if (!silent) {
-				setIsLoading(false);
-			}
-			return;
-		}
-		if (!silent) {
-			setIsLoading(true);
-			setErrorMsg(null);
-		}
-		try {
-			const runRes = await trainingApi.getTrainingRun(runId, projectId);
-			if (!runRes.success || !runRes.data) {
-				setErrorMsg(runRes.error || 'Không tìm thấy bản ghi TrainingRun.');
-				return;
-			}
-			const runData = runRes.data;
-			setRun(runData);
+	const handleInitialThreshold = useCallback((threshold: number) => {
+		setSelectedThreshold(threshold);
+	}, []);
 
-			const initThreshold =
-				runData.recommended_threshold ??
-				runData.custom_metrics?.recommended_thresholds?.best_f1?.threshold ??
-				runData.default_threshold ??
-				0.5;
-			setSelectedThreshold(Number(initThreshold.toFixed(4)));
+	const { run, model, version, setVersion, isLoading, errorMsg } = useTrainingRunDetail({
+		runId,
+		projectId: currentProject?.project_id,
+		onInitialThreshold: handleInitialThreshold,
+	});
+	const canDeployModel = canAccessRecord('deployModel', version?.user_id ?? run?.user_id);
 
-			const effectiveProjectId = runData.project_id || projectId;
-			const promises: Promise<void>[] = [];
-			if (runData.model_id) {
-				promises.push(
-					trainingApi.getModel(runData.model_id, effectiveProjectId).then((mRes) => {
-						if (mRes.success && mRes.data) {
-							setModel(mRes.data);
-						}
-					})
-				);
-			}
-			if (runData.version_id) {
-				promises.push(
-					trainingApi.getModelVersion(runData.version_id, effectiveProjectId).then((vRes) => {
-						if (vRes.success && vRes.data) {
-							setVersion(vRes.data);
-						}
-					})
-				);
-			}
-			await Promise.all(promises);
-		} finally {
-			if (!silent) {
-				setIsLoading(false);
-			}
-		}
-	}, [runId, currentProject?.project_id]);
-
-	useEffect(() => {
-		loadRunDetails();
-	}, [loadRunDetails]);
-
-	useEffect(() => {
-		if (run?.status !== 'PENDING' && run?.status !== 'RUNNING') {
-			return;
-		}
-		const timer = window.setInterval(() => {
-			void loadRunDetails(true);
-		}, 2500);
-		return () => window.clearInterval(timer);
-	}, [run?.status, loadRunDetails]);
-
-	const customMetrics = run?.custom_metrics || {};
-	const thresholdGrid: ThresholdGridPoint[] = customMetrics.threshold_tuning_grid || [];
+	const customMetrics = useMemo(() => run?.custom_metrics ?? {}, [run]);
+	const thresholdGrid: ThresholdGridPoint[] = useMemo(
+		() => customMetrics.threshold_tuning_grid ?? [],
+		[customMetrics]
+	);
 	const recommendedThresholds = customMetrics.recommended_thresholds || {};
 
 	// Find closest grid point for current slider value
@@ -146,6 +78,7 @@ export const TrainingRunDetailView: React.FC = () => {
 			f1_score: run?.f1_score ?? customMetrics.f1_score ?? 0,
 			f2_score: customMetrics.f2_score ?? 0,
 			accuracy: run?.accuracy ?? customMetrics.accuracy ?? 0,
+			mcc: customMetrics.mcc,
 			tp: cm.tp,
 			fp: cm.fp,
 			tn: cm.tn,
@@ -172,7 +105,7 @@ export const TrainingRunDetailView: React.FC = () => {
 		return pts.join(' ');
 	};
 
-	if (isLoading) {
+	if (isLoading || (isProjectLoading && !currentProject)) {
 		return (
 			<div className="flex-1 flex items-center justify-center bg-dark-950 text-xs text-slate-400 gap-2.5">
 				<Loader2 className="w-4 h-4 animate-spin text-brand-400" />
@@ -203,7 +136,17 @@ export const TrainingRunDetailView: React.FC = () => {
 	const isFailed = run.status === 'FAILED';
 	const rocCurve = customMetrics.roc_curve;
 	const prCurve = customMetrics.pr_curve;
-	const scoreDist = customMetrics.score_distribution;
+	const prCurveCard = customMetrics.pr_curve_card;
+	const cardMetricsMeta = customMetrics.card_metrics_meta;
+	const precisionAtK = customMetrics.precision_at_k || {};
+	const cardPrecisionAtK = customMetrics.card_precision_at_k || {};
+	const cardCount = cardMetricsMeta?.unique_cards ?? cardMetricsMeta?.n_cards;
+	const dayCount =
+		cardMetricsMeta?.n_days ??
+		cardMetricsMeta?.days_evaluated ??
+		cardPrecisionAtK?.['100']?.days_evaluated ??
+		precisionAtK?.['100']?.days_evaluated;
+	const kBuckets = ['50', '100', '200', '500'];
 
 	const actualLegitTotal = activePoint.tn + activePoint.fp;
 	const actualFraudTotal = activePoint.fn + activePoint.tp;
@@ -327,12 +270,12 @@ export const TrainingRunDetailView: React.FC = () => {
 				) : (
 					<>
 						{/* 1. Core Performance KPIs */}
-						<div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+						<div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
 								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									PR-AUC (Độ chính xác (Precision) trung bình)
+									PR-AUC (Độ chính xác trung bình)
 								</div>
-								<div className="text-lg font-bold font-mono text-amber-400 mt-1">
+								<div className="text-lg font-bold font-mono tabular-nums text-amber-400 mt-1">
 									{typeof customMetrics.pr_auc === 'number'
 										? customMetrics.pr_auc.toFixed(4)
 										: '—'}
@@ -343,7 +286,7 @@ export const TrainingRunDetailView: React.FC = () => {
 								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
 									ROC-AUC
 								</div>
-								<div className="text-lg font-bold font-mono text-brand-400 mt-1">
+								<div className="text-lg font-bold font-mono tabular-nums text-brand-400 mt-1">
 									{typeof customMetrics.roc_auc === 'number'
 										? customMetrics.roc_auc.toFixed(4)
 										: '—'}
@@ -354,27 +297,71 @@ export const TrainingRunDetailView: React.FC = () => {
 								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
 									F1-Score (mặc định)
 								</div>
-								<div className="text-lg font-bold font-mono text-emerald-400 mt-1">
+								<div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-1">
 									{typeof run.f1_score === 'number' ? run.f1_score.toFixed(4) : '—'}
 								</div>
 							</div>
 
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
 								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									F2-Score (ưu tiên độ nhạy)
+									Best MCC
 								</div>
-								<div className="text-lg font-bold font-mono text-purple-400 mt-1">
-									{typeof customMetrics.f2_score === 'number'
-										? customMetrics.f2_score.toFixed(4)
+								<div className="text-lg font-bold font-mono tabular-nums text-emerald-300 mt-1">
+									{typeof customMetrics.best_mcc === 'number'
+										? customMetrics.best_mcc.toFixed(4)
 										: '—'}
 								</div>
 							</div>
 
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
 								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									Độ chính xác (Precision) — mặc định
+									P@0.2-R
 								</div>
-								<div className="text-lg font-bold font-mono text-slate-100 mt-1">
+								<div className="text-lg font-bold font-mono tabular-nums text-purple-400 mt-1">
+									{typeof customMetrics.precision_at_0_2_recall === 'number'
+										? customMetrics.precision_at_0_2_recall.toFixed(4)
+										: '—'}
+								</div>
+							</div>
+
+							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+									CP@100 (Thẻ)
+								</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-1">
+									{typeof customMetrics.cp_at_100 === 'number'
+										? customMetrics.cp_at_100.toFixed(4)
+										: '—'}
+								</div>
+							</div>
+
+							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+									P@100 (Giao dịch)
+								</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-brand-300 mt-1">
+									{typeof customMetrics.precision_at_100 === 'number'
+										? customMetrics.precision_at_100.toFixed(4)
+										: '—'}
+								</div>
+							</div>
+
+							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+									MCC (mặc định)
+								</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-slate-100 mt-1">
+									{typeof customMetrics.mcc === 'number'
+										? customMetrics.mcc.toFixed(4)
+										: '—'}
+								</div>
+							</div>
+
+							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+									Precision (mặc định)
+								</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-slate-100 mt-1">
 									{typeof run.precision_score === 'number'
 										? run.precision_score.toFixed(4)
 										: '—'}
@@ -383,9 +370,9 @@ export const TrainingRunDetailView: React.FC = () => {
 
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
 								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									Độ nhạy (mặc định)
+									Recall (mặc định)
 								</div>
-								<div className="text-lg font-bold font-mono text-slate-100 mt-1">
+								<div className="text-lg font-bold font-mono tabular-nums text-slate-100 mt-1">
 									{typeof run.recall_score === 'number'
 										? run.recall_score.toFixed(4)
 										: '—'}
@@ -457,60 +444,55 @@ export const TrainingRunDetailView: React.FC = () => {
 												Best F2 ({recommendedThresholds.best_f2.threshold.toFixed(2)})
 											</button>
 										)}
-										{recommendedThresholds.youden_j && (
+										{recommendedThresholds.best_mcc && (
 											<button
 												type="button"
 												onClick={() =>
-													setSelectedThreshold(recommendedThresholds.youden_j!.threshold)
+													setSelectedThreshold(recommendedThresholds.best_mcc!.threshold)
 												}
 												className="px-2.5 py-1 rounded-lg bg-dark-950 hover:bg-dark-800 border border-dark-700 text-[11px] font-mono text-slate-200 transition"
 											>
-												Youden J ({recommendedThresholds.youden_j.threshold.toFixed(2)})
-											</button>
-										)}
-										{recommendedThresholds.high_recall_90 && (
-											<button
-												type="button"
-												onClick={() =>
-													setSelectedThreshold(recommendedThresholds.high_recall_90!.threshold)
-												}
-												className="px-2.5 py-1 rounded-lg bg-dark-950 hover:bg-dark-800 border border-dark-700 text-[11px] font-mono text-slate-200 transition"
-											>
-												Recall ≥ 90% ({recommendedThresholds.high_recall_90.threshold.toFixed(2)})
+												Best MCC ({recommendedThresholds.best_mcc.threshold.toFixed(2)})
 											</button>
 										)}
 									</div>
 								</div>
 
 								{/* Dynamic Metrics at Selected Threshold */}
-								<div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2">
+								<div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 pt-2">
 									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
 										<div className="text-[10px] text-slate-400">Precision</div>
-										<div className="text-xs font-bold font-mono text-slate-100 mt-0.5">
+										<div className="text-xs font-bold font-mono tabular-nums text-slate-100 mt-0.5">
 											{activePoint.precision.toFixed(4)}
 										</div>
 									</div>
 									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
 										<div className="text-[10px] text-slate-400">Recall</div>
-										<div className="text-xs font-bold font-mono text-emerald-400 mt-0.5">
+										<div className="text-xs font-bold font-mono tabular-nums text-emerald-400 mt-0.5">
 											{activePoint.recall.toFixed(4)}
 										</div>
 									</div>
 									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
 										<div className="text-[10px] text-slate-400">F1-Score</div>
-										<div className="text-xs font-bold font-mono text-brand-400 mt-0.5">
+										<div className="text-xs font-bold font-mono tabular-nums text-brand-400 mt-0.5">
 											{activePoint.f1_score.toFixed(4)}
 										</div>
 									</div>
 									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
 										<div className="text-[10px] text-slate-400">F2-Score</div>
-										<div className="text-xs font-bold font-mono text-purple-400 mt-0.5">
+										<div className="text-xs font-bold font-mono tabular-nums text-purple-400 mt-0.5">
 											{activePoint.f2_score.toFixed(4)}
 										</div>
 									</div>
 									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
+										<div className="text-[10px] text-slate-400">MCC</div>
+										<div className="text-xs font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+											{typeof activePoint.mcc === 'number' ? activePoint.mcc.toFixed(4) : '—'}
+										</div>
+									</div>
+									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
 										<div className="text-[10px] text-slate-400">FPR</div>
-										<div className="text-xs font-bold font-mono text-rose-400 mt-0.5">
+										<div className="text-xs font-bold font-mono tabular-nums text-rose-400 mt-0.5">
 											{(fprAtThreshold * 100).toFixed(2)}%
 										</div>
 									</div>
@@ -723,75 +705,127 @@ export const TrainingRunDetailView: React.FC = () => {
 								)}
 							</div>
 
-							{/* Score Distribution Histogram */}
+							{/* Card-Level Precision-Recall Curve */}
 							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
 								<div className="flex items-center justify-between">
 									<span className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
 										<BarChart3 className="w-4 h-4 text-amber-400" />
-										Phân bố điểm
+										Đường cong PR theo Thẻ
 									</span>
-									<span className="text-[10px] font-mono text-slate-400">
-										Xanh: hợp lệ · Đỏ: gian lận
+									<span className="text-xs font-mono tabular-nums text-amber-400 font-bold">
+										AUC-PR ={' '}
+										{typeof customMetrics.auc_pr_card === 'number'
+											? customMetrics.auc_pr_card.toFixed(4)
+											: '—'}
 									</span>
 								</div>
-								{scoreDist && scoreDist.legit_counts?.length ? (
+								{prCurveCard && prCurveCard.recall?.length ? (
 									<svg viewBox="0 0 290 220" className="w-full h-48 bg-dark-950 rounded-lg border border-dark-800">
 										<line x1="30" y1="15" x2="30" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
 										<line x1="30" y1="195" x2="270" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
-										{(() => {
-											const bins = scoreDist.legit_counts.length;
-											const maxCount = Math.max(
-												1,
-												...scoreDist.legit_counts,
-												...scoreDist.fraud_counts
-											);
-											const barW = 240 / bins;
-											return scoreDist.legit_counts.map((lCount, idx) => {
-												const fCount = scoreDist.fraud_counts[idx] || 0;
-												const lH = (lCount / maxCount) * 170;
-												const fH = (fCount / maxCount) * 170;
-												const x = 30 + idx * barW;
-												return (
-													<g key={idx}>
-														<rect
-															x={x + 0.5}
-															y={195 - lH}
-															width={Math.max(1, barW / 2 - 0.5)}
-															height={lH}
-															fill="#3B82F6"
-															opacity="0.75"
-														/>
-														<rect
-															x={x + barW / 2}
-															y={195 - fH}
-															width={Math.max(1, barW / 2 - 0.5)}
-															height={fH}
-															fill="#EF4444"
-															opacity="0.85"
-														/>
-													</g>
-												);
-											});
-										})()}
-										{/* Active Threshold Vertical Line */}
-										<line
-											x1={30 + activePoint.threshold * 240}
-											y1="15"
-											x2={30 + activePoint.threshold * 240}
-											y2="195"
-											stroke="#FBBF24"
-											strokeWidth="2"
-											strokeDasharray="3 3"
+										<polyline
+											fill="none"
+											stroke="#F59E0B"
+											strokeWidth="2.2"
+											points={renderPolylinePoints(prCurveCard.recall, prCurveCard.precision)}
 										/>
 										<text x="150" y="213" textAnchor="middle" fill={chartTokens.axisLabel} fontSize="9">
-											Predicted Fraud Probability (Threshold = {activePoint.threshold.toFixed(2)})
+											Card Recall
+										</text>
+										<text
+											x="12"
+											y="105"
+											textAnchor="middle"
+											fill={chartTokens.axisLabel}
+											fontSize="9"
+											transform="rotate(-90 12 105)"
+										>
+											Card Precision
 										</text>
 									</svg>
 								) : (
 									<div className="h-48 flex items-center justify-center bg-dark-950 rounded-lg border border-dark-800 text-xs text-slate-500">
-										Không có dữ liệu phân bố điểm
+										Không có dữ liệu đường cong PR theo thẻ
 									</div>
 								)}
+							</div>
+						</div>
+
+						{/* 3.5. Ranking Metrics (Precision@k & Card-Precision@k) */}
+						<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-4">
+							<div className="flex flex-wrap items-center justify-between gap-2 border-b border-dark-800 pb-3">
+								<span className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+									<BarChart3 className="w-4 h-4 text-brand-400" />
+									Chỉ số xếp hạng Top-k (Precision@k &amp; Card-Precision@k)
+								</span>
+								<div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-400">
+									<span>
+										Cột thẻ:{' '}
+										<strong className="text-slate-200">
+											{cardMetricsMeta?.card_column || '—'}
+										</strong>
+									</span>
+									<span>
+										Số thẻ:{' '}
+										<strong className="text-slate-200 tabular-nums">
+											{typeof cardCount === 'number'
+												? cardCount.toLocaleString()
+												: '—'}
+										</strong>
+									</span>
+									<span>
+										Số ngày:{' '}
+										<strong className="text-slate-200 tabular-nums">
+											{typeof dayCount === 'number'
+												? dayCount
+												: '—'}
+										</strong>
+									</span>
+								</div>
+							</div>
+							<div className="overflow-x-auto">
+								<table className="w-full text-left border-collapse text-xs">
+									<thead>
+										<tr className="border-b border-dark-800 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+											<th className="py-2 px-3">Top-k</th>
+											<th className="py-2 px-3 text-right">P@k (Tổng thể)</th>
+											<th className="py-2 px-3 text-right">P@k (TB/ngày)</th>
+											<th className="py-2 px-3 text-right">CP@k (Tổng thể)</th>
+											<th className="py-2 px-3 text-right">CP@k (TB/ngày)</th>
+										</tr>
+									</thead>
+									<tbody className="divide-y divide-dark-800/70 font-mono tabular-nums">
+										{kBuckets.map((k) => {
+											const pEntry = precisionAtK[k];
+											const cpEntry = cardPrecisionAtK[k];
+											return (
+												<tr key={k} className="hover:bg-dark-850/40">
+													<td className="py-2 px-3 font-bold text-slate-200">Top {k}</td>
+													<td className="py-2 px-3 text-right text-brand-300">
+														{typeof pEntry?.overall === 'number'
+															? pEntry.overall.toFixed(4)
+															: '—'}
+													</td>
+													<td className="py-2 px-3 text-right text-slate-300">
+														{typeof pEntry?.daily_avg === 'number'
+															? pEntry.daily_avg.toFixed(4)
+															: '—'}
+													</td>
+													<td className="py-2 px-3 text-right text-emerald-300">
+														{typeof cpEntry?.overall === 'number'
+															? cpEntry.overall.toFixed(4)
+															: '—'}
+													</td>
+													<td className="py-2 px-3 text-right text-slate-300">
+														{typeof cpEntry?.daily_avg === 'number'
+															? cpEntry.daily_avg.toFixed(4)
+															: '—'}
+													</td>
+												</tr>
+											);
+										})}
+									</tbody>
+								</table>
 							</div>
 						</div>
 

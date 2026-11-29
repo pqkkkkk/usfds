@@ -59,9 +59,10 @@ export const RuleWorkspace: React.FC = () => {
 	);
 
 	const [currentRule, setCurrentRule] = useState<RuleResponse | null>(null);
-	const canSaveRule = isNew ? features.createRule.allowed : canAccessRecord('updateRule', currentRule?.user_id);
+	const isArchived = currentRule?.status === 'ARCHIVED';
+	const canSaveRule = !isArchived && (isNew ? features.createRule.allowed : canAccessRecord('updateRule', currentRule?.user_id));
 	const canDryRunRule = isNew ? features.dryRunRule.allowed : canAccessRecord('dryRunRule', currentRule?.user_id);
-	const canDeployRule = isNew ? features.deployRule.allowed : canAccessRecord('deployRule', currentRule?.user_id);
+	const canDeployRule = !isArchived && (isNew ? features.deployRule.allowed : canAccessRecord('deployRule', currentRule?.user_id));
 	const [ruleCode, setRuleCode] = useState<string>('R-001');
 	const [ruleName, setRuleName] = useState<string>('Quy tắc nghiệp vụ mới');
 	const [status, setStatus] = useState<RuleStatus>('DRAFT');
@@ -447,6 +448,7 @@ export const RuleWorkspace: React.FC = () => {
 								availableFields={availableFields}
 								isSchemaLocked={isSchemaLocked}
 								isNew={isNew && !currentRule}
+								isArchived={isArchived}
 								errorMessage={errorMessage}
 							/>
 						)}

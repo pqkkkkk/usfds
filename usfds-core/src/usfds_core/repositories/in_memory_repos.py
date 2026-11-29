@@ -92,6 +92,13 @@ class InMemoryTrainingRunRepository(ITrainingRunRepository):
             and (r.status.value if hasattr(r.status, "value") else str(r.status)) in ("PENDING", "RUNNING")
         ]
 
+    def list_active_by_project(self, project_id: UUID) -> List[TrainingRun]:
+        return [
+            r for r in self._runs.values()
+            if getattr(r, "project_id", None) == project_id
+            and (r.status.value if hasattr(r.status, "value") else str(r.status)) in ("PENDING", "RUNNING")
+        ]
+
 
 class InMemoryModelVersionRepository(IModelVersionRepository):
     """In-memory store for model versions."""

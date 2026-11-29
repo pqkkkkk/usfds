@@ -97,3 +97,43 @@ def test_training_run_repo_persists_external_job_id_and_compute_metadata(session
 		"selection_reason": "Mô hình PyTorch/Graph cần GPU",
 	}
 
+
+def test_training_run_repo_list_active_by_project(session_factory):
+	"""ISS-048: list_active_by_project returns only PENDING/RUNNING runs belonging to the target project."""
+	from usfds_core.domain.entities.enums import TrainingRunStatus
+	from usfds_core.domain.entities.model import TrainingRun
+	from usfds_infra.database import SqliteTrainingRunRepository
+
+	user_id = uuid4()
+	p1_id = uuid4()
+	p2_id = uuid4()
+	m1_id = uuid4()
+	m2_id = uuid4()
+
+	r_pending = TrainingRun(project_id=p1_id, user_id=user_id, model_id=m1_id, run_name="p1-pending", status=TrainingRunStatus.PENDING)
+	r_running = TrainingRun(project_id=p1_id, user_id=user_id, model_id=m1_id, run_name="p1-running", status=TrainingRunStatus.RUNNING)
+	r_done = TrainingRun(project_id=p1_id, user_id=user_id, model_id=m1_id, run_name="p1-done", status=TrainingRunStatus.COMPLETED)
+	r_other = TrainingRun(project_id=p2_id, user_id=user_id, model_id=m2_id, run_name="p2-running", status=TrainingRunStatus.RUNNING)
+
+	with session_scope(session_factory) as session:
+		SqlUserRepository(session).save(
+			User(user_id=user_id, username="u_active", email="u_active@usfds.local", full_name="U", password_hash="h")
+		)
+		SqliteProjectRepository(session).save(Project(project_id=p1_id, user_id=user_id, project_name="P1"))
+		SqliteProjectRepository(session).save(Project(project_id=p2_id, user_id=user_id, project_name="P2"))
+		SqliteModelRepository(session).save(
+			Model(model_id=m1_id, project_id=p1_id, user_id=user_id, model_name="m1", execution_type=ExecutionType.BUILTIN)
+		)
+		SqliteModelRepository(session).save(
+			Model(model_id=m2_id, project_id=p2_id, user_id=user_id, model_name="m2", execution_type=ExecutionType.BUILTIN)
+		)
+		repo = SqliteTrainingRunRepository(session)
+		for r in (r_pending, r_running, r_done, r_other):
+			repo.save(r)
+
+	with session_scope(session_factory) as session:
+		active = SqliteTrainingRunRepository(session).list_active_by_project(p1_id)
+
+	assert {r.run_id for r in active} == {r_pending.run_id, r_running.run_id}
+
+
