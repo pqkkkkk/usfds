@@ -6,7 +6,9 @@ import type {
 	ModelLineageGraph,
 	ModelPluginManifest,
 	ModelResponse,
+	ModelStatus,
 	ModelVersionResponse,
+	ModelVersionStatus,
 	RegisterPluggedModelRequest,
 	StartTrainingRunRequest,
 	TrainingRunResponse,
@@ -15,12 +17,26 @@ import type {
 export const trainingApi = {
 	listModels: async (
 		projectId: string,
-		pagination?: { limit?: number; cursor?: string }
+		pagination?: { limit?: number; cursor?: string; includeArchived?: boolean; status?: ModelStatus }
 	): Promise<ApiResponse<CursorPage<ModelResponse>>> => {
 		return apiClient.get<CursorPage<ModelResponse>>('/v1/training/models', {
 			project_id: projectId,
+			...(pagination?.status ? { status: pagination.status } : {}),
+			...(pagination?.includeArchived ? { include_archived: true } : {}),
 			limit: pagination?.limit,
 			cursor: pagination?.cursor,
+		});
+	},
+
+	archiveModel: async (modelId: string, projectId: string): Promise<ApiResponse<ModelResponse>> => {
+		return apiClient.post<ModelResponse>(`/v1/training/models/${modelId}/archive`, undefined, {
+			project_id: projectId,
+		});
+	},
+
+	unarchiveModel: async (modelId: string, projectId: string): Promise<ApiResponse<ModelResponse>> => {
+		return apiClient.post<ModelResponse>(`/v1/training/models/${modelId}/unarchive`, undefined, {
+			project_id: projectId,
 		});
 	},
 
@@ -75,15 +91,41 @@ export const trainingApi = {
 	listModelVersions: async (
 		modelId: string,
 		projectId: string,
-		pagination?: { limit?: number; cursor?: string }
+		pagination?: { limit?: number; cursor?: string; includeArchived?: boolean; status?: ModelVersionStatus }
 	): Promise<ApiResponse<CursorPage<ModelVersionResponse>>> => {
 		return apiClient.get<CursorPage<ModelVersionResponse>>(
 			`/v1/training/models/${modelId}/versions`,
 			{
 				project_id: projectId,
+				...(pagination?.status ? { status: pagination.status } : {}),
+				...(pagination?.includeArchived ? { include_archived: true } : {}),
 				limit: pagination?.limit,
 				cursor: pagination?.cursor,
 			}
+		);
+	},
+
+	archiveModelVersion: async (
+		modelId: string,
+		versionId: string,
+		projectId: string
+	): Promise<ApiResponse<ModelVersionResponse>> => {
+		return apiClient.post<ModelVersionResponse>(
+			`/v1/training/models/${modelId}/versions/${versionId}/archive`,
+			undefined,
+			{ project_id: projectId }
+		);
+	},
+
+	unarchiveModelVersion: async (
+		modelId: string,
+		versionId: string,
+		projectId: string
+	): Promise<ApiResponse<ModelVersionResponse>> => {
+		return apiClient.post<ModelVersionResponse>(
+			`/v1/training/models/${modelId}/versions/${versionId}/unarchive`,
+			undefined,
+			{ project_id: projectId }
 		);
 	},
 

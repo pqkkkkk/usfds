@@ -131,8 +131,8 @@ def test_feature_api_crud_rbac_own_scope_and_project_isolation(server_settings, 
 			== 403
 		)
 		assert (
-			test_client.delete(
-				f"/api/v1/features/{custom_fid}?project_id={p1_id}",
+			test_client.post(
+				f"/api/v1/features/{custom_fid}/archive?project_id={p1_id}",
 				headers=ds2_headers,
 			).status_code
 			== 403
@@ -209,7 +209,7 @@ def test_feature_api_crud_rbac_own_scope_and_project_isolation(server_settings, 
 		assert prev_res.status_code == 200, prev_res.text
 		assert prev_res.json()["data"]["stats"]["row_count"] == 5
 
-		# 8. FeatureSet CRUD & Archive guard (ARCHIVED project -> 400)
+		# 8. FeatureSet CRUD & Archive guard (ARCHIVED project -> 409)
 		fs_res = test_client.post(
 			"/api/v1/feature-sets",
 			json={
@@ -222,9 +222,8 @@ def test_feature_api_crud_rbac_own_scope_and_project_isolation(server_settings, 
 		)
 		assert fs_res.status_code == 201, fs_res.text
 
-		arch_res = test_client.patch(
-			f"/api/v1/projects/{p2_id}",
-			json={"status": "ARCHIVED"},
+		arch_res = test_client.post(
+			f"/api/v1/projects/{p2_id}/archive",
 			headers=admin_headers,
 		)
 		assert arch_res.status_code == 200, arch_res.text
@@ -242,7 +241,7 @@ def test_feature_api_crud_rbac_own_scope_and_project_isolation(server_settings, 
 				},
 				headers=ds1_headers,
 			).status_code
-			== 400
+			== 409
 		)
 
 
@@ -538,7 +537,7 @@ def test_feature_own_scope_anti_oracle_and_dataset_project_isolation(server_sett
 		assert test_client.get(f"/api/v1/features/{u1_fid}?project_id={p1_id}", headers=u2_headers).status_code == 404
 		assert test_client.post(f"/api/v1/features/{u1_fid}/clone?project_id={p1_id}", json={}, headers=u2_headers).status_code == 404
 
-		# Anti-404-oracle (INV-002): caller lacking feature:update / feature:delete receives 403 for nonexistent, peer, and builtin IDs
+		# Anti-404-oracle (INV-002): caller lacking feature:update / feature:archive receives 403 for nonexistent, peer, and builtin IDs
 		missing_id = uuid4()
 		builtin_fid = next(item["feature_id"] for item in u2_items if item["is_builtin"])
 		for target_fid in (missing_id, u1_fid, builtin_fid):
@@ -551,8 +550,8 @@ def test_feature_own_scope_anti_oracle_and_dataset_project_isolation(server_sett
 				== 403
 			)
 			assert (
-				test_client.delete(
-					f"/api/v1/features/{target_fid}?project_id={p1_id}",
+				test_client.post(
+					f"/api/v1/features/{target_fid}/archive?project_id={p1_id}",
 					headers=u2_headers,
 				).status_code
 				== 403
@@ -566,8 +565,8 @@ def test_feature_own_scope_anti_oracle_and_dataset_project_isolation(server_sett
 			== 403
 		)
 		assert (
-			test_client.delete(
-				f"/api/v1/feature-sets/{missing_id}?project_id={p1_id}",
+			test_client.post(
+				f"/api/v1/feature-sets/{missing_id}/archive?project_id={p1_id}",
 				headers=u2_headers,
 			).status_code
 			== 403
@@ -603,14 +602,14 @@ def test_feature_own_scope_anti_oracle_and_dataset_project_isolation(server_sett
 				== 403
 			)
 			assert (
-				test_client.delete(
-					f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}",
+				test_client.post(
+					f"/api/v1/feature-sets/{target_fs_id}/archive?project_id={p1_id}",
 					headers=u2_headers,
 				).status_code
 				== 403
 			)
 
-		# Non-member receives 403 (not 404) on GET/PATCH/DELETE for missing, peer, and builtin IDs
+		# Non-member receives 403 (not 404) on GET/PATCH/ARCHIVE for missing, peer, and builtin IDs
 		for target_fid in (missing_id, u1_fid, builtin_fid):
 			assert test_client.get(f"/api/v1/features/{target_fid}?project_id={p1_id}", headers=outsider_headers).status_code == 403
 			assert (
@@ -621,7 +620,7 @@ def test_feature_own_scope_anti_oracle_and_dataset_project_isolation(server_sett
 				).status_code
 				== 403
 			)
-			assert test_client.delete(f"/api/v1/features/{target_fid}?project_id={p1_id}", headers=outsider_headers).status_code == 403
+			assert test_client.post(f"/api/v1/features/{target_fid}/archive?project_id={p1_id}", headers=outsider_headers).status_code == 403
 		for target_fs_id in (missing_id, u1_fs_id, builtin_fs_id):
 			assert test_client.get(f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}", headers=outsider_headers).status_code == 403
 			assert (
@@ -632,7 +631,7 @@ def test_feature_own_scope_anti_oracle_and_dataset_project_isolation(server_sett
 				).status_code
 				== 403
 			)
-			assert test_client.delete(f"/api/v1/feature-sets/{target_fs_id}?project_id={p1_id}", headers=outsider_headers).status_code == 403
+			assert test_client.post(f"/api/v1/feature-sets/{target_fs_id}/archive?project_id={p1_id}", headers=outsider_headers).status_code == 403
 
 		u2_compat = test_client.get(f"/api/v1/features/compatibility?project_id={p1_id}", headers=u2_headers)
 		assert u2_compat.status_code == 200

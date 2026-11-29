@@ -9,7 +9,8 @@ from starlette.background import BackgroundTask
 
 from usfds_core.domain.entities.auth import ActorContext
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
-from usfds_core.domain.entities.enums import DataClassification
+from usfds_core.domain.entities.enums import DataClassification, DatasetStatus
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.preprocessing_config import (
     DataMappingConfig,
     FeatureEngineeringConfig,
@@ -77,6 +78,8 @@ def _build_dataset_response(
             str(dataset.data_classification.value if hasattr(dataset.data_classification, "value") else dataset.data_classification)
             if dataset.data_classification else None
         ),
+        status=str(dataset.status.value if hasattr(dataset.status, "value") else dataset.status),
+        archived_at=dataset.archived_at,
         created_at=dataset.created_at,
         updated_at=dataset.updated_at,
         latest_stage=latest_stage,
@@ -194,6 +197,8 @@ def import_dataset(
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -202,6 +207,8 @@ def import_dataset(
 def list_datasets(
     project_id: UUID = Query(..., description="Project ID"),
     search: Optional[str] = Query(None, description="Search query by name or description"),
+    dataset_status: Optional[DatasetStatus] = Query(None, alias="status", description="Filter by ACTIVE / ARCHIVED"),
+    include_archived: bool = Query(False, description="Include ARCHIVED datasets when status is not set"),
     limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
     actor: ActorContext = Depends(get_actor_context),
@@ -213,7 +220,12 @@ def list_datasets(
     owner_filter = authz.resolve_project_list_owner(actor, "dataset:read", project_id)
     items = [
         (ds, arts)
-        for ds, arts in service.list_datasets(project_id=project_id, search=search)
+        for ds, arts in service.list_datasets(
+            project_id=project_id,
+            search=search,
+            include_archived=include_archived,
+            status=dataset_status,
+        )
         if owner_filter is None or ds.user_id == owner_filter
     ]
     page_items, next_cursor = paginate_cursor(
@@ -262,26 +274,69 @@ def get_dataset(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
-@router.delete("/{dataset_id}", response_model=ApiResponse[None], status_code=status.HTTP_200_OK)
-def delete_dataset(
+@router.post("/{dataset_id}/archive", response_model=ApiResponse[DatasetResponse], status_code=status.HTTP_200_OK)
+def archive_dataset(
     dataset_id: UUID,
+    project_id: UUID = Query(..., description="Project ID"),
     actor: ActorContext = Depends(get_actor_context),
     authz: AuthzService = Depends(get_authz_service),
     service: DataManagementService = Depends(get_data_management_service),
-) -> ApiResponse[None]:
-    """Delete a dataset and all associated artifacts."""
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[DatasetResponse]:
+    """Archive a dataset while preserving all DB lineage and storage artifacts (ISS-065)."""
+    authz.require_project_scope(actor, "dataset:archive", project_id)
     try:
-        dataset, _, _ = service.get_dataset(dataset_id)
+        dataset, artifacts, _ = service.get_dataset(dataset_id)
+        if dataset.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Dataset '{dataset_id}' not found in project '{project_id}'.",
+            )
         authz.require_project_permission(
-            actor, "dataset:delete", dataset.project_id, owner_id=dataset.user_id, action="mutate"
+            actor, "dataset:archive", project_id, owner_id=dataset.user_id, action="mutate"
         )
-        service.delete_dataset(dataset_id)
-        return ApiResponse.ok(data=None, message="Dataset deleted successfully")
+        archived = service.archive_dataset(dataset_id)
+        owner = resolve_owners(user_repo, [archived.user_id]).get(archived.user_id)
+        return ApiResponse.ok(
+            data=_build_dataset_response(archived, artifacts, owner=owner),
+            message="Dataset archived successfully",
+        )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
-        from usfds_core.services.data_management.service import DatasetInUseError
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
-        if isinstance(e, DatasetInUseError):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+@router.post("/{dataset_id}/unarchive", response_model=ApiResponse[DatasetResponse], status_code=status.HTTP_200_OK)
+def unarchive_dataset(
+    dataset_id: UUID,
+    project_id: UUID = Query(..., description="Project ID"),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: DataManagementService = Depends(get_data_management_service),
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[DatasetResponse]:
+    """Restore an ARCHIVED dataset back to ACTIVE (ISS-065)."""
+    authz.require_project_scope(actor, "dataset:archive", project_id)
+    try:
+        dataset, artifacts, _ = service.get_dataset(dataset_id)
+        if dataset.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Dataset '{dataset_id}' not found in project '{project_id}'.",
+            )
+        authz.require_project_permission(
+            actor, "dataset:archive", project_id, owner_id=dataset.user_id, action="mutate"
+        )
+        restored = service.unarchive_dataset(dataset_id)
+        owner = resolve_owners(user_repo, [restored.user_id]).get(restored.user_id)
+        return ApiResponse.ok(
+            data=_build_dataset_response(restored, artifacts, owner=owner),
+            message="Dataset restored successfully",
+        )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
@@ -321,6 +376,8 @@ def map_schema(
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -388,6 +445,8 @@ def execute_feature_engineering(
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

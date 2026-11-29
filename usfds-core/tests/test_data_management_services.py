@@ -238,10 +238,15 @@ class TestDataManagementUnifiedService(unittest.TestCase):
         self.assertGreater(len(zip_bytes), 0)
         self.assertTrue(zip_name.endswith(".zip"))
 
-        # 8. Delete
-        self.service.delete_dataset(dataset.dataset_id)
-        with self.assertRaises(ValueError):
-            self.service.get_dataset(dataset.dataset_id)
+        # 8. Archive (ISS-065: archive-only lifecycle preserves artifacts)
+        archived_ds = self.service.archive_dataset(dataset.dataset_id)
+        self.assertEqual(archived_ds.status, "ARCHIVED")
+        self.assertIsNotNone(archived_ds.archived_at)
+        self.assertEqual(self.service.list_datasets(project_id=dataset.project_id), [])
+        self.assertEqual(
+            len(self.service.list_datasets(project_id=dataset.project_id, include_archived=True)),
+            1,
+        )
 
 
 if __name__ == "__main__":

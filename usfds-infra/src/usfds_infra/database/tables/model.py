@@ -33,6 +33,8 @@ class MLModel(Base, TimestampMixin):
     default_hyperparameters: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     risk_level: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     github_repo: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    status: Mapped[str] = mapped_column(String(50), default="ACTIVE", server_default="ACTIVE", nullable=False, index=True)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ModelVersionModel(Base):
@@ -62,6 +64,8 @@ class ModelVersionModel(Base):
     framework: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     decision_threshold: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="DRAFT", nullable=False)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_from_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     registered_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     registered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

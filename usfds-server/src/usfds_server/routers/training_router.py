@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from fastapi.concurrency import run_in_threadpool
 
 from usfds_core.domain.entities.auth import ActorContext
-from usfds_core.domain.entities.enums import TrainingRunStatus
+from usfds_core.domain.entities.enums import ModelStatus, ModelVersionStatus, TrainingRunStatus
 from usfds_core.domain.entities.model import Model, ModelVersion, TrainingRun
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest
 from usfds_core.domain.schemas.training_config import TrainingRunConfig
 from usfds_core.repositories.base_user_repo import IUserRepository
@@ -92,6 +93,11 @@ def _to_model_response(
         if hasattr(model.risk_level, "value")
         else str(model.risk_level) if model.risk_level else None
     )
+    status_str = (
+        model.status.value
+        if hasattr(model.status, "value")
+        else str(model.status) if model.status else ModelStatus.ACTIVE.value
+    )
     return ModelResponse(
         model_id=model.model_id,
         project_id=model.project_id,
@@ -106,6 +112,8 @@ def _to_model_response(
         default_hyperparameters=model.default_hyperparameters,
         risk_level=risk_str,
         github_repo=model.github_repo,
+        status=status_str,
+        archived_at=model.archived_at,
         created_at=model.created_at,
         updated_at=model.updated_at,
     )
@@ -119,6 +127,13 @@ def _to_model_version_response(
         version.status.value
         if hasattr(version.status, "value")
         else str(version.status)
+    )
+    archived_from_str = (
+        version.archived_from_status.value
+        if hasattr(version.archived_from_status, "value")
+        else str(version.archived_from_status)
+        if version.archived_from_status is not None
+        else None
     )
     return ModelVersionResponse(
         version_id=version.version_id,
@@ -135,6 +150,8 @@ def _to_model_version_response(
         framework=version.framework,
         decision_threshold=version.decision_threshold,
         status=status_str,
+        archived_at=version.archived_at,
+        archived_from_status=archived_from_str,
         registered_by=version.registered_by,
         registered_at=version.registered_at,
     )
@@ -271,6 +288,8 @@ def register_plugged_model(
             status_code=status.HTTP_201_CREATED,
             message=f"Model plugin '{model.model_name}' validated and registered successfully",
         )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         err_msg = str(e)
         code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST
@@ -407,6 +426,8 @@ async def upload_and_register_plugged_model(
             status_code=status.HTTP_201_CREATED,
             message=f"Model plugin '{model.model_name}' validated and registered successfully",
         )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except (ValueError, json.JSONDecodeError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -418,6 +439,8 @@ async def upload_and_register_plugged_model(
 )
 def list_models(
     project_id: UUID = Query(..., description="Project ID"),
+    model_status: Optional[ModelStatus] = Query(None, alias="status", description="Filter by ACTIVE / ARCHIVED"),
+    include_archived: bool = Query(False, description="Include ARCHIVED models when status is not set"),
     limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
     actor: ActorContext = Depends(get_actor_context),
@@ -428,7 +451,11 @@ def list_models(
     owner_filter = authz.resolve_project_list_owner(actor, "model:read", project_id)
     models = [
         m
-        for m in service.list_models(project_id=project_id)
+        for m in service.list_models(
+            project_id=project_id,
+            include_archived=include_archived,
+            status=model_status,
+        )
         if m.project_id is None or owner_filter is None or m.user_id == owner_filter
     ]
     page_items, next_cursor = paginate_cursor(
@@ -476,6 +503,96 @@ def get_model(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+@router.post(
+    "/models/{model_id}/archive",
+    response_model=ApiResponse[ModelResponse],
+    summary="Archive a registered Model without deleting its training history or artifacts (ISS-065)",
+)
+def archive_model(
+    model_id: UUID,
+    project_id: Optional[UUID] = Query(None, description="Project ID (required for project models; omit only for global built-in models)"),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: TrainingOrchestrationService = Depends(get_training_service),
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[ModelResponse]:
+    if project_id is not None:
+        authz.require_project_scope(actor, "model:archive", project_id)
+    else:
+        authz.require_system_permission(actor, "model_builtin:manage")
+    try:
+        model = service.get_model(model_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    if model.project_id is not None:
+        if project_id is None or model.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Model '{model_id}' not found in project '{project_id}'.",
+            )
+        authz.require_project_permission(
+            actor, "model:archive", project_id, owner_id=model.user_id, action="mutate"
+        )
+    else:
+        authz.require_system_permission(actor, "model_builtin:manage")
+    try:
+        archived = service.archive_model(model_id)
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    owner = resolve_owners(user_repo, [archived.user_id]).get(archived.user_id) if archived.user_id else None
+    return ApiResponse.ok(
+        data=_to_model_response(archived, owner=owner),
+        message=f"Model '{archived.model_name}' archived successfully",
+    )
+
+
+@router.post(
+    "/models/{model_id}/unarchive",
+    response_model=ApiResponse[ModelResponse],
+    summary="Restore an ARCHIVED Model back to ACTIVE (ISS-065)",
+)
+def unarchive_model(
+    model_id: UUID,
+    project_id: Optional[UUID] = Query(None, description="Project ID (required for project models; omit only for global built-in models)"),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: TrainingOrchestrationService = Depends(get_training_service),
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[ModelResponse]:
+    if project_id is not None:
+        authz.require_project_scope(actor, "model:archive", project_id)
+    else:
+        authz.require_system_permission(actor, "model_builtin:manage")
+    try:
+        model = service.get_model(model_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    if model.project_id is not None:
+        if project_id is None or model.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Model '{model_id}' not found in project '{project_id}'.",
+            )
+        authz.require_project_permission(
+            actor, "model:archive", project_id, owner_id=model.user_id, action="mutate"
+        )
+    else:
+        authz.require_system_permission(actor, "model_builtin:manage")
+    try:
+        restored = service.unarchive_model(model_id)
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    owner = resolve_owners(user_repo, [restored.user_id]).get(restored.user_id) if restored.user_id else None
+    return ApiResponse.ok(
+        data=_to_model_response(restored, owner=owner),
+        message=f"Model '{restored.model_name}' restored successfully",
+    )
+
+
 @router.get(
     "/models/{model_id}/versions",
     response_model=ApiResponse[CursorPage[ModelVersionResponse]],
@@ -484,6 +601,8 @@ def get_model(
 def list_model_versions(
     model_id: UUID,
     project_id: UUID = Query(..., description="Project ID"),
+    version_status: Optional[ModelVersionStatus] = Query(None, alias="status", description="Filter by version status"),
+    include_archived: bool = Query(False, description="Include ARCHIVED versions when status is not set"),
     limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
     actor: ActorContext = Depends(get_actor_context),
@@ -503,7 +622,12 @@ def list_model_versions(
             authz.require_project_permission(actor, "model:read", project_id, owner_id=model.user_id)
         versions = [
             v
-            for v in service.list_model_versions(model_id, project_id=project_id)
+            for v in service.list_model_versions(
+                model_id,
+                project_id=project_id,
+                include_archived=include_archived,
+                status=version_status,
+            )
             if v.project_id == project_id and (owner_filter is None or v.user_id == owner_filter)
         ]
         page_items, next_cursor = paginate_cursor(
@@ -522,6 +646,86 @@ def list_model_versions(
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/models/{model_id}/versions/{version_id}/archive",
+    response_model=ApiResponse[ModelVersionResponse],
+    summary="Archive a ModelVersion while persisting archived_from_status (ISS-065)",
+)
+def archive_model_version(
+    model_id: UUID,
+    version_id: UUID,
+    project_id: UUID = Query(..., description="Project ID"),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: TrainingOrchestrationService = Depends(get_training_service),
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[ModelVersionResponse]:
+    authz.require_project_scope(actor, "model:archive", project_id)
+    try:
+        existing = service.get_model_version(version_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    if existing.model_id != model_id or existing.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"ModelVersion '{version_id}' not found for model '{model_id}'.",
+        )
+    authz.require_project_permission(
+        actor, "model:archive", project_id, owner_id=existing.user_id, action="mutate"
+    )
+    try:
+        archived = service.archive_model_version(version_id=version_id, model_id=model_id)
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    owner = resolve_owners(user_repo, [archived.user_id]).get(archived.user_id)
+    return ApiResponse.ok(
+        data=_to_model_version_response(archived, owner=owner),
+        message=f"Model version '{archived.semver}' archived successfully",
+    )
+
+
+@router.post(
+    "/models/{model_id}/versions/{version_id}/unarchive",
+    response_model=ApiResponse[ModelVersionResponse],
+    summary="Restore an ARCHIVED ModelVersion back to its archived_from_status (ISS-065)",
+)
+def unarchive_model_version(
+    model_id: UUID,
+    version_id: UUID,
+    project_id: UUID = Query(..., description="Project ID"),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: TrainingOrchestrationService = Depends(get_training_service),
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[ModelVersionResponse]:
+    authz.require_project_scope(actor, "model:archive", project_id)
+    try:
+        existing = service.get_model_version(version_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    if existing.model_id != model_id or existing.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"ModelVersion '{version_id}' not found for model '{model_id}'.",
+        )
+    authz.require_project_permission(
+        actor, "model:archive", project_id, owner_id=existing.user_id, action="mutate"
+    )
+    try:
+        restored = service.unarchive_model_version(version_id=version_id, model_id=model_id)
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    owner = resolve_owners(user_repo, [restored.user_id]).get(restored.user_id)
+    return ApiResponse.ok(
+        data=_to_model_version_response(restored, owner=owner),
+        message=f"Model version '{restored.semver}' restored successfully",
+    )
 
 
 @router.get(
@@ -637,6 +841,8 @@ def activate_model_version(
             data=_to_model_version_response(version, owner=owner),
             message=f"Model version '{version.semver}' activated successfully",
         )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         err_msg = str(e)
         code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST
@@ -680,6 +886,8 @@ def start_training_run(
             status_code=status.HTTP_201_CREATED,
             message=f"Training run '{updated_run.run_name}' completed with status {updated_run.status}",
         )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         err_msg = str(e)
         code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST

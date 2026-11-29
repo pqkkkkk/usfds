@@ -7,6 +7,7 @@ from sqlalchemy import (
 	JSON,
 	Boolean,
 	CheckConstraint,
+	DateTime,
 	ForeignKey,
 	Index,
 	Integer,
@@ -50,6 +51,8 @@ class FeatureModel(Base, TimestampMixin):
 	source_code: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 	required_inputs: Mapped[List[str]] = mapped_column(JSON, nullable=False, default=list)
 	status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE", index=True)
+	archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+	archived_from_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
 	created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
 	dependencies: Mapped[List["FeatureDependencyModel"]] = relationship(
@@ -121,6 +124,8 @@ class FeatureSetModel(Base, TimestampMixin):
 	description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 	domain_tag: Mapped[str] = mapped_column(String(32), nullable=False, default="CUSTOM")
 	default_config: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+	status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE", server_default="ACTIVE", index=True)
+	archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 	created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
 	items: Mapped[List["FeatureSetItemModel"]] = relationship(

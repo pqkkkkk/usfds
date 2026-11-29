@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 import json
 import logging
+import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import joblib
 import numpy as np
@@ -8,7 +9,7 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline as SklearnPipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
 from usfds_core.domain.schemas.preprocessing_config import NON_ML_COLUMNS, SystemColumn
 from usfds_core.domain.schemas.system_metadata import resolve_canonical_column
@@ -18,12 +19,88 @@ from usfds_core.services.training.workspace import TrainingRunWorkspace
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_OHE_MAX_CATEGORIES = 32
+_XGB_UNSAFE_COL_RE = re.compile(r"[\[\]<]")
+
+
+def _normalize_categorical_values(X: Any) -> Any:
+    """Normalize missing sentinels (None, pd.NA, pd.NaT) to np.nan and coerce non-null categoricals to str.
+
+    Prevents sklearn SimpleImputer(strategy='most_frequent') / OneHotEncoder from crashing with
+    TypeError on object columns containing None, nullable pandas StringDtype with pd.NA, or mixed types.
+    Picklable module-level function for joblib round-trip into BatchInferenceExecutor.
+    """
+    if isinstance(X, pd.DataFrame):
+        out = pd.DataFrame(index=X.index)
+        for col in X.columns:
+            series = X[col]
+            mask = pd.isna(series).to_numpy(dtype=bool, na_value=True)
+            arr = np.empty(len(series), dtype=object)
+            raw_vals = series.to_numpy(dtype=object, na_value=None)
+            for idx, (is_missing, val) in enumerate(zip(mask, raw_vals)):
+                arr[idx] = np.nan if is_missing else str(val)
+            out[col] = arr
+        return out
+
+    arr_in = np.asarray(X, dtype=object)
+    out_arr = np.empty(arr_in.shape, dtype=object)
+    for idx, val in np.ndenumerate(arr_in):
+        try:
+            is_missing = val is None or bool(pd.isna(val))
+        except (TypeError, ValueError):
+            is_missing = False
+        out_arr[idx] = np.nan if is_missing else str(val)
+    return out_arr
+
+
+def _sanitize_feature_names(names: Sequence[str]) -> List[str]:
+    """Sanitize feature names for XGBoost compatibility (no '[', ']', '<') and guarantee uniqueness."""
+    sanitized: List[str] = []
+    seen: Dict[str, int] = {}
+    for raw_name in names:
+        base = _XGB_UNSAFE_COL_RE.sub("_", str(raw_name))
+        if base not in seen:
+            seen[base] = 0
+            sanitized.append(base)
+        else:
+            idx = seen[base] + 1
+            candidate = f"{base}_{idx}"
+            while candidate in seen:
+                idx += 1
+                candidate = f"{base}_{idx}"
+            seen[base] = idx
+            seen[candidate] = 0
+            sanitized.append(candidate)
+    return sanitized
+
 
 class BuiltinModelTrainer(BaseTrainer, ABC):
     """Abstract base class for built-in models, implementing the template training method:
     Load data (FEATURE_ENGINEERED or PRE_PROCESSED) -> Fit model-owned preprocessor ->
     Fit estimator -> Save model & preprocessor artifacts -> Evaluate metrics -> Save metrics.json.
     """
+
+    @staticmethod
+    def _resolve_max_categories(
+        hyperparameters: Optional[Dict[str, Any]],
+        kwargs: Dict[str, Any],
+    ) -> int:
+        raw = kwargs.get("max_categories")
+        if raw is None and hyperparameters:
+            raw = hyperparameters.get("max_categories")
+        if raw is None:
+            return DEFAULT_OHE_MAX_CATEGORIES
+        if isinstance(raw, bool):
+            raise ValueError("max_categories must be an integer >= 2.")
+        if isinstance(raw, float) and not raw.is_integer():
+            raise ValueError(f"max_categories must be an integer >= 2, got {raw!r}.")
+        try:
+            resolved = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid max_categories value: {raw!r}") from exc
+        if resolved < 2:
+            raise ValueError(f"max_categories must be >= 2, got {resolved}.")
+        return resolved
 
     def train(
         self,
@@ -34,15 +111,23 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
     ) -> Dict[str, Any]:
         """Execute template training pipeline."""
         non_ml_columns = kwargs.get("non_ml_columns")
+        max_categories = self._resolve_max_categories(hyperparameters, kwargs)
+        model_hyperparameters = {
+            k: v for k, v in (hyperparameters or {}).items() if k != "max_categories"
+        }
+
         X_train_raw, y_train, X_eval_raw, y_eval = self._load_data(workspace, target_column)
         eval_card_ids, eval_card_col = self._extract_eval_card_ids(X_eval_raw)
         eval_timestamps = self._extract_eval_timestamps(X_eval_raw)
         preprocessor, X_train, X_eval = self._fit_and_transform_features(
-            X_train_raw, X_eval_raw, non_ml_columns=non_ml_columns
+            X_train_raw,
+            X_eval_raw,
+            non_ml_columns=non_ml_columns,
+            max_categories=max_categories,
         )
 
         logger.info(f"Training {self.__class__.__name__} on {len(X_train)} samples...")
-        model = self._fit_model(X_train, y_train, hyperparameters)
+        model = self._fit_model(X_train, y_train, model_hyperparameters)
 
         self._save_artifacts(workspace, model, preprocessor=preprocessor)
         metrics = self._evaluate_and_save(
@@ -102,8 +187,13 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
         X_train: pd.DataFrame,
         X_eval: pd.DataFrame,
         non_ml_columns: Optional[Iterable[str]] = None,
+        max_categories: int = DEFAULT_OHE_MAX_CATEGORIES,
     ) -> Tuple[Any, pd.DataFrame, pd.DataFrame]:
         """Filter non-predictive identifiers/timestamps and apply model-owned encoding & scaling."""
+        if isinstance(max_categories, bool) or int(max_categories) < 2:
+            raise ValueError(f"max_categories must be >= 2, got {max_categories!r}.")
+        effective_max_categories = int(max_categories)
+
         effective_non_ml = {str(c).lower() for c in NON_ML_COLUMNS}
         if non_ml_columns:
             effective_non_ml.update(str(c).lower() for c in non_ml_columns if c)
@@ -133,8 +223,20 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
 
         if cat_cols:
             cat_pipe = SklearnPipeline([
+                (
+                    "normalize",
+                    FunctionTransformer(_normalize_categorical_values, feature_names_out="one-to-one"),
+                ),
                 ("imputer", SimpleImputer(strategy="most_frequent")),
-                ("ohe", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
+                (
+                    "ohe",
+                    OneHotEncoder(
+                        handle_unknown="ignore",
+                        sparse_output=False,
+                        max_categories=effective_max_categories,
+                        dtype=np.float32,
+                    ),
+                ),
             ])
             transformers.append(("cat", cat_pipe, cat_cols))
 
@@ -143,11 +245,11 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
             remainder="drop",
             verbose_feature_names_out=False,
         )
-        X_tr_arr = preprocessor.fit_transform(X_tr)
-        X_ev_arr = preprocessor.transform(X_ev)
+        X_tr_arr = np.asarray(preprocessor.fit_transform(X_tr), dtype=np.float32)
+        X_ev_arr = np.asarray(preprocessor.transform(X_ev), dtype=np.float32)
 
         try:
-            feature_names = list(preprocessor.get_feature_names_out())
+            feature_names = _sanitize_feature_names(list(preprocessor.get_feature_names_out()))
         except Exception:
             feature_names = [f"f_{i}" for i in range(X_tr_arr.shape[1])]
 

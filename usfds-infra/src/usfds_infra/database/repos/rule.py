@@ -40,6 +40,13 @@ class SqliteRuleRepository(IRuleRepository):
             except ValueError:
                 status_val = model.status
 
+        archived_from_val = None
+        if model.archived_from_status:
+            try:
+                archived_from_val = RuleStatus(model.archived_from_status)
+            except ValueError:
+                archived_from_val = model.archived_from_status
+
         return Rule(
             rule_id=UUID(model.rule_id),
             project_id=UUID(model.project_id),
@@ -48,6 +55,8 @@ class SqliteRuleRepository(IRuleRepository):
             name=model.name,
             description=model.description or "",
             status=status_val,
+            archived_at=model.archived_at,
+            archived_from_status=archived_from_val,
             current_version_id=UUID(model.current_version_id) if model.current_version_id else None,
             created_by=model.created_by,
             created_at=model.created_at,
@@ -57,6 +66,13 @@ class SqliteRuleRepository(IRuleRepository):
     def save(self, rule: Rule) -> Rule:
         model = self.session.get(RuleModel, str(rule.rule_id))
         status_str = rule.status.value if hasattr(rule.status, "value") else str(rule.status)
+        archived_from_str = (
+            rule.archived_from_status.value
+            if hasattr(rule.archived_from_status, "value")
+            else str(rule.archived_from_status)
+            if rule.archived_from_status is not None
+            else None
+        )
 
         if model is None:
             model = RuleModel(
@@ -67,6 +83,8 @@ class SqliteRuleRepository(IRuleRepository):
                 name=rule.name,
                 description=rule.description,
                 status=status_str,
+                archived_at=rule.archived_at,
+                archived_from_status=archived_from_str,
                 current_version_id=str(rule.current_version_id) if rule.current_version_id else None,
                 created_by=rule.created_by,
                 created_at=rule.created_at or datetime.now(timezone.utc),
@@ -78,6 +96,8 @@ class SqliteRuleRepository(IRuleRepository):
             model.name = rule.name
             model.description = rule.description
             model.status = status_str
+            model.archived_at = rule.archived_at
+            model.archived_from_status = archived_from_str
             model.current_version_id = str(rule.current_version_id) if rule.current_version_id else None
             model.updated_at = datetime.now(timezone.utc)
 
@@ -96,10 +116,15 @@ class SqliteRuleRepository(IRuleRepository):
         model = self.session.execute(stmt).scalar_one_or_none()
         return self._to_entity(model) if model else None
 
-    def list_by_project(self, project_id: UUID) -> List[Rule]:
-        stmt = select(RuleModel).where(
-            RuleModel.project_id == str(project_id)
-        ).order_by(RuleModel.created_at.asc())
+    def list_by_project(
+        self,
+        project_id: UUID,
+        include_archived: bool = False,
+    ) -> List[Rule]:
+        stmt = select(RuleModel).where(RuleModel.project_id == str(project_id))
+        if not include_archived:
+            stmt = stmt.where(RuleModel.status != RuleStatus.ARCHIVED.value)
+        stmt = stmt.order_by(RuleModel.created_at.asc())
         models = self.session.execute(stmt).scalars().all()
         return [self._to_entity(m) for m in models]
 

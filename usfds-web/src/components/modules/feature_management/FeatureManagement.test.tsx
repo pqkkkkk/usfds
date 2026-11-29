@@ -130,7 +130,7 @@ describe('FeatureManagement Module (M3)', () => {
 			'feature:read': ['PROJECT'],
 			'feature:create': ['OWN'],
 			'feature:update': ['OWN'],
-			'feature:delete': ['OWN'],
+			'feature:archive': ['OWN'],
 		});
 
 		const extraFeaturePage2: FeatureResponse = {
@@ -339,5 +339,227 @@ describe('FeatureManagement Module (M3)', () => {
 		renderWithProviders(<FeatureManagementModule />);
 		await screen.findAllByText('tx_freq_last_1h');
 		expect(screen.queryByRole('button', { name: 'Trình tạo đặc trưng' })).not.toBeInTheDocument();
+	});
+
+	it('test_feature_and_set_archive_unarchive_and_filter_toggle', async () => {
+		const archivedFeatures: string[] = [];
+		const unarchivedFeatures: string[] = [];
+		const archivedSets: string[] = [];
+		const unarchivedSets: string[] = [];
+
+		let customFeatStatus: 'ACTIVE' | 'ARCHIVED' = 'ACTIVE';
+		let archivedFeatStatus: 'ACTIVE' | 'ARCHIVED' = 'ARCHIVED';
+		let customSetStatus: 'ACTIVE' | 'ARCHIVED' = 'ACTIVE';
+		let archivedSetStatus: 'ACTIVE' | 'ARCHIVED' = 'ARCHIVED';
+
+		mockActorPermissions({
+			'dataset:read': ['PROJECT'],
+			'feature:read': ['PROJECT'],
+			'feature:create': ['OWN'],
+			'feature:update': ['OWN'],
+			'feature:archive': ['OWN'],
+		});
+
+		const buildFeatures = (inc: boolean): FeatureResponse[] => {
+			const all: FeatureResponse[] = [
+				{
+					...MOCK_FEATURES[0],
+					feature_id: 'f-custom-1',
+					project_id: PROJECT_ID,
+					user_id: 'u-ds-1',
+					is_builtin: false,
+					feature_key: 'custom_ratio_feat',
+					display_name: 'Tỷ lệ tùy chỉnh',
+					status: customFeatStatus,
+				},
+				{
+					...MOCK_FEATURES[0],
+					feature_id: 'f-custom-arch',
+					project_id: PROJECT_ID,
+					user_id: 'u-ds-1',
+					is_builtin: false,
+					feature_key: 'old_archived_feat',
+					display_name: 'Đặc trưng đã lưu trữ',
+					status: archivedFeatStatus,
+				},
+			];
+			return inc ? all : all.filter((f) => f.status !== 'ARCHIVED');
+		};
+
+		const buildSets = (inc: boolean): FeatureSetResponse[] => {
+			const all: FeatureSetResponse[] = [
+				{
+					...MOCK_SETS[0],
+					feature_set_id: 'fs-custom-1',
+					project_id: PROJECT_ID,
+					user_id: 'u-ds-1',
+					is_builtin: false,
+					set_key: 'pkg_custom_active',
+					name: 'Gói tùy chỉnh hoạt động',
+					status: customSetStatus,
+				},
+				{
+					...MOCK_SETS[0],
+					feature_set_id: 'fs-custom-arch',
+					project_id: PROJECT_ID,
+					user_id: 'u-ds-1',
+					is_builtin: false,
+					set_key: 'pkg_custom_archived',
+					name: 'Gói tùy chỉnh đã lưu trữ',
+					status: archivedSetStatus,
+				},
+			];
+			return inc ? all : all.filter((s) => s.status !== 'ARCHIVED');
+		};
+
+		server.use(
+			http.get(`${API}/v1/datasets`, () =>
+				HttpResponse.json({ success: true, statusCode: 200, data: { items: [], nextCursor: null } })
+			),
+			http.get(`${API}/v1/features`, ({ request }) => {
+				const inc = new URL(request.url).searchParams.get('include_archived') === 'true';
+				return HttpResponse.json({
+					success: true,
+					statusCode: 200,
+					data: { items: buildFeatures(inc), nextCursor: null },
+				});
+			}),
+			http.get(`${API}/v1/features/compatibility`, () =>
+				HttpResponse.json({
+					success: true,
+					statusCode: 200,
+					data: { available_columns: [], available_count: 0, unavailable_count: 0, items: [] },
+				})
+			),
+			http.get(`${API}/v1/feature-sets`, ({ request }) => {
+				const inc = new URL(request.url).searchParams.get('include_archived') === 'true';
+				return HttpResponse.json({
+					success: true,
+					statusCode: 200,
+					data: { items: buildSets(inc), nextCursor: null },
+				});
+			}),
+			http.post(`${API}/v1/features/:featureId/archive`, ({ params }) => {
+				const id = String(params.featureId);
+				archivedFeatures.push(id);
+				if (id === 'f-custom-1') customFeatStatus = 'ARCHIVED';
+				return HttpResponse.json({
+					success: true,
+					data: buildFeatures(true).find((f) => f.feature_id === id),
+				});
+			}),
+			http.post(`${API}/v1/features/:featureId/unarchive`, ({ params }) => {
+				const id = String(params.featureId);
+				unarchivedFeatures.push(id);
+				if (id === 'f-custom-arch') archivedFeatStatus = 'ACTIVE';
+				return HttpResponse.json({
+					success: true,
+					data: buildFeatures(true).find((f) => f.feature_id === id),
+				});
+			}),
+			http.post(`${API}/v1/feature-sets/:setId/archive`, ({ params }) => {
+				const id = String(params.setId);
+				archivedSets.push(id);
+				if (id === 'fs-custom-1') customSetStatus = 'ARCHIVED';
+				return HttpResponse.json({
+					success: true,
+					data: buildSets(true).find((s) => s.feature_set_id === id),
+				});
+			}),
+			http.post(`${API}/v1/feature-sets/:setId/unarchive`, ({ params }) => {
+				const id = String(params.setId);
+				unarchivedSets.push(id);
+				if (id === 'fs-custom-arch') archivedSetStatus = 'ACTIVE';
+				return HttpResponse.json({
+					success: true,
+					data: buildSets(true).find((s) => s.feature_set_id === id),
+				});
+			})
+		);
+
+		renderWithProviders(<FeatureManagementModule />);
+
+		// 1. Catalog: select active custom feature -> Lưu trữ -> Confirm modal
+		fireEvent.click(await screen.findByText('custom_ratio_feat'));
+		fireEvent.click(screen.getByRole('button', { name: 'Lưu trữ' }));
+		expect(await screen.findByRole('dialog')).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: 'Xác nhận lưu trữ' }));
+		await waitFor(() => expect(archivedFeatures).toEqual(['f-custom-1']));
+
+		// Toggle "Hiển thị đã lưu trữ" in Catalog -> select archived feature -> Khôi phục
+		fireEvent.click(screen.getByLabelText('Hiển thị đã lưu trữ'));
+		fireEvent.click(await screen.findByText('old_archived_feat'));
+		fireEvent.click(screen.getByRole('button', { name: 'Khôi phục' }));
+		await waitFor(() => expect(unarchivedFeatures).toEqual(['f-custom-arch']));
+
+		// 2. Feature Sets tab: archive active set, toggle archived, unarchive archived set
+		fireEvent.click(screen.getByRole('button', { name: /Gói đặc trưng/i }));
+		expect(await screen.findByText('pkg_custom_active')).toBeInTheDocument();
+		fireEvent.click(screen.getByTitle('Lưu trữ gói đặc trưng'));
+		expect(await screen.findByRole('dialog')).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: 'Xác nhận lưu trữ' }));
+		await waitFor(() => expect(archivedSets).toEqual(['fs-custom-1']));
+
+		fireEvent.click(screen.getByLabelText('Hiển thị đã lưu trữ'));
+		expect(await screen.findByText('pkg_custom_archived')).toBeInTheDocument();
+		const restoreSetButtons = screen.getAllByTitle('Khôi phục gói đặc trưng');
+		fireEvent.click(restoreSetButtons[restoreSetButtons.length - 1]);
+		await waitFor(() => expect(unarchivedSets).toEqual(['fs-custom-arch']));
+	});
+
+	it('displays feature set archive/unarchive 409 error alert even when create form is closed', async () => {
+		mockActorPermissions({
+			'dataset:read': ['PROJECT'],
+			'feature:read': ['PROJECT'],
+			'feature:create': ['OWN'],
+			'feature:archive': ['OWN'],
+		});
+		server.use(
+			http.get(`${API}/v1/datasets`, () => HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })),
+			http.get(`${API}/v1/features`, () => HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })),
+			http.get(`${API}/v1/features/compatibility`, () =>
+				HttpResponse.json({ success: true, data: { available_columns: [], items: [], available_count: 0, unavailable_count: 0 } })
+			),
+			http.get(`${API}/v1/feature-sets`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								feature_set_id: 'fs-arch-blocked',
+								project_id: PROJECT_ID,
+								user_id: 'u-ds-1',
+								is_builtin: false,
+								set_key: 'pkg_blocked_restore',
+								name: 'Gói bị chặn khôi phục',
+								description: null,
+								domain_tag: 'CUSTOM',
+								default_config: {},
+								feature_ids: ['f-arch-dep'],
+								status: 'ARCHIVED',
+								archived_at: '2026-11-29T00:00:00Z',
+								created_by: 'ds1',
+								created_at: '2026-11-29T00:00:00Z',
+								updated_at: '2026-11-29T00:00:00Z',
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			),
+			http.post(`${API}/v1/feature-sets/fs-arch-blocked/unarchive`, () =>
+				HttpResponse.json(
+					{ detail: 'Không thể khôi phục gói đặc trưng vì còn đặc trưng thành viên đang ở trạng thái ARCHIVED.' },
+					{ status: 409 }
+				)
+			)
+		);
+
+		renderWithProviders(<FeatureManagementModule />);
+		fireEvent.click(screen.getByRole('button', { name: /Gói đặc trưng/i }));
+		fireEvent.click(await screen.findByTitle('Khôi phục gói đặc trưng'));
+
+		const alert = await screen.findByRole('alert');
+		expect(alert).toHaveTextContent(/đang ở trạng thái ARCHIVED/i);
 	});
 });

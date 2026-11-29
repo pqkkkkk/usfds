@@ -14,6 +14,7 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 	const [loadingMore, setLoadingMore] = useState(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 	const [statusFilter, setStatusFilter] = useState<'ALL' | RuleStatus>('ALL');
+	const [includeArchived, setIncludeArchived] = useState(false);
 
 	const queryStatus: RuleStatus | undefined =
 		statusFilter === 'ARCHIVED' ? 'ARCHIVED' : undefined;
@@ -22,7 +23,9 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 		setLoading(true);
 		setErrorMsg(null);
 		try {
-			const res = await ruleApi.listRules(projectId, queryStatus);
+			const res = await ruleApi.listRules(projectId, queryStatus, {
+				includeArchived: !queryStatus && includeArchived ? true : undefined,
+			});
 			setRules(res.data?.items || []);
 			setNextCursor(res.data?.nextCursor ?? null);
 		} catch (err: any) {
@@ -30,7 +33,7 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 		} finally {
 			setLoading(false);
 		}
-	}, [projectId, queryStatus]);
+	}, [projectId, queryStatus, includeArchived]);
 
 	const handleLoadMore = useCallback(async () => {
 		if (!nextCursor || loadingMore) {
@@ -38,7 +41,10 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 		}
 		setLoadingMore(true);
 		try {
-			const res = await ruleApi.listRules(projectId, queryStatus, { cursor: nextCursor });
+			const res = await ruleApi.listRules(projectId, queryStatus, {
+				cursor: nextCursor,
+				includeArchived: !queryStatus && includeArchived ? true : undefined,
+			});
 			setRules((prev) => [...prev, ...(res.data?.items || [])]);
 			setNextCursor(res.data?.nextCursor ?? null);
 		} catch (err: any) {
@@ -46,7 +52,7 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 		} finally {
 			setLoadingMore(false);
 		}
-	}, [nextCursor, loadingMore, projectId, queryStatus]);
+	}, [nextCursor, loadingMore, projectId, queryStatus, includeArchived]);
 
 	useEffect(() => {
 		void fetchRules();
@@ -79,8 +85,16 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 		async (ruleId: string) => {
 			setErrorMsg(null);
 			try {
-				await ruleApi.deleteRule(ruleId);
-				setRules((prev) => prev.filter((r) => r.rule_id !== ruleId));
+				const res = await ruleApi.archiveRule(ruleId, projectId);
+				if (!res.success) {
+					setErrorMsg(res.error || 'Không thể lưu trữ quy tắc.');
+					return;
+				}
+				if (includeArchived && res.data) {
+					setRules((prev) => prev.map((r) => (r.rule_id === ruleId ? res.data! : r)));
+				} else {
+					setRules((prev) => prev.filter((r) => r.rule_id !== ruleId));
+				}
 				onMutated?.();
 			} catch (err: any) {
 				setErrorMsg(
@@ -89,7 +103,29 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 				);
 			}
 		},
-		[onMutated]
+		[projectId, includeArchived, onMutated]
+	);
+
+	const unarchiveRule = useCallback(
+		async (ruleId: string) => {
+			setErrorMsg(null);
+			try {
+				const res = await ruleApi.unarchiveRule(ruleId, projectId);
+				if (!res.success) {
+					setErrorMsg(res.error || 'Không thể khôi phục quy tắc.');
+					return;
+				}
+				if (statusFilter === 'ARCHIVED') {
+					setRules((prev) => prev.filter((r) => r.rule_id !== ruleId));
+				} else if (res.data) {
+					setRules((prev) => prev.map((r) => (r.rule_id === ruleId ? res.data! : r)));
+				}
+				onMutated?.();
+			} catch (err: any) {
+				setErrorMsg(err?.message || 'Không thể khôi phục quy tắc.');
+			}
+		},
+		[projectId, statusFilter, onMutated]
 	);
 
 	return {
@@ -101,9 +137,12 @@ export function useRuleCatalog({ projectId, onMutated }: UseRuleCatalogOptions) 
 		setErrorMsg,
 		statusFilter,
 		setStatusFilter,
+		includeArchived,
+		setIncludeArchived,
 		fetchRules,
 		handleLoadMore,
 		toggleRuleStatus,
 		archiveRule,
+		unarchiveRule,
 	};
 }

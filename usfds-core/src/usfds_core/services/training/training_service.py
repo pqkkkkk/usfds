@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import logging
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from uuid import UUID, uuid4
 import json
@@ -12,13 +12,18 @@ import io
 from usfds_core.domain.entities.dataset import DatasetArtifact
 from usfds_core.domain.entities.enums import (
     DatasetRole,
+    DatasetStatus,
+    DetectionJobStatus,
     ExecutionType,
+    ModelStatus,
     ModelVersionStatus,
     PipelineStage,
+    ProjectStatus,
     TrainingRunStatus,
     ValidationStatus,
 )
 from usfds_core.domain.entities.model import Model, ModelVersion, TrainingRun
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest
 from usfds_core.domain.schemas.training_config import TrainingRunConfig
 from usfds_core.domain.schemas.training_payload import (
@@ -30,6 +35,7 @@ from usfds_core.domain.schemas.training_payload import (
 )
 from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactRepository
 from usfds_core.repositories.base_dataset_repo import IDatasetRepository
+from usfds_core.repositories.base_detection_job_repo import IDetectionJobRepository
 from usfds_core.repositories.base_model_repo import IModelRepository
 from usfds_core.repositories.base_model_version_repo import (
     DuplicateModelVersionError,
@@ -37,11 +43,13 @@ from usfds_core.repositories.base_model_version_repo import (
     format_model_version_label,
     parse_version_sort_key,
 )
+from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_training_run_repo import ITrainingRunRepository
 from usfds_core.services.training.compute_policy import ComputeSelectionPolicy
 from usfds_core.services.training.dispatchers.base_dispatcher import ITrainingRunDispatcher
 from usfds_core.services.training.dispatchers.routing_dispatcher import RoutingTrainingDispatcher
 from usfds_core.services.training.plugins.register import ModelPluginRegistrationService
+from usfds_core.services.training.plugins.validator import is_ignored_archive_path
 from usfds_core.services.training.providers.base_provider import RemoteProviderRegistry
 from usfds_core.storage.base_storage import IFileStorage
 from usfds_core.storage.in_memory_storage import InMemoryFileStorage
@@ -93,6 +101,8 @@ class TrainingOrchestrationService:
         provider_registry: Optional[RemoteProviderRegistry] = None,
         compute_policy: Optional[ComputeSelectionPolicy] = None,
         remote_timeout_seconds: Optional[int] = None,
+        project_repo: Optional[IProjectRepository] = None,
+        detection_job_repo: Optional[IDetectionJobRepository] = None,
     ):
         self.dispatcher = dispatcher
         self.training_run_repo = training_run_repo
@@ -100,6 +110,8 @@ class TrainingOrchestrationService:
         self.model_repo = model_repo
         self.dataset_artifact_repo = dataset_artifact_repo
         self.dataset_repo = dataset_repo
+        self.project_repo = project_repo
+        self.detection_job_repo = detection_job_repo
         self.file_storage = file_storage or InMemoryFileStorage()
         self.plugin_registry = plugin_registry or ModelPluginRegistrationService(
             model_repo=self.model_repo,
@@ -108,6 +120,18 @@ class TrainingOrchestrationService:
         self.provider_registry = provider_registry
         self.compute_policy = compute_policy or ComputeSelectionPolicy()
         self.remote_timeout_seconds = remote_timeout_seconds
+
+    def _require_writable_project(self, project_id: Optional[UUID]) -> None:
+        if project_id is None or self.project_repo is None:
+            return
+        project = self.project_repo.get_by_id(project_id)
+        if project is None:
+            return
+        proj_status = project.status.value if hasattr(project.status, "value") else str(project.status)
+        if proj_status == ProjectStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể thực hiện thao tác ghi hoặc huấn luyện."
+            )
 
     def _extract_plugin_framework(self, model: Optional[Model]) -> Optional[str]:
         """Inspect a SCRIPT plugin archive's plugin_manifest.json for its declared framework (best-effort)."""
@@ -125,7 +149,13 @@ class TrainingOrchestrationService:
                 raw = self.file_storage.read_bytes(model.entrypoint_uri)
                 with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
                     for name in zf.namelist():
-                        if name.endswith("plugin_manifest.json"):
+                        parts = [
+                            p for p in PurePosixPath(name.replace("\\", "/")).parts
+                            if p not in ("", ".")
+                        ]
+                        if not parts or is_ignored_archive_path(parts):
+                            continue
+                        if parts[-1] == "plugin_manifest.json":
                             manifest = json.loads(zf.read(name).decode("utf-8"))
                             fw = manifest.get("framework")
                             if fw:
@@ -173,6 +203,11 @@ class TrainingOrchestrationService:
         model = self.model_repo.get_by_id(config.model_id)
         if not model:
             raise ValueError(f"Model with ID {config.model_id} not found.")
+        model_status = model.status.value if hasattr(model.status, "value") else str(model.status)
+        if model_status == ModelStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Mô hình '{model.model_name}' đang ở trạng thái ARCHIVED, không thể huấn luyện."
+            )
 
         # 2. Retrieve & validate dataset artifact
         artifact = self.dataset_artifact_repo.get_by_id(config.dataset_artifact_id)
@@ -180,6 +215,7 @@ class TrainingOrchestrationService:
             raise ValueError(f"DatasetArtifact with ID {config.dataset_artifact_id} not found.")
 
         effective_project_id = config.project_id or model.project_id
+        self._require_writable_project(effective_project_id)
         if (
             config.project_id is not None
             and model.project_id is not None
@@ -187,12 +223,18 @@ class TrainingOrchestrationService:
         ):
             raise ValueError("Selected Model does not belong to the specified project (BR-PM-06).")
 
-        if self.dataset_repo is not None and effective_project_id is not None:
+        if self.dataset_repo is not None:
             dataset = self.dataset_repo.get_by_id(artifact.dataset_id)
-            if not dataset or dataset.project_id != effective_project_id:
+            if effective_project_id is not None and (not dataset or dataset.project_id != effective_project_id):
                 raise ValueError(
                     "Selected DatasetArtifact does not belong to the specified project (BR-PM-06)."
                 )
+            if dataset is not None:
+                ds_status = dataset.status.value if hasattr(dataset.status, "value") else str(dataset.status)
+                if ds_status == DatasetStatus.ARCHIVED.value:
+                    raise ResourceConflictError(
+                        f"Tập dữ liệu '{dataset.dataset_name}' đang ở trạng thái ARCHIVED, không thể huấn luyện."
+                    )
 
         allowed_stages = (PipelineStage.FEATURE_ENGINEERED, PipelineStage.PRE_PROCESSED)
         if artifact.pipeline_stage not in allowed_stages:
@@ -521,6 +563,7 @@ class TrainingOrchestrationService:
         zip_bytes: Optional[bytes] = None,
     ) -> Model:
         """Validate and register a user-imported custom model plugin from storage path, local directory/zip, or raw ZIP bytes."""
+        self._require_writable_project(project_id)
         staged_plugin_path: Optional[str] = None
         if zip_bytes is not None:
             model, validation_result = self.plugin_registry.register_from_zip(
@@ -575,6 +618,7 @@ class TrainingOrchestrationService:
         hyperparameter_schema: Optional[Dict[str, Any]] = None,
     ) -> Model:
         """Register a built-in algorithm model (e.g., 'random_forest' or 'xgboost') in the Model Registry."""
+        self._require_writable_project(project_id)
         supported_builtins = {"random_forest", "rf", "xgboost", "xgb"}
         if model_name.strip().lower() not in supported_builtins:
             raise ValueError(
@@ -596,9 +640,14 @@ class TrainingOrchestrationService:
         logger.info(f"Built-in model registered: {model.model_name} (ID: {model.model_id})")
         return model
 
-    def list_models(self, project_id: Optional[UUID] = None) -> List[Model]:
-        """List all registered models, optionally filtered by project_id."""
-        models = self.model_repo.list_models()
+    def list_models(
+        self,
+        project_id: Optional[UUID] = None,
+        include_archived: bool = False,
+        status: Optional[Union[ModelStatus, str]] = None,
+    ) -> List[Model]:
+        """List registered models, optionally filtered by project_id, status, or include_archived."""
+        models = self.model_repo.list_models(include_archived=include_archived, status=status)
         if project_id is not None:
             return [m for m in models if m.project_id == project_id or m.project_id is None]
         return models
@@ -610,14 +659,96 @@ class TrainingOrchestrationService:
             raise ValueError(f"Model with ID {model_id} not found.")
         return model
 
+    def archive_model(self, model_id: UUID) -> Model:
+        """Archive a Model while blocking if active runs/jobs or APPROVED versions exist (ISS-065)."""
+        model = self.get_model(model_id)
+        self._require_writable_project(model.project_id)
+
+        cur_status = model.status.value if hasattr(model.status, "value") else str(model.status)
+        if cur_status == ModelStatus.ARCHIVED.value:
+            raise ResourceConflictError(f"Mô hình '{model.model_name}' đã ở trạng thái ARCHIVED.")
+
+        runs = self.training_run_repo.list_by_model(model.model_id)
+        active_runs = [
+            r
+            for r in runs
+            if (r.status.value if hasattr(r.status, "value") else str(r.status))
+            in (TrainingRunStatus.PENDING.value, TrainingRunStatus.RUNNING.value)
+        ]
+        if active_runs:
+            raise ResourceConflictError(
+                f"Không thể lưu trữ mô hình '{model.model_name}' khi đang có {len(active_runs)} "
+                "tiến trình huấn luyện (TrainingRun) ở trạng thái PENDING/RUNNING."
+            )
+
+        versions = self.model_version_repo.list_by_model(model.model_id, include_archived=True)
+        approved_versions = [
+            v
+            for v in versions
+            if (v.status.value if hasattr(v.status, "value") else str(v.status))
+            == ModelVersionStatus.APPROVED.value
+        ]
+        if approved_versions:
+            raise ResourceConflictError(
+                f"Không thể lưu trữ mô hình '{model.model_name}' khi đang có {len(approved_versions)} "
+                "phiên bản ở trạng thái APPROVED."
+            )
+
+        if self.detection_job_repo is not None:
+            version_ids = {v.version_id for v in versions}
+            project_ids = {v.project_id for v in versions if v.project_id is not None}
+            if model.project_id is not None:
+                project_ids.add(model.project_id)
+            active_jobs = [
+                j
+                for pid in project_ids
+                for j in self.detection_job_repo.list_by_project(pid)
+                if j.model_version_id in version_ids
+                and (j.status.value if hasattr(j.status, "value") else str(j.status))
+                in (DetectionJobStatus.PENDING.value, DetectionJobStatus.RUNNING.value)
+            ]
+            if active_jobs:
+                raise ResourceConflictError(
+                    f"Không thể lưu trữ mô hình '{model.model_name}' khi đang có {len(active_jobs)} "
+                    "tác vụ phát hiện (DetectionJob) ở trạng thái PENDING/RUNNING."
+                )
+
+        now = datetime.now(timezone.utc)
+        model.status = ModelStatus.ARCHIVED
+        model.archived_at = now
+        model.updated_at = now
+        return self.model_repo.save(model)
+
+    def unarchive_model(self, model_id: UUID) -> Model:
+        """Restore an ARCHIVED Model back to ACTIVE."""
+        model = self.get_model(model_id)
+        self._require_writable_project(model.project_id)
+
+        cur_status = model.status.value if hasattr(model.status, "value") else str(model.status)
+        if cur_status != ModelStatus.ARCHIVED.value:
+            raise ResourceConflictError(f"Mô hình '{model.model_name}' không ở trạng thái ARCHIVED.")
+
+        now = datetime.now(timezone.utc)
+        model.status = ModelStatus.ACTIVE
+        model.archived_at = None
+        model.updated_at = now
+        return self.model_repo.save(model)
+
     def list_model_versions(
         self,
         model_id: UUID,
         project_id: Optional[UUID] = None,
+        include_archived: bool = False,
+        status: Optional[Union[ModelVersionStatus, str]] = None,
     ) -> List[ModelVersion]:
-        """List versions registered for a given model, optionally filtered by project_id."""
+        """List versions registered for a given model, optionally filtered by project_id, status, or include_archived."""
         self.get_model(model_id)
-        return self.model_version_repo.list_by_model(model_id, project_id=project_id)
+        return self.model_version_repo.list_by_model(
+            model_id,
+            project_id=project_id,
+            include_archived=include_archived,
+            status=status,
+        )
 
     def get_model_version(self, version_id: UUID) -> ModelVersion:
         """Retrieve a ModelVersion by ID or raise ValueError if not found."""
@@ -625,6 +756,77 @@ class TrainingOrchestrationService:
         if not version:
             raise ValueError(f"ModelVersion with ID {version_id} not found.")
         return version
+
+    def archive_model_version(
+        self,
+        version_id: UUID,
+        model_id: Optional[UUID] = None,
+    ) -> ModelVersion:
+        """Archive a ModelVersion while persisting archived_from_status and blocking APPROVED/in-use versions (ISS-065)."""
+        version = self.get_model_version(version_id)
+        if model_id is not None and version.model_id != model_id:
+            raise ValueError(f"ModelVersion '{version_id}' không thuộc mô hình '{model_id}'.")
+
+        self._require_writable_project(version.project_id)
+
+        cur_status = version.status.value if hasattr(version.status, "value") else str(version.status)
+        if cur_status == ModelVersionStatus.ARCHIVED.value:
+            raise ResourceConflictError(f"Phiên bản mô hình '{version.semver}' đã ở trạng thái ARCHIVED.")
+        if cur_status == ModelVersionStatus.APPROVED.value:
+            raise ResourceConflictError(
+                f"Không thể lưu trữ phiên bản mô hình '{version.semver}' đang ở trạng thái APPROVED."
+            )
+
+        if self.detection_job_repo is not None and version.project_id is not None:
+            active_jobs = [
+                j
+                for j in self.detection_job_repo.list_by_project(version.project_id)
+                if j.model_version_id == version.version_id
+                and (j.status.value if hasattr(j.status, "value") else str(j.status))
+                in (DetectionJobStatus.PENDING.value, DetectionJobStatus.RUNNING.value)
+            ]
+            if active_jobs:
+                raise ResourceConflictError(
+                    f"Không thể lưu trữ phiên bản mô hình '{version.semver}' khi đang có {len(active_jobs)} "
+                    "tác vụ phát hiện (DetectionJob) ở trạng thái PENDING/RUNNING."
+                )
+
+        now = datetime.now(timezone.utc)
+        version.archived_from_status = (
+            version.status if isinstance(version.status, ModelVersionStatus) else ModelVersionStatus(cur_status)
+        )
+        version.status = ModelVersionStatus.ARCHIVED
+        version.archived_at = now
+        return self.model_version_repo.save(version)
+
+    def unarchive_model_version(
+        self,
+        version_id: UUID,
+        model_id: Optional[UUID] = None,
+    ) -> ModelVersion:
+        """Restore an ARCHIVED ModelVersion to its archived_from_status (fallback: DEPRECATED)."""
+        version = self.get_model_version(version_id)
+        if model_id is not None and version.model_id != model_id:
+            raise ValueError(f"ModelVersion '{version_id}' không thuộc mô hình '{model_id}'.")
+
+        self._require_writable_project(version.project_id)
+
+        cur_status = version.status.value if hasattr(version.status, "value") else str(version.status)
+        if cur_status != ModelVersionStatus.ARCHIVED.value:
+            raise ResourceConflictError(f"Phiên bản mô hình '{version.semver}' không ở trạng thái ARCHIVED.")
+
+        prev = version.archived_from_status
+        if prev is not None:
+            restored = prev if isinstance(prev, ModelVersionStatus) else ModelVersionStatus(str(prev))
+            if restored == ModelVersionStatus.ARCHIVED:
+                restored = ModelVersionStatus.DEPRECATED
+        else:
+            restored = ModelVersionStatus.DEPRECATED
+
+        version.status = restored
+        version.archived_from_status = None
+        version.archived_at = None
+        return self.model_version_repo.save(version)
 
     def activate_model_version(
         self,
@@ -634,6 +836,21 @@ class TrainingOrchestrationService:
     ) -> ModelVersion:
         """Verify artifact integrity, update decision_threshold, and set ModelVersion status to APPROVED (SUC-10)."""
         version = self.get_model_version(version_id)
+        self._require_writable_project(version.project_id)
+
+        cur_status = version.status.value if hasattr(version.status, "value") else str(version.status)
+        if cur_status == ModelVersionStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Phiên bản mô hình '{version.semver}' đang ở trạng thái ARCHIVED, không thể phê duyệt (APPROVED)."
+            )
+
+        parent_model = self.model_repo.get_by_id(version.model_id)
+        if parent_model is not None:
+            m_status = parent_model.status.value if hasattr(parent_model.status, "value") else str(parent_model.status)
+            if m_status == ModelStatus.ARCHIVED.value:
+                raise ResourceConflictError(
+                    f"Mô hình '{parent_model.model_name}' đang ở trạng thái ARCHIVED, không thể phê duyệt phiên bản."
+                )
 
         if not version.artifact_uri:
             raise ValueError("ModelVersion has no artifact_uri registered.")
@@ -689,7 +906,7 @@ class TrainingOrchestrationService:
         if model_id is not None:
             runs = self.training_run_repo.list_by_model(model_id)
         else:
-            models = self.model_repo.list_models()
+            models = self.model_repo.list_models(include_archived=True)
             runs = []
             for m in models:
                 runs.extend(self.training_run_repo.list_by_model(m.model_id))

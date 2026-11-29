@@ -192,8 +192,8 @@ def test_seed_rbac_syncs_builtin_role_own_scopes_idempotently(db_session):
 	pa_role = role_repo.get_by_scope_and_name(RoleScope.PROJECT, "project_admin")
 	assert ds_role is not None and fa_role is not None and pa_role is not None
 
-	# Simulate legacy DB state where data_scientist had PROJECT scope on rule:update and dataset:delete
-	for code in ("rule:update", "dataset:delete"):
+	# Simulate legacy DB state where data_scientist had PROJECT scope on rule:update and dataset:archive
+	for code in ("rule:update", "dataset:archive"):
 		db_session.merge(
 			RolePermissionModel(
 				role_id=str(ds_role.role_id),
@@ -210,10 +210,11 @@ def test_seed_rbac_syncs_builtin_role_own_scopes_idempotently(db_session):
 
 	ds_grants = {perm_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(ds_role.role_id)}
 	for own_code in (
-		"dataset:create", "dataset:update", "dataset:delete",
-		"model:create", "model:update", "training:create",
+		"dataset:create", "dataset:update", "dataset:archive",
+		"model:create", "model:update", "model:archive", "training:create",
 		"deployment:deploy", "deployment:undeploy",
-		"rule:create", "rule:update", "rule:delete", "rule:deploy", "rule:undeploy",
+		"rule:create", "rule:update", "rule:archive", "rule:deploy", "rule:undeploy",
+		"feature:create", "feature:update", "feature:archive",
 		"detection:create",
 	):
 		assert ds_grants.get(own_code) == GrantScope.OWN, f"Expected OWN for {own_code}, got {ds_grants.get(own_code)}"
@@ -228,7 +229,7 @@ def test_seed_rbac_syncs_builtin_role_own_scopes_idempotently(db_session):
 	assert fa_grants.get("detection:create") == GrantScope.OWN
 
 	pa_grants = {perm_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(pa_role.role_id)}
-	for pa_code in ("dataset:delete", "rule:deploy", "rule:undeploy", "rule:delete"):
+	for pa_code in ("project:archive", "dataset:archive", "model:archive", "rule:deploy", "rule:undeploy", "rule:archive", "feature:archive"):
 		assert pa_grants.get(pa_code) == GrantScope.PROJECT, f"Expected PROJECT for project_admin {pa_code}"
 
 
@@ -318,3 +319,98 @@ def test_seed_rbac_removes_case_assign_and_claim_permissions(db_session):
 	perm_ids_by_code = {p.code: p.permission_id for p in perm_repo.list_all()}
 	assert "case:manual_review" in perm_ids_by_code and perm_ids_by_code["case:manual_review"] in fa_perm_ids
 	assert all(pid in perm_ids_by_code.values() for pid in pa_perm_ids)
+
+
+def test_seed_rbac_migrates_delete_permissions_to_archive_and_grants_model_archive(db_session):
+	"""ISS-065 / INV-003: seed_rbac migrates *:delete grants (including custom roles) to *:archive, removes *:delete, and grants model:archive."""
+	from usfds_core.domain.entities.auth import Permission, Role
+	from usfds_infra.database.models import RolePermissionModel
+
+	seed_rbac(db_session, bootstrap_password_hash="hashed-pw")
+	perm_repo = SqlPermissionRepository(db_session)
+	role_repo = SqlRoleRepository(db_session)
+
+	# Create a custom project role attached to legacy dataset:delete & rule:delete
+	custom_role = role_repo.save(
+		Role(
+			name="custom_curator",
+			display_name="Custom Curator",
+			scope=RoleScope.PROJECT,
+			is_system=False,
+			description="Legacy custom role",
+		)
+	)
+	legacy_codes = [
+		("project:delete", "project"),
+		("dataset:delete", "dataset"),
+		("rule:delete", "rule"),
+		("feature:delete", "feature"),
+	]
+	legacy_perms = {}
+	for code, resource in legacy_codes:
+		p = perm_repo.get_by_code(code)
+		if p is None:
+			p = perm_repo.save(
+				Permission(code=code, resource=resource, action="delete", scope=GrantScope.PROJECT, description=code)
+			)
+		legacy_perms[code] = p
+
+	db_session.merge(
+		RolePermissionModel(
+			role_id=str(custom_role.role_id),
+			permission_id=str(legacy_perms["dataset:delete"].permission_id),
+			grant_scope=GrantScope.PROJECT.value,
+		)
+	)
+	db_session.merge(
+		RolePermissionModel(
+			role_id=str(custom_role.role_id),
+			permission_id=str(legacy_perms["rule:delete"].permission_id),
+			grant_scope=GrantScope.OWN.value,
+		)
+	)
+	db_session.flush()
+
+	# Re-run seed_rbac (idempotent)
+	seed_rbac(db_session, bootstrap_password_hash="hashed-pw")
+	seed_rbac(db_session, bootstrap_password_hash="hashed-pw")
+	db_session.flush()
+
+	# 1. All 4 legacy *:delete permissions are removed
+	all_perms = {p.code: p for p in perm_repo.list_all()}
+	for old_code, _ in legacy_codes:
+		assert old_code not in all_perms
+
+	# 2. All 5 *:archive permissions exist
+	archive_codes = ("project:archive", "dataset:archive", "rule:archive", "feature:archive", "model:archive")
+	for new_code in archive_codes:
+		assert new_code in all_perms
+
+	# 3. Custom role preserved its migrated grants with exact scopes
+	perm_code_by_id = {p.permission_id: p.code for p in all_perms.values()}
+	custom_grants = {
+		perm_code_by_id[rp.permission_id]: rp.grant_scope
+		for rp in role_repo.get_role_permissions(custom_role.role_id)
+	}
+	assert custom_grants.get("dataset:archive") == GrantScope.PROJECT
+	assert custom_grants.get("rule:archive") == GrantScope.OWN
+
+	# 4. Built-in role scopes match ISS-065 contract
+	sys_admin = role_repo.get_by_scope_and_name(RoleScope.SYSTEM, "system_admin")
+	proj_admin = role_repo.get_by_scope_and_name(RoleScope.PROJECT, "project_admin")
+	ds_role = role_repo.get_by_scope_and_name(RoleScope.PROJECT, "data_scientist")
+	fa_role = role_repo.get_by_scope_and_name(RoleScope.PROJECT, "fraud_analyst")
+
+	sys_grants = {perm_code_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(sys_admin.role_id)}
+	pa_grants = {perm_code_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(proj_admin.role_id)}
+	ds_grants = {perm_code_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(ds_role.role_id)}
+	fa_grants = {perm_code_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(fa_role.role_id)}
+
+	for code in archive_codes:
+		assert sys_grants.get(code) == GrantScope.SYSTEM
+		assert pa_grants.get(code) == GrantScope.PROJECT
+		assert code not in fa_grants
+
+	assert "project:archive" not in ds_grants
+	for code in ("dataset:archive", "rule:archive", "feature:archive", "model:archive"):
+		assert ds_grants.get(code) == GrantScope.OWN

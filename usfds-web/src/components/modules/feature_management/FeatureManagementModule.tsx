@@ -30,6 +30,8 @@ export function FeatureManagementModule() {
 	const [catalogSearch, setCatalogSearch] = useState<string>('');
 	const [catalogMegafamily, setCatalogMegafamily] = useState<'ALL' | FeatureMegafamily>('ALL');
 	const [catalogOrigin, setCatalogOrigin] = useState<'ALL' | 'BUILTIN' | 'CUSTOM'>('ALL');
+	const [includeArchivedFeatures, setIncludeArchivedFeatures] = useState<boolean>(false);
+	const [includeArchivedSets, setIncludeArchivedSets] = useState<boolean>(false);
 	const debouncedCatalogSearch = useDebounce(catalogSearch, 200);
 
 	const { datasets } = useDatasetList(currentProjectId || undefined);
@@ -59,6 +61,7 @@ export function FeatureManagementModule() {
 		fetchNextPage: fetchNextFeaturesPage,
 	} = useFeatureCatalog(currentProjectId, {
 		include_builtin: true,
+		include_archived: includeArchivedFeatures || undefined,
 		megafamily: catalogMegafamily === 'ALL' ? undefined : catalogMegafamily,
 		origin: catalogOrigin === 'ALL' ? undefined : catalogOrigin,
 		search: debouncedCatalogSearch.trim() || undefined,
@@ -75,16 +78,22 @@ export function FeatureManagementModule() {
 		hasNextPage: hasMoreSets,
 		isFetchingNextPage: isFetchingMoreSets,
 		fetchNextPage: fetchNextSetsPage,
-	} = useFeatureSets(currentProjectId, { include_builtin: true, limit: 20 });
+	} = useFeatureSets(currentProjectId, {
+		include_builtin: true,
+		include_archived: includeArchivedSets || undefined,
+		limit: 20,
+	});
 
 	const {
 		createFeature,
 		updateFeature,
-		deleteFeature,
+		archiveFeature,
+		unarchiveFeature,
 		cloneFeature,
 		previewFeature,
 		createFeatureSet,
-		deleteFeatureSet,
+		archiveFeatureSet,
+		unarchiveFeatureSet,
 	} = useFeatureMutations(currentProjectId);
 
 	const handleClone = async (feature: FeatureResponse) => {
@@ -216,17 +225,22 @@ export function FeatureManagementModule() {
 					onMegafamilyChange={setCatalogMegafamily}
 					originFilter={catalogOrigin}
 					onOriginFilterChange={setCatalogOrigin}
+					includeArchived={includeArchivedFeatures}
+					onIncludeArchivedChange={setIncludeArchivedFeatures}
 					hasNextPage={hasMoreFeatures}
 					isFetchingNextPage={isFetchingMoreFeatures}
 					onLoadMore={() => void fetchNextFeaturesPage()}
 					canCreate={canCreate}
 					canUpdateFeature={(f) => canAccessRecord('updateFeature', f.user_id)}
-					canDeleteFeature={(f) => canAccessRecord('deleteFeature', f.user_id)}
+					canArchiveFeature={(f) => canAccessRecord('archiveFeature', f.user_id)}
 					previewArtifactId={effectiveArtifactId}
 					onClone={handleClone}
 					onEdit={handleEdit}
-					onDelete={async (f) => {
-						await deleteFeature.mutateAsync(f.feature_id);
+					onArchive={async (f) => {
+						await archiveFeature.mutateAsync(f.feature_id);
+					}}
+					onUnarchive={async (f) => {
+						await unarchiveFeature.mutateAsync(f.feature_id);
 					}}
 					onPreview={async (f) => {
 						if (!currentProjectId || !effectiveArtifactId) return null;
@@ -277,13 +291,18 @@ export function FeatureManagementModule() {
 					hasMoreFeatures={hasMoreFeatures}
 					isFetchingMoreFeatures={isFetchingMoreFeatures}
 					onLoadMoreFeatures={() => void fetchNextFeaturesPage()}
+					includeArchived={includeArchivedSets}
+					onIncludeArchivedChange={setIncludeArchivedSets}
 					canCreate={canCreate}
-					canDeleteSet={(fs) => canAccessRecord('deleteFeature', fs.user_id)}
+					canArchiveSet={(fs) => canAccessRecord('archiveFeature', fs.user_id)}
 					onCreateSet={async (payload) => {
 						await createFeatureSet.mutateAsync(payload);
 					}}
-					onDeleteSet={async (featureSetId) => {
-						await deleteFeatureSet.mutateAsync(featureSetId);
+					onArchiveSet={async (featureSetId) => {
+						await archiveFeatureSet.mutateAsync(featureSetId);
+					}}
+					onUnarchiveSet={async (featureSetId) => {
+						await unarchiveFeatureSet.mutateAsync(featureSetId);
 					}}
 				/>
 			)}

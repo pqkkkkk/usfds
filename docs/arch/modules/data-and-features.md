@@ -1,5 +1,5 @@
 # Module 2 — Data Management, System Metadata & Feature Engineering
-<!-- [26-11-27] Created. [26-11-28] English rewrite; system metadata framed as the P-01 registry. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; system metadata framed as the P-01 registry. [26-11-29] Updated datasets/features/feature_sets for archive-only lifecycle (ISS-065). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
@@ -13,9 +13,9 @@
 
 | Resource | Owned | Boundary |
 |---|---|---|
-| Datasets & lineage | `datasets`, `dataset_artifacts` (`parent_artifact_id`), `datasets/{dataset_id}/{raw,mapped,artifacts}/...` | `delete_dataset` checks in-use (`409`), deletes files on `IFileStorage`, and unlocks `raw_schema` when the last dataset goes (`INV-011`). |
-| System metadata | `system_column_metadata` | The 5 `CORE` columns (`event_id`, `timestamp`, `amount`, `user_id`, `label`) cannot be deleted; `ml_role` decides `non_ml_columns`. |
-| Features & lineage | `features`, `feature_dependencies`, `feature_sets`, `feature_set_items`, `dataset_artifact_features`, `dataset_artifact_feature_sets` | `project_id IS NULL` = built-in catalog. A feature with dependents, in a `FeatureSet`, or used by an `ACTIVE` rule cannot be deleted. |
+| Datasets & lineage | `datasets`, `dataset_artifacts` (`parent_artifact_id`), `datasets/{dataset_id}/{raw,mapped,artifacts}/...` | Archive-only (`POST /v1/datasets/{id}/{archive,unarchive}`, `dataset:archive`): blocks `409` if referenced by active training/detection workloads, preserves all `IFileStorage` artifacts, hides `ARCHIVED` from default list (`include_archived=false`), keeps `raw_schema` locked while any active or archived dataset/rule exists (`BR-PM-03`, `INV-011`), and blocks mapping/FE/training/detection on archived datasets or projects. <!-- [26-11-29] --> |
+| System metadata | `system_column_metadata` | The 5 `CORE` columns (`event_id`, `timestamp`, `amount`, `user_id`, `label`) cannot be deleted (`400`); non-`CORE` `DOMAIN` rows retain hard delete. `ml_role` decides `non_ml_columns`. <!-- [26-11-29] --> |
+| Features & lineage | `features`, `feature_dependencies`, `feature_sets`, `feature_set_items`, `dataset_artifact_features`, `dataset_artifact_feature_sets` | `project_id IS NULL` = built-in catalog. Archive-only (`POST /v1/{features,feature-sets}/{id}/{archive,unarchive}`, `feature:archive`): `Feature` saves/restores `archived_from_status` (`DRAFT`/`ACTIVE`); blocks `409` for built-ins, features with dependents, in a `FeatureSet`, or used by an `ACTIVE` rule; hides `ARCHIVED` from default list (`include_archived=false`). <!-- [26-11-29] --> |
 
 ## 3. Shared contracts
 

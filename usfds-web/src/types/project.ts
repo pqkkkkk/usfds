@@ -36,6 +36,7 @@ export interface ProjectResponse {
 	owner?: ResourceOwner | null;
 	description?: string | null;
 	status: ProjectStatus;
+	archived_at?: string | null;
 	is_schema_locked: boolean;
 	base_dataset_id?: string | null;
 	raw_schema?: ProjectRawSchema | null;

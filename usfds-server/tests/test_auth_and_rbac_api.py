@@ -473,8 +473,8 @@ def test_all_project_routers_enforce_permissions_without_rule_propose(server_set
 		assert test_client.get(f"/api/v1/projects/{project_id}/members", headers=fa_headers).status_code == 403
 		assert test_client.get(f"/api/v1/projects/{project_id}/members", headers=ds_headers).status_code == 403
 
-		# 6. fraud_analyst gets 403 on dataset delete/mapping/fe/export, rule create/update/delete/status/backtest, model/training
-		assert test_client.delete(f"/api/v1/datasets/{ds_id}", headers=fa_headers).status_code == 403
+		# 6. fraud_analyst gets 403 on dataset archive/mapping/fe/export, rule create/update/archive/status/backtest, model/training
+		assert test_client.post(f"/api/v1/datasets/{ds_id}/archive", params={"project_id": project_id}, headers=fa_headers).status_code == 403
 		assert test_client.post(
 			"/api/v1/rules",
 			json={
@@ -487,7 +487,7 @@ def test_all_project_routers_enforce_permissions_without_rule_propose(server_set
 			},
 			headers=fa_headers,
 		).status_code == 403
-		assert test_client.delete(f"/api/v1/rules/{rule_id}", headers=fa_headers).status_code == 403
+		assert test_client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": project_id}, headers=fa_headers).status_code == 403
 		assert test_client.patch(
 			f"/api/v1/rules/{rule_id}/status",
 			json={"status": "ACTIVE"},
@@ -1332,10 +1332,10 @@ def test_builtin_ds_own_mutate_isolation_and_project_admin_override(server_setti
 			"amount_column": "amount",
 			"target_column": "label",
 		}
-		# ds2 can read ds1's dataset (200), but CANNOT map schema (403) or delete it (403)
+		# ds2 can read ds1's dataset (200), but CANNOT map schema (403) or archive it (403)
 		assert test_client.get(f"/api/v1/datasets/{ds1_dataset_id}", params={"project_id": proj_a}, headers=ds2_headers).status_code == 200
 		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/schema-mapping", json=mapping_payload, headers=ds2_headers).status_code == 403
-		assert test_client.delete(f"/api/v1/datasets/{ds1_dataset_id}", headers=ds2_headers).status_code == 403
+		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/archive", params={"project_id": proj_a}, headers=ds2_headers).status_code == 403
 
 		# ds1 maps schema and runs feature engineering on own dataset (201)
 		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/schema-mapping", json=mapping_payload, headers=ds1_headers).status_code == 201
@@ -1371,7 +1371,7 @@ def test_builtin_ds_own_mutate_isolation_and_project_admin_override(server_setti
 		).status_code == 200
 		assert test_client.put(f"/api/v1/rules/{rule_id}", json={"name": "Hijack"}, headers=ds2_headers).status_code == 403
 		assert test_client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "ACTIVE"}, headers=ds2_headers).status_code == 403
-		assert test_client.delete(f"/api/v1/rules/{rule_id}", headers=ds2_headers).status_code == 403
+		assert test_client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": proj_a}, headers=ds2_headers).status_code == 403
 
 		# ds1 updates own rule (200)
 		assert test_client.put(f"/api/v1/rules/{rule_id}", json={"name": "DS1 Updated Rule"}, headers=ds1_headers).status_code == 200
@@ -1397,11 +1397,11 @@ def test_builtin_ds_own_mutate_isolation_and_project_admin_override(server_setti
 		# ds1 activates own model version (200)
 		assert test_client.post(f"/api/v1/training/versions/{ver_id}/activate", json={"decision_threshold": 0.55}, headers=ds1_headers).status_code == 200
 
-		# project_admin overrides: can deploy, undeploy, and delete ds1's rule, and delete ds1's dataset (200)
+		# project_admin overrides: can deploy, undeploy, and archive ds1's rule, and archive ds1's dataset (200)
 		assert test_client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "ACTIVE"}, headers=pa_headers).status_code == 200
 		assert test_client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "INACTIVE"}, headers=pa_headers).status_code == 200
-		assert test_client.delete(f"/api/v1/rules/{rule_id}", headers=pa_headers).status_code == 200
-		assert test_client.delete(f"/api/v1/datasets/{ds1_dataset_id}", headers=pa_headers).status_code == 200
+		assert test_client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": proj_a}, headers=pa_headers).status_code == 200
+		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/archive", params={"project_id": proj_a}, headers=pa_headers).status_code == 200
 
 
 def test_list_endpoints_support_cursor_pagination_and_return_owner(server_settings, monkeypatch):

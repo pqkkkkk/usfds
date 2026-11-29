@@ -30,8 +30,9 @@ class IProjectRepository(ABC):
         user_id: Optional[UUID] = None,
         status: Optional[Union[ProjectStatus, str]] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
     ) -> List[Project]:
-        """List projects with optional filtering by user_id, status, or search query."""
+        """List projects with optional filtering by user_id, status, search query, or include_archived."""
         pass
 
     @abstractmethod

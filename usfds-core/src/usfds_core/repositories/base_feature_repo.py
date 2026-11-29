@@ -32,6 +32,7 @@ class IFeatureRepository(ABC):
 		include_builtin: bool = True,
 		megafamily: Optional[str] = None,
 		status: Optional[str] = None,
+		include_archived: bool = False,
 	) -> List[Feature]:
 		...
 
@@ -81,6 +82,8 @@ class IFeatureSetRepository(ABC):
 		self,
 		project_id: Optional[UUID],
 		include_builtin: bool = True,
+		include_archived: bool = False,
+		status: Optional[str] = None,
 	) -> List[FeatureSet]:
 		...
 

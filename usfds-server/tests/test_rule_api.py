@@ -164,10 +164,10 @@ def test_rule_crud_and_versioning_flow():
         assert batch_after_inactive.status_code == 200
         assert len(batch_after_inactive.json()["data"]) == 0
 
-        # 9. Delete rule
-        del_res = client.delete(f"/api/v1/rules/{rule_id}")
-        assert del_res.status_code == 200
-        assert del_res.json()["data"] is True
+        # 9. Archive rule (ISS-065)
+        arch_res = client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": project_id})
+        assert arch_res.status_code == 200
+        assert arch_res.json()["data"]["status"] == "ARCHIVED"
 
 
 def test_rule_backtest_endpoint_with_dataset_artifact():
@@ -312,8 +312,8 @@ def test_rule_archive_guards_and_mapped_model_score_evaluate():
         assert eval_res.status_code == 200, eval_res.text
         assert eval_res.json()["data"]["is_triggered"] is True
 
-        # ISS-002: Cannot DELETE or PATCH ARCHIVED while ACTIVE -> 409
-        assert client.delete(f"/api/v1/rules/{rule_id}").status_code == 409
+        # ISS-002 / ISS-065: Cannot archive or PATCH ARCHIVED while ACTIVE -> 409
+        assert client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": str(project_uuid)}).status_code == 409
         assert client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "ARCHIVED"}).status_code == 409
 
         # Deactivate to INACTIVE, but block archive while RUNNING DetectionJob(use_rules=True)
@@ -331,9 +331,9 @@ def test_rule_archive_guards_and_mapped_model_score_evaluate():
             session.commit()
             job_id = job.job_id
 
-        assert client.delete(f"/api/v1/rules/{rule_id}").status_code == 409
+        assert client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": str(project_uuid)}).status_code == 409
 
-        # Complete job -> DELETE soft-archives rule
+        # Complete job -> archive succeeds
         with dependencies._session_factory() as session:
             repo = SqliteDetectionJobRepository(session)
             loaded = repo.get_by_id(job_id)
@@ -341,16 +341,16 @@ def test_rule_archive_guards_and_mapped_model_score_evaluate():
             repo.save(loaded)
             session.commit()
 
-        assert client.delete(f"/api/v1/rules/{rule_id}").status_code == 200
+        assert client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": str(project_uuid)}).status_code == 200
         # Hidden from default list, visible with ?status=ARCHIVED
         default_list = client.get(f"/api/v1/rules?project_id={project_uuid}").json()["data"]["items"]
         assert all(r["rule_id"] != rule_id for r in default_list)
         archived_list = client.get(f"/api/v1/rules?project_id={project_uuid}&status=ARCHIVED").json()["data"]["items"]
         assert any(r["rule_id"] == rule_id and r["status"] == "ARCHIVED" for r in archived_list)
 
-        # Read-only when ARCHIVED
-        assert client.put(f"/api/v1/rules/{rule_id}", json={"name": "Cannot Edit"}).status_code == 400
-        assert client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "ACTIVE"}).status_code == 400
+        # Read-only when ARCHIVED (409 Conflict)
+        assert client.put(f"/api/v1/rules/{rule_id}", json={"name": "Cannot Edit"}).status_code == 409
+        assert client.patch(f"/api/v1/rules/{rule_id}/status", json={"status": "ACTIVE"}).status_code == 409
         # Cannot create a new rule directly in ARCHIVED status
         assert (
             client.post(
@@ -366,5 +366,64 @@ def test_rule_archive_guards_and_mapped_model_score_evaluate():
             ).status_code
             == 400
         )
+
+
+def test_rule_backtest_router_maps_404_400_500_accurately(monkeypatch, server_settings):
+    """ISS-062: POST /api/v1/rules/backtest maps LookupError/FileNotFoundError->404, ValueError->400, QueueWaitTimeoutError->504, RuntimeError->500."""
+    import importlib
+    import pandas as pd
+    from usfds_infra.job_queue import QueueWaitTimeoutError
+
+    rule_router_mod = importlib.import_module("usfds_server.routers.rule_router")
+
+    with TestClient(app) as client:
+        proj_res = client.post(
+            "/api/v1/projects",
+            json={"project_name": "Backtest Error Map Proj"},
+        )
+        assert proj_res.status_code == 201
+        project_id = proj_res.json()["data"]["project_id"]
+
+        df = pd.DataFrame(
+            [{"event_id": "TX-1", "timestamp": "2026-10-01 10:00:00", "user_id": "U1", "amount": 500.0, "is_fraud": 0}]
+        )
+        csv_path = os.path.join(os.path.dirname(settings.db_path), "bt_err_map.csv")
+        df.to_csv(csv_path, index=False)
+        upload_res = client.post(
+            "/api/v1/datasets/import",
+            json={"file_path": csv_path, "dataset_name": "bt_err_map", "project_id": project_id},
+        )
+        assert upload_res.status_code == 201
+        artifact_id = upload_res.json()["data"]["artifacts"][0]["artifact_id"]
+
+        monkeypatch.setattr(server_settings, "dispatch_backend", "queue")
+
+        payload = {
+            "project_id": project_id,
+            "dataset_artifact_id": artifact_id,
+            "condition": {">": [{"var": "amount"}, 100]},
+            "action": "REVIEW",
+        }
+
+        cases = [
+            (LookupError("artifact not found"), 404, "artifact not found"),
+            (FileNotFoundError("parquet missing"), 404, "parquet missing"),
+            (ValueError("invalid label mapping"), 400, "invalid label mapping"),
+            (QueueWaitTimeoutError("bt-timeout-1", cancelled=True), 504, "quá thời gian"),
+            (RuntimeError("TypeError: Object of type Timestamp is not JSON serializable"), 500, "Timestamp"),
+        ]
+
+        for exc_to_raise, expected_status, expected_substr in cases:
+            class _FailingQueue:
+                def enqueue_and_wait(self, *args, **kwargs):
+                    raise exc_to_raise
+
+            monkeypatch.setattr(rule_router_mod, "get_job_queue", lambda: _FailingQueue())
+            res = client.post("/api/v1/rules/backtest", json=payload)
+            assert res.status_code == expected_status, (
+                f"Expected HTTP {expected_status} for {type(exc_to_raise).__name__}, got {res.status_code}: {res.text}"
+            )
+            assert expected_substr in res.text
+
 
 

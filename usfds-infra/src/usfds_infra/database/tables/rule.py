@@ -28,6 +28,8 @@ class RuleModel(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="ACTIVE", nullable=False)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_from_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     current_version_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 

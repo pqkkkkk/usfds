@@ -31,6 +31,8 @@ class DatasetResponse(BaseModel):
     description: Optional[str] = None
     contains_pii: bool = False
     data_classification: Optional[str] = None
+    status: str = "ACTIVE"
+    archived_at: Optional[datetime] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
     latest_stage: Optional[str] = None

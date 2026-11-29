@@ -19,12 +19,15 @@ import pandas as pd
 from usfds_core.domain.entities.dataset import DatasetArtifact
 from usfds_core.domain.entities.detection import DetectionJob, Pipeline
 from usfds_core.domain.entities.enums import (
+    DatasetStatus,
     DeploymentStatus,
     DetectionJobStatus,
+    ModelStatus,
     ModelVersionStatus,
     PipelineStage,
     ProjectStatus,
 )
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.inference_payload import (
     ActiveRuleSnapshot,
     BatchInferencePayload,
@@ -496,6 +499,10 @@ class InferenceService:
             if hasattr(version.status, "value")
             else str(version.status)
         )
+        if status_str == ModelVersionStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"ModelVersion '{version.semver}' ({model_version_id}) đang ở trạng thái ARCHIVED."
+            )
         if status_str != ModelVersionStatus.APPROVED.value:
             raise ValueError(
                 f"ModelVersion '{version.semver}' ({model_version_id}) is not APPROVED (current status: {status_str})."
@@ -511,6 +518,11 @@ class InferenceService:
         if self.model_repo:
             model = self.model_repo.get_by_id(version.model_id)
             if model:
+                m_status = model.status.value if hasattr(model.status, "value") else str(model.status)
+                if m_status == ModelStatus.ARCHIVED.value:
+                    raise ResourceConflictError(
+                        f"Model '{model.model_name}' đang ở trạng thái ARCHIVED."
+                    )
                 model_name = model.model_name
                 display_name = model.display_name or model.model_name
 
@@ -652,7 +664,7 @@ class InferenceService:
                 else str(project.status)
             )
             if proj_status == ProjectStatus.ARCHIVED.value:
-                raise ValueError("Cannot start a detection job in an ARCHIVED project.")
+                raise ResourceConflictError("Cannot start a detection job in an ARCHIVED project.")
 
         # Option 1: Existing DatasetArtifact (must be RAW)
         if target_artifact_id:
@@ -669,6 +681,11 @@ class InferenceService:
                     if str(ds.project_id) != str(project_id):
                         raise ValueError(
                             "Target DatasetArtifact does not belong to the specified project (BR-PM-06)."
+                        )
+                    ds_status = ds.status.value if hasattr(ds.status, "value") else str(ds.status)
+                    if ds_status == DatasetStatus.ARCHIVED.value:
+                        raise ResourceConflictError(
+                            f"Dataset '{ds.dataset_name}' đang ở trạng thái ARCHIVED, không thể chạy phát hiện."
                         )
                     dataset_name = ds.display_name or ds.dataset_name
 

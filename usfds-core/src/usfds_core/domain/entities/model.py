@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from usfds_core.domain.entities.enums import (
     DatasetRole,
     ExecutionType,
+    ModelStatus,
     ModelVersionStatus,
     RiskLevel,
     TrainingRunStatus,
@@ -27,6 +28,8 @@ class Model:
     default_hyperparameters: Optional[Dict[str, Any]] = None
     risk_level: Optional[Union[RiskLevel, str]] = None
     github_repo: Optional[str] = None
+    status: Union[ModelStatus, str] = ModelStatus.ACTIVE
+    archived_at: Optional[datetime] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: Optional[datetime] = None
 
@@ -47,6 +50,8 @@ class ModelVersion:
     framework: Optional[str] = None
     decision_threshold: float = 0.5
     status: Union[ModelVersionStatus, str] = ModelVersionStatus.DRAFT
+    archived_at: Optional[datetime] = None
+    archived_from_status: Optional[Union[ModelVersionStatus, str]] = None
     registered_by: Optional[str] = None
     registered_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 

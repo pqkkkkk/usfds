@@ -239,6 +239,16 @@ class FeatureEngineeringConfig(BaseModel):
         description="When True, fail FE if any selected feature has missing inputs or dependencies.",
     )
 
+    # 5. Explicit parent MAPPED artifact selection (ISS-063)
+    mapped_artifact_id: Optional[str] = Field(
+        default=None,
+        description="Explicit MAPPED DatasetArtifact UUID to branch from (defaults to latest MAPPED artifact).",
+    )
+    parent_artifact_id: Optional[str] = Field(
+        default=None,
+        description="Alias for mapped_artifact_id (backward compatibility).",
+    )
+
     @property
     def customer_id_col(self) -> Optional[str]:
         """Backward-compatible property for customer_id_col."""
@@ -252,6 +262,18 @@ class FeatureEngineeringConfig(BaseModel):
             fs_str = str(self.feature_set_id)
             if fs_str not in self.feature_set_ids:
                 self.feature_set_ids = [fs_str, *self.feature_set_ids]
+        if self.mapped_artifact_id is not None:
+            cleaned_mapped = str(self.mapped_artifact_id).strip()
+            self.mapped_artifact_id = cleaned_mapped or None
+        if self.parent_artifact_id is not None:
+            cleaned_parent = str(self.parent_artifact_id).strip()
+            self.parent_artifact_id = cleaned_parent or None
+        if self.mapped_artifact_id and self.parent_artifact_id and self.mapped_artifact_id != self.parent_artifact_id:
+            raise ValueError("Conflicting mapped_artifact_id and parent_artifact_id provided.")
+        if not self.mapped_artifact_id and self.parent_artifact_id:
+            self.mapped_artifact_id = self.parent_artifact_id
+        elif self.mapped_artifact_id and not self.parent_artifact_id:
+            self.parent_artifact_id = self.mapped_artifact_id
 
 
 class TransformationConfig(BaseModel):
@@ -261,6 +283,11 @@ class TransformationConfig(BaseModel):
     categorical_columns: List[str] = Field(default_factory=list)
     scaler: Union[ScalerType, str] = ScalerType.ROBUST
     categorical_encoder: Union[CategoricalEncoderType, str] = CategoricalEncoderType.ONE_HOT
+    max_categories: Optional[int] = Field(
+        default=32,
+        ge=2,
+        description="Maximum number of categories per categorical feature for OneHotEncoder (ISS-061).",
+    )
 
 
 class DimReductionConfig(BaseModel):

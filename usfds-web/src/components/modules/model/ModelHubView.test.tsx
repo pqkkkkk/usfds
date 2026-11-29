@@ -235,4 +235,185 @@ describe('ModelHubView', () => {
 		expect(screen.getByText('0.6812')).toBeInTheDocument();
 		expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(3);
 	});
+
+	it('test_model_and_version_archive_unarchive_and_filter_toggle', async () => {
+		const archivedModels: string[] = [];
+		const unarchivedModels: string[] = [];
+		const archivedVersions: string[] = [];
+		const unarchivedVersions: string[] = [];
+		const seenIncludeArchived: Array<string | null> = [];
+
+		let customModelStatus: 'ACTIVE' | 'ARCHIVED' = 'ACTIVE';
+		let archivedModelStatus: 'ACTIVE' | 'ARCHIVED' = 'ARCHIVED';
+		let ver1Status: 'CANDIDATE' | 'ARCHIVED' = 'CANDIDATE';
+		let ver2Status: 'DEPRECATED' | 'ARCHIVED' = 'ARCHIVED';
+
+		const buildModels = (inc: boolean) => {
+			const all = [
+				{
+					model_id: 'm-custom',
+					project_id: 'proj-1',
+					user_id: '00000000-0000-0000-0000-000000000001',
+					model_name: 'custom_xgb',
+					display_name: 'Custom XGB',
+					execution_type: 'SCRIPT',
+					status: customModelStatus,
+					created_at: '2026-11-29T00:00:00Z',
+				},
+				{
+					model_id: 'm-arch',
+					project_id: 'proj-1',
+					user_id: '00000000-0000-0000-0000-000000000001',
+					model_name: 'old_model',
+					display_name: 'Old Archived Model',
+					execution_type: 'SCRIPT',
+					status: archivedModelStatus,
+					created_at: '2026-11-28T00:00:00Z',
+				},
+			];
+			return inc ? all : all.filter((m) => m.status !== 'ARCHIVED');
+		};
+
+		const buildVersions = (inc: boolean) => {
+			const all = [
+				{
+					version_id: 'ver-cand',
+					model_id: 'm-custom',
+					project_id: 'proj-1',
+					user_id: '00000000-0000-0000-0000-000000000001',
+					semver: '1.0.0',
+					artifact_uri: '/tmp/v1.pkl',
+					decision_threshold: 0.5,
+					status: ver1Status,
+					registered_at: '2026-11-29T00:00:00Z',
+				},
+				{
+					version_id: 'ver-arch',
+					model_id: 'm-custom',
+					project_id: 'proj-1',
+					user_id: '00000000-0000-0000-0000-000000000001',
+					semver: '0.9.0',
+					artifact_uri: '/tmp/v09.pkl',
+					decision_threshold: 0.5,
+					status: ver2Status,
+					archived_from_status: 'DEPRECATED',
+					registered_at: '2026-11-28T00:00:00Z',
+				},
+			];
+			return inc ? all : all.filter((v) => v.status !== 'ARCHIVED');
+		};
+
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								project_id: 'proj-1',
+								project_name: 'Project One',
+								status: 'ACTIVE',
+								user_id: '00000000-0000-0000-0000-000000000001',
+								created_at: '2026-11-29T00:00:00Z',
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs`, () =>
+				HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })
+			),
+			http.get(`${API}/v1/training/models`, ({ request }) => {
+				const inc = new URL(request.url).searchParams.get('include_archived');
+				seenIncludeArchived.push(inc);
+				return HttpResponse.json({
+					success: true,
+					data: { items: buildModels(inc === 'true'), nextCursor: null },
+				});
+			}),
+			http.get(`${API}/v1/training/models/:modelId/versions`, ({ params, request }) => {
+				const inc = new URL(request.url).searchParams.get('include_archived') === 'true';
+				if (params.modelId === 'm-custom') {
+					return HttpResponse.json({
+						success: true,
+						data: { items: buildVersions(inc), nextCursor: null },
+					});
+				}
+				return HttpResponse.json({ success: true, data: { items: [], nextCursor: null } });
+			}),
+			http.post(`${API}/v1/training/models/:modelId/archive`, ({ params }) => {
+				const id = String(params.modelId);
+				archivedModels.push(id);
+				if (id === 'm-custom') customModelStatus = 'ARCHIVED';
+				return HttpResponse.json({
+					success: true,
+					data: buildModels(true).find((m) => m.model_id === id),
+				});
+			}),
+			http.post(`${API}/v1/training/models/:modelId/unarchive`, ({ params }) => {
+				const id = String(params.modelId);
+				unarchivedModels.push(id);
+				if (id === 'm-arch') archivedModelStatus = 'ACTIVE';
+				return HttpResponse.json({
+					success: true,
+					data: buildModels(true).find((m) => m.model_id === id),
+				});
+			}),
+			http.post(`${API}/v1/training/models/:modelId/versions/:versionId/archive`, ({ params }) => {
+				const vid = String(params.versionId);
+				archivedVersions.push(vid);
+				if (vid === 'ver-cand') ver1Status = 'ARCHIVED';
+				return HttpResponse.json({
+					success: true,
+					data: buildVersions(true).find((v) => v.version_id === vid),
+				});
+			}),
+			http.post(`${API}/v1/training/models/:modelId/versions/:versionId/unarchive`, ({ params }) => {
+				const vid = String(params.versionId);
+				unarchivedVersions.push(vid);
+				if (vid === 'ver-arch') ver2Status = 'DEPRECATED';
+				return HttpResponse.json({
+					success: true,
+					data: buildVersions(true).find((v) => v.version_id === vid),
+				});
+			})
+		);
+
+		renderWithProviders(<ModelHubView />);
+
+		// Switch to Model Registry tab
+		fireEvent.click(await screen.findByRole('button', { name: /Model Registry/i }));
+		expect(await screen.findByText('Custom XGB')).toBeInTheDocument();
+		expect(screen.queryByText('Old Archived Model')).not.toBeInTheDocument();
+
+		// Expand model & archive candidate version via modal
+		fireEvent.click(screen.getByText('Custom XGB'));
+		expect(await screen.findByText('v1.0.0')).toBeInTheDocument();
+		fireEvent.click(screen.getByTitle('Lưu trữ phiên bản'));
+		expect(await screen.findByRole('dialog')).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: 'Xác nhận lưu trữ' }));
+		await waitFor(() => expect(archivedVersions).toEqual(['ver-cand']));
+
+		// Archive model via modal
+		fireEvent.click(screen.getByTitle('Lưu trữ mô hình'));
+		expect(await screen.findByRole('dialog')).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: 'Xác nhận lưu trữ' }));
+		await waitFor(() => expect(archivedModels).toEqual(['m-custom']));
+
+		// Toggle "Hiển thị đã lưu trữ"
+		fireEvent.click(screen.getByLabelText('Hiển thị đã lưu trữ'));
+		expect(await screen.findByText('Old Archived Model')).toBeInTheDocument();
+		expect(seenIncludeArchived).toContain('true');
+
+		// Restore archived model
+		const restoreModelBtns = screen.getAllByTitle('Khôi phục mô hình');
+		fireEvent.click(restoreModelBtns[restoreModelBtns.length - 1]);
+		await waitFor(() => expect(unarchivedModels).toEqual(['m-arch']));
+
+		// Restore archived version under Custom XGB (still expanded)
+		const restoreVerBtns = await screen.findAllByTitle('Khôi phục phiên bản');
+		fireEvent.click(restoreVerBtns[restoreVerBtns.length - 1]);
+		await waitFor(() => expect(unarchivedVersions).toEqual(['ver-arch']));
+	});
 });

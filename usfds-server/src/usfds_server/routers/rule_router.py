@@ -8,6 +8,7 @@ import pandas as pd
 from usfds_core.domain.entities.auth import ActorContext
 from usfds_core.domain.entities.enums import RuleAction, RuleStatus
 from usfds_core.domain.entities.rule import Rule, RuleVersion
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.rule_schemas import RuleExecutionContext
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.authz_service import AuthzService
@@ -80,6 +81,8 @@ def _to_rule_response(
         name=rule.name,
         description=rule.description,
         status=rule.status,
+        archived_at=rule.archived_at,
+        archived_from_status=rule.archived_from_status,
         current_version_id=rule.current_version_id,
         current_version=version_resp,
         created_by=rule.created_by,
@@ -125,6 +128,8 @@ def create_rule(
             message=f"Rule '{rule.rule_code}' successfully created",
             status_code=status.HTTP_201_CREATED,
         )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -134,11 +139,12 @@ def create_rule(
 @router.get(
     "",
     response_model=ApiResponse[CursorPage[RuleResponse]],
-    summary="List rules by project with optional status filter and cursor pagination",
+    summary="List rules by project with optional status filter, include_archived, and cursor pagination",
 )
 def list_rules(
     project_id: UUID = Query(..., description="Project ID to query rules for"),
-    rule_status: Optional[RuleStatus] = Query(None, alias="status", description="Filter by ACTIVE / INACTIVE / DRAFT"),
+    rule_status: Optional[RuleStatus] = Query(None, alias="status", description="Filter by ACTIVE / INACTIVE / DRAFT / ARCHIVED"),
+    include_archived: bool = Query(False, description="Include ARCHIVED rules when status is not set"),
     limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
     actor: ActorContext = Depends(get_actor_context),
@@ -149,7 +155,11 @@ def list_rules(
     owner_filter = authz.resolve_project_list_owner(actor, "rule:read", project_id)
     rules = [
         r
-        for r in manager.get_rules_by_project(project_id, status=rule_status)
+        for r in manager.get_rules_by_project(
+            project_id,
+            status=rule_status,
+            include_archived=include_archived,
+        )
         if owner_filter is None or r.user_id == owner_filter
     ]
     page_items, next_cursor = paginate_cursor(
@@ -231,6 +241,8 @@ def update_rule(
             data=_to_rule_response(rule, version, owner=owner),
             message=f"Rule '{rule.rule_code}' successfully updated",
         )
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         err_msg = str(e)
         code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST
@@ -260,7 +272,7 @@ def set_rule_status(
     elif request.status == RuleStatus.INACTIVE:
         perm = "rule:undeploy"
     elif request.status == RuleStatus.ARCHIVED:
-        perm = "rule:delete"
+        perm = "rule:archive"
     else:
         perm = "rule:update"
     authz.require_project_permission(
@@ -274,7 +286,7 @@ def set_rule_status(
             data=_to_rule_response(rule, current_ver, owner=owner),
             message=f"Rule status updated to {request.status}",
         )
-    except RuleInUseError as e:
+    except (RuleInUseError, ResourceConflictError) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         err_msg = str(e)
@@ -316,30 +328,72 @@ def get_rule_versions(
     )
 
 
-@router.delete(
-    "/{rule_id}",
-    response_model=ApiResponse[bool],
-    summary="Delete a rule and all its versions",
+@router.post(
+    "/{rule_id}/archive",
+    response_model=ApiResponse[RuleResponse],
+    summary="Archive a rule while preserving its previous status and version history (ISS-065)",
 )
-def delete_rule(
+def archive_rule(
     rule_id: UUID,
+    project_id: UUID = Query(..., description="Project ID"),
     actor: ActorContext = Depends(get_actor_context),
     authz: AuthzService = Depends(get_authz_service),
     manager: RuleManager = Depends(get_rule_manager),
-) -> ApiResponse[bool]:
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[RuleResponse]:
+    authz.require_project_scope(actor, "rule:archive", project_id)
     rule = manager.get_rule(rule_id)
-    if not rule:
+    if not rule or rule.project_id != project_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Rule not found with ID {rule_id}")
     authz.require_project_permission(
-        actor, "rule:delete", rule.project_id, owner_id=rule.user_id, action="mutate"
+        actor, "rule:archive", project_id, owner_id=rule.user_id, action="mutate"
     )
     try:
-        deleted = manager.delete_rule(rule_id)
-    except RuleInUseError as e:
+        archived = manager.archive_rule(rule_id)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except (RuleInUseError, ResourceConflictError) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
-    if not deleted:
+    _, current_ver = manager.get_rule_with_current_version(archived.rule_id)
+    owner = resolve_owners(user_repo, [archived.user_id]).get(archived.user_id)
+    return ApiResponse.ok(
+        data=_to_rule_response(archived, current_ver, owner=owner),
+        message=f"Rule {rule_id} archived successfully",
+    )
+
+
+@router.post(
+    "/{rule_id}/unarchive",
+    response_model=ApiResponse[RuleResponse],
+    summary="Restore an ARCHIVED rule back to its previous status (ISS-065)",
+)
+def unarchive_rule(
+    rule_id: UUID,
+    project_id: UUID = Query(..., description="Project ID"),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    manager: RuleManager = Depends(get_rule_manager),
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[RuleResponse]:
+    authz.require_project_scope(actor, "rule:archive", project_id)
+    rule = manager.get_rule(rule_id)
+    if not rule or rule.project_id != project_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Rule not found with ID {rule_id}")
-    return ApiResponse.ok(data=True, message=f"Rule {rule_id} archived successfully")
+    authz.require_project_permission(
+        actor, "rule:archive", project_id, owner_id=rule.user_id, action="mutate"
+    )
+    try:
+        restored = manager.unarchive_rule(rule_id)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except (RuleInUseError, ResourceConflictError) as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    _, current_ver = manager.get_rule_with_current_version(restored.rule_id)
+    owner = resolve_owners(user_repo, [restored.user_id]).get(restored.user_id)
+    return ApiResponse.ok(
+        data=_to_rule_response(restored, current_ver, owner=owner),
+        message=f"Rule {rule_id} restored successfully",
+    )
 
 
 # ==========================================
@@ -589,12 +643,14 @@ def backtest_rule_on_dataset(
             )
         except QueueWaitTimeoutError:
             raise
-        except FileNotFoundError as e:
+        except (FileNotFoundError, LookupError) as e:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
         except Exception as e:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Failed to read dataset artifact data: {e}",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Rule backtest execution failed: {e}",
             )
 
     # 3. Resolve physical path from DatasetArtifact (handle single file or train+test split)

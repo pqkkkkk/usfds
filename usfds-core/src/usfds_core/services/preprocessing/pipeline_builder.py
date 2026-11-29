@@ -32,6 +32,9 @@ from usfds_core.services.preprocessing.resampling.factory import ResamplerFactor
 from usfds_core.services.preprocessing.transformations.scalers import Log1pTransformer
 
 
+DEFAULT_OHE_MAX_CATEGORIES = 32
+
+
 class PreprocessingPipelineBuilder:
     """Constructs an imblearn.pipeline.Pipeline for Stage PRE_PROCESSED.
 
@@ -64,14 +67,26 @@ class PreprocessingPipelineBuilder:
                 for col in sample_df.columns:
                     if str(col).lower() in effective_non_ml:
                         continue
+                    if pd.api.types.is_datetime64_any_dtype(sample_df[col]):
+                        continue
                     if pd.api.types.is_numeric_dtype(sample_df[col]):
                         num_cols.append(str(col))
                     else:
                         cat_cols.append(str(col))
             else:
-                # Filter out any accidentally included non-ML identifier columns
-                num_cols = [c for c in num_cols if str(c).lower() not in effective_non_ml and c in sample_df.columns]
-                cat_cols = [c for c in cat_cols if str(c).lower() not in effective_non_ml and c in sample_df.columns]
+                # Filter out any accidentally included non-ML identifier or raw datetime columns
+                num_cols = [
+                    c for c in num_cols
+                    if str(c).lower() not in effective_non_ml
+                    and c in sample_df.columns
+                    and not pd.api.types.is_datetime64_any_dtype(sample_df[c])
+                ]
+                cat_cols = [
+                    c for c in cat_cols
+                    if str(c).lower() not in effective_non_ml
+                    and c in sample_df.columns
+                    and not pd.api.types.is_datetime64_any_dtype(sample_df[c])
+                ]
 
         # 2. Data Transformation (Scalers & Encoders)
         transformers: List[Tuple[str, Any, List[str]]] = []
@@ -92,9 +107,19 @@ class PreprocessingPipelineBuilder:
 
         if cat_cols:
             if t_cfg.categorical_encoder in (CategoricalEncoderType.ONE_HOT, "one_hot"):
+                effective_max_cat = (
+                    t_cfg.max_categories
+                    if getattr(t_cfg, "max_categories", None) is not None
+                    else DEFAULT_OHE_MAX_CATEGORIES
+                )
                 transformers.append((
                     "cat_encoder",
-                    OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+                    OneHotEncoder(
+                        handle_unknown="ignore",
+                        sparse_output=False,
+                        max_categories=effective_max_cat,
+                        dtype=np.float32,
+                    ),
                     cat_cols,
                 ))
             elif t_cfg.categorical_encoder in (CategoricalEncoderType.BINARY, "binary"):

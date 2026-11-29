@@ -11,6 +11,7 @@ from usfds_core.domain.entities.enums import (
     ProjectStatus,
     ValidationStatus,
 )
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.artifact_output import validate_stage_outputs
 from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactRepository
 from usfds_core.repositories.base_dataset_repo import IDatasetRepository
@@ -120,7 +121,7 @@ class DatasetIngestionService:
                     else str(project.status)
                 )
                 if proj_status == ProjectStatus.ARCHIVED.value:
-                    raise ValueError(
+                    raise ResourceConflictError(
                         f"Không thể tải dữ liệu vào dự án '{project.project_name}' vì dự án đang ở trạng thái ARCHIVED."
                     )
 

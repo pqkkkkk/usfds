@@ -1,5 +1,5 @@
 # Module 4 — Detection Inference & Rule Engine
-<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details moved to issues. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details moved to issues. [26-11-29] Updated Rule archive/unarchive lifecycle and archived-resource detection guards (ISS-065). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
@@ -36,8 +36,8 @@ flowchart LR
     OUT -->|"post-completion\nbest effort"| WH["ProjectWarehouse\nwrite_job_facts()"]
 ```
 
-- **`RuleStatus`:** `DRAFT ↔ ACTIVE ↔ INACTIVE`; `DRAFT | INACTIVE → ARCHIVED` (soft-archive, read-only, hidden from default list; `DELETE`/`ARCHIVE` blocked with `409` if `ACTIVE` or active `use_rules=True` job exists). <!-- [26-11-28] -->
-- **`DetectionJobStatus`:** `PENDING → RUNNING → COMPLETED | FAILED | CANCELLED` (terminal immutable).
+- **`RuleStatus`:** `DRAFT ↔ ACTIVE ↔ INACTIVE`; `DRAFT | INACTIVE ↔ ARCHIVED` via `POST /v1/rules/{id}/{archive,unarchive}` (`rule:archive`; legacy `DELETE /v1/rules/{id}` removed). Saves/restores `archived_from_status` (legacy `NULL` → `INACTIVE`), read-only while `ARCHIVED`, hidden from default list (`include_archived=false`); archiving blocked `409` if `ACTIVE` or active `use_rules=True` job exists. <!-- [26-11-29] -->
+- **`DetectionJobStatus`:** `PENDING → RUNNING → COMPLETED | FAILED | CANCELLED` (immutable execution/audit history; `start_detection_job` rejects archived `Project`, `Dataset`, or `ModelVersion` with `409`/`400`). <!-- [26-11-29] -->
 
 ## 5. Known traps & code / spec map
 - Legacy `Deployment` / `Pipeline` flows (`online_inference`, `batch_inference`) still exist next to the current `start_detection_job` flow; `DetectionJob.deployment_id` temporarily stores `model_version_id`.

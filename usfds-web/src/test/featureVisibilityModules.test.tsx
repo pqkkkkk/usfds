@@ -473,20 +473,20 @@ describe('M5 Domain Modules Feature Visibility', () => {
 			);
 		};
 
-		// 1. data_scientist with OWN on mutate/delete/deploy, PROJECT on read/dry_run
+		// 1. data_scientist with OWN on mutate/archive/deploy, PROJECT on read/dry_run
 		setupRole('data_scientist', {
 			'project:read': ['PROJECT'],
 			'dataset:read': ['PROJECT'],
 			'dataset:create': ['OWN'],
 			'dataset:update': ['OWN'],
-			'dataset:delete': ['OWN'],
+			'dataset:archive': ['OWN'],
 			'model:read': ['PROJECT'],
 			'training:read': ['PROJECT'],
 			'deployment:deploy': ['OWN'],
 			'rule:read': ['PROJECT'],
 			'rule:create': ['OWN'],
 			'rule:update': ['OWN'],
-			'rule:delete': ['OWN'],
+			'rule:archive': ['OWN'],
 			'rule:deploy': ['OWN'],
 			'rule:undeploy': ['OWN'],
 			'rule:dry_run': ['PROJECT'],
@@ -496,7 +496,7 @@ describe('M5 Domain Modules Feature Visibility', () => {
 		const dsRender = renderWithProviders(<DatasetHubView />);
 		await waitFor(() => expect(screen.getByText('own_tx.csv')).toBeInTheDocument());
 		expect(screen.getByText('other_tx.csv')).toBeInTheDocument();
-		expect(screen.getAllByTitle('Xóa tập dữ liệu')).toHaveLength(1);
+		expect(screen.getAllByTitle('Lưu trữ tập dữ liệu')).toHaveLength(1);
 		dsRender.unmount();
 
 		const ruleRender = renderWithProviders(<RuleCatalogView />);
@@ -514,24 +514,24 @@ describe('M5 Domain Modules Feature Visibility', () => {
 		await waitFor(() => expect(screen.getAllByText('Activate')).toHaveLength(1));
 		modelRender.unmount();
 
-		// 2. project_admin with PROJECT scope on delete/deploy sees actions on BOTH rows
+		// 2. project_admin with PROJECT scope on archive/deploy sees actions on BOTH rows
 		setupRole('project_admin', {
 			'project:read': ['PROJECT'],
 			'dataset:read': ['PROJECT'],
-			'dataset:delete': ['PROJECT'],
+			'dataset:archive': ['PROJECT'],
 			'model:read': ['PROJECT'],
 			'training:read': ['PROJECT'],
 			'deployment:deploy': ['PROJECT'],
 			'rule:read': ['PROJECT'],
 			'rule:deploy': ['PROJECT'],
 			'rule:undeploy': ['PROJECT'],
-			'rule:delete': ['PROJECT'],
+			'rule:archive': ['PROJECT'],
 		});
 		mockTwoRecords();
 
 		const paDsRender = renderWithProviders(<DatasetHubView />);
 		await waitFor(() => expect(screen.getByText('own_tx.csv')).toBeInTheDocument());
-		expect(screen.getAllByTitle('Xóa tập dữ liệu')).toHaveLength(2);
+		expect(screen.getAllByTitle('Lưu trữ tập dữ liệu')).toHaveLength(2);
 		paDsRender.unmount();
 
 		const paRuleRender = renderWithProviders(<RuleCatalogView />);

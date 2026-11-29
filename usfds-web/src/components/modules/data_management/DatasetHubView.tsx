@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import {
   Database,
   Search,
-  Trash2,
+  Archive,
+  ArchiveRestore,
   RefreshCw,
   Plus,
   CheckCircle2,
@@ -13,32 +14,40 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
+import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import { ImportDatasetModal } from './ImportDatasetModal';
 import { useDatasetList } from '../../../hooks/useDatasetList';
 import { useProject } from '../../../hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
-import type { DatasetDetailResponse } from '../../../types/dataset';
+import type { DatasetDetailResponse, DatasetResponse } from '../../../types/dataset';
 
 export const DatasetHubView = () => {
   const navigate = useNavigate();
-  const { currentProjectId } = useProject();
+  const { currentProject, currentProjectId } = useProject();
   const { features, canAccessRecord } = useActorContext(currentProjectId);
-  const canCreateDataset = features.createDataset.allowed;
+  const isProjectArchived = currentProject?.status === 'ARCHIVED';
+  const canCreateDataset = features.createDataset.allowed && !isProjectArchived;
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [archivingDataset, setArchivingDataset] = useState<DatasetResponse | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const {
     datasets: filteredDatasets,
     isLoading,
+    isArchiving,
     searchQuery,
     setSearchQuery,
     selectedStageTab,
     setSelectedStageTab,
+    includeArchived,
+    setIncludeArchived,
     selectedIds,
     isAllSelected,
     metrics,
     toggleSelectRow,
     toggleSelectAll,
-    deleteDataset,
+    archiveDataset,
+    unarchiveDataset,
     refetch,
     hasNextPage,
     isFetchingNextPage,
@@ -48,6 +57,27 @@ export const DatasetHubView = () => {
   const handleImportSuccess = (detail: DatasetDetailResponse) => {
     refetch();
     navigate(`/datasets/${detail.dataset.dataset_id}`);
+  };
+
+  const handleConfirmArchive = async () => {
+    if (!archivingDataset) return;
+    setActionError(null);
+    try {
+      await archiveDataset(archivingDataset.dataset_id);
+      setArchivingDataset(null);
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể lưu trữ tập dữ liệu.');
+      setArchivingDataset(null);
+    }
+  };
+
+  const handleUnarchive = async (datasetId: string) => {
+    setActionError(null);
+    try {
+      await unarchiveDataset(datasetId);
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể khôi phục tập dữ liệu.');
+    }
   };
 
   return (
@@ -83,6 +113,24 @@ export const DatasetHubView = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        {actionError && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-[11px] text-rose-300 hover:text-slate-100 underline"
+            >
+              Đóng
+            </button>
+          </div>
+        )}
         {/* KPI Metrics Summary */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* Card 1: Total Datasets */}
@@ -180,16 +228,28 @@ export const DatasetHubView = () => {
             </button>
           </div>
 
-          {/* Search Box */}
-          <div className="relative w-full md:w-80">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3" />
-            <input
-              type="text"
-              placeholder="Tìm kiếm tập dữ liệu theo tên, mô tả..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-dark-900 border border-dark-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-brand-500"
-            />
+          {/* Toggle & Search Box */}
+          <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+            <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-dark-900 border border-dark-800 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(e) => setIncludeArchived(e.target.checked)}
+                className="rounded border-dark-700 text-amber-500 focus:ring-amber-500"
+              />
+              <span>Hiển thị đã lưu trữ</span>
+            </label>
+
+            <div className="relative flex-1 md:w-80">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3" />
+              <input
+                type="text"
+                placeholder="Tìm kiếm tập dữ liệu theo tên, mô tả..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 bg-dark-900 border border-dark-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-brand-500"
+              />
+            </div>
           </div>
         </div>
 
@@ -251,8 +311,16 @@ export const DatasetHubView = () => {
                         {/* Tên Dataset & Description */}
                         <td className="py-3.5 px-4">
                           <div className="space-y-0.5">
-                            <div className="font-bold text-slate-100 font-mono group-hover:text-brand-300 transition">
-                              {dataset.dataset_name}
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-100 font-mono group-hover:text-brand-300 transition">
+                                {dataset.dataset_name}
+                              </span>
+                              {dataset.status === 'ARCHIVED' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  <Archive className="w-3 h-3 text-amber-400" />
+                                  Đã lưu trữ
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-slate-400 line-clamp-1">
                               {dataset.display_name || dataset.description || 'Chưa có mô tả'}
@@ -333,15 +401,32 @@ export const DatasetHubView = () => {
                               <ArrowRight className="w-3 h-3" />
                             </button>
 
-                            {/* Delete Button */}
-                            {canAccessRecord('deleteDataset', dataset.user_id) && (
-                              <button
-                                onClick={(e) => deleteDataset(dataset.dataset_id, e)}
-                                title="Xóa tập dữ liệu"
-                                className="p-1.5 rounded-lg bg-dark-800 hover:bg-rose-500/20 border border-dark-700 text-slate-400 hover:text-rose-400 transition"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                            {/* Archive / Restore Button */}
+                            {canAccessRecord('archiveDataset', dataset.user_id) && !isProjectArchived && (
+                              dataset.status === 'ARCHIVED' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUnarchive(dataset.dataset_id)}
+                                  title="Khôi phục tập dữ liệu"
+                                  aria-label={`Khôi phục ${dataset.dataset_name}`}
+                                  className="p-1.5 rounded-lg bg-dark-800 hover:bg-emerald-500/20 border border-dark-700 text-slate-400 hover:text-emerald-300 transition"
+                                >
+                                  <ArchiveRestore className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActionError(null);
+                                    setArchivingDataset(dataset);
+                                  }}
+                                  title="Lưu trữ tập dữ liệu"
+                                  aria-label={`Lưu trữ ${dataset.dataset_name}`}
+                                  className="p-1.5 rounded-lg bg-dark-800 hover:bg-amber-500/20 border border-dark-700 text-slate-400 hover:text-amber-300 transition"
+                                >
+                                  <Archive className="w-3.5 h-3.5" />
+                                </button>
+                              )
                             )}
                           </div>
                         </td>
@@ -373,6 +458,20 @@ export const DatasetHubView = () => {
         onClose={() => setIsImportModalOpen(false)}
         onSuccess={handleImportSuccess}
         defaultProjectId={currentProjectId}
+      />
+
+      {/* Confirm Archive Dataset Modal */}
+      <ArchiveConfirmModal
+        isOpen={Boolean(archivingDataset)}
+        title="Lưu trữ tập dữ liệu"
+        description={
+          archivingDataset
+            ? `Bạn có chắc muốn lưu trữ tập dữ liệu "${archivingDataset.dataset_name}"? Toàn bộ artifact và tệp dữ liệu trên storage sẽ được giữ nguyên để truy vết lịch sử và có thể khôi phục sau.`
+            : ''
+        }
+        isSubmitting={isArchiving}
+        onConfirm={handleConfirmArchive}
+        onCancel={() => setArchivingDataset(null)}
       />
     </div>
   );

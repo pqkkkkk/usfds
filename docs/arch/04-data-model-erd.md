@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. -->
+<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -39,6 +39,7 @@ erDiagram
         string project_id PK
         string user_id FK
         string status "ACTIVE | ARCHIVED"
+        datetime archived_at "nullable"
         json raw_schema "locked by ingestion"
     }
     project_members {
@@ -72,6 +73,8 @@ erDiagram
         string dataset_id PK
         string project_id FK
         string user_id FK "UQ(project_id, dataset_name)"
+        string status "ACTIVE | ARCHIVED"
+        datetime archived_at "nullable"
     }
     dataset_artifacts {
         string artifact_id PK
@@ -85,11 +88,15 @@ erDiagram
         string feature_id PK
         string project_id FK "UQ(project_id, feature_key)"
         string user_id FK "set null"
-        string status
+        string status "DRAFT | ACTIVE | ARCHIVED"
+        string archived_from_status "nullable"
+        datetime archived_at "nullable"
     }
     feature_sets {
         string feature_set_id PK
         string project_id FK "UQ(project_id, set_key)"
+        string status "ACTIVE | ARCHIVED"
+        datetime archived_at "nullable"
     }
     dataset_artifact_features {
         string artifact_id PK
@@ -123,6 +130,8 @@ erDiagram
         string model_id PK
         string project_id FK
         string user_id FK
+        string status "ACTIVE | ARCHIVED"
+        datetime archived_at "nullable"
     }
     model_versions {
         string version_id PK
@@ -131,6 +140,8 @@ erDiagram
         string user_id FK
         string semver "v1, v2 ... UQ(project_id, model_id, semver)"
         string status "ModelVersionStatus"
+        string archived_from_status "nullable"
+        datetime archived_at "nullable"
         string artifact_uri "C3"
     }
     training_runs {
@@ -164,7 +175,9 @@ erDiagram
         string rule_id PK
         string project_id FK "UQ(project_id, rule_code)"
         string user_id FK
-        string status "DRAFT | ACTIVE | INACTIVE | ARCHIVED" <!-- [26-11-28] -->
+        string status "DRAFT | ACTIVE | INACTIVE | ARCHIVED"
+        string archived_from_status "nullable"
+        datetime archived_at "nullable"
     }
     rule_versions {
         string rule_version_id PK

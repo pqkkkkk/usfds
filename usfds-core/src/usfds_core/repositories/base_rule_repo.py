@@ -24,8 +24,12 @@ class IRuleRepository(ABC):
         pass
 
     @abstractmethod
-    def list_by_project(self, project_id: UUID) -> List[Rule]:
-        """List all rules for a given project."""
+    def list_by_project(
+        self,
+        project_id: UUID,
+        include_archived: bool = False,
+    ) -> List[Rule]:
+        """List rules for a given project (hides ARCHIVED by default)."""
         pass
 
     @abstractmethod

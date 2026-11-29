@@ -16,6 +16,7 @@ import type {
 export interface ListFeaturesParams {
 	megafamily?: string;
 	include_builtin?: boolean;
+	include_archived?: boolean;
 	status?: string;
 	origin?: 'BUILTIN' | 'CUSTOM';
 	search?: string;
@@ -25,6 +26,8 @@ export interface ListFeaturesParams {
 
 export interface ListFeatureSetsParams {
 	include_builtin?: boolean;
+	include_archived?: boolean;
+	status?: string;
 	search?: string;
 	limit?: number;
 	cursor?: string;
@@ -71,8 +74,14 @@ export const featureApi = {
 		});
 	},
 
-	deleteFeature: async (featureId: string, projectId: string): Promise<ApiResponse<boolean>> => {
-		return apiClient.delete<boolean>(`/v1/features/${featureId}`, {
+	archiveFeature: async (featureId: string, projectId: string): Promise<ApiResponse<FeatureResponse>> => {
+		return apiClient.post<FeatureResponse>(`/v1/features/${featureId}/archive`, undefined, {
+			project_id: projectId,
+		});
+	},
+
+	unarchiveFeature: async (featureId: string, projectId: string): Promise<ApiResponse<FeatureResponse>> => {
+		return apiClient.post<FeatureResponse>(`/v1/features/${featureId}/unarchive`, undefined, {
 			project_id: projectId,
 		});
 	},
@@ -115,8 +124,14 @@ export const featureApi = {
 		});
 	},
 
-	deleteFeatureSet: async (featureSetId: string, projectId: string): Promise<ApiResponse<boolean>> => {
-		return apiClient.delete<boolean>(`/v1/feature-sets/${featureSetId}`, {
+	archiveFeatureSet: async (featureSetId: string, projectId: string): Promise<ApiResponse<FeatureSetResponse>> => {
+		return apiClient.post<FeatureSetResponse>(`/v1/feature-sets/${featureSetId}/archive`, undefined, {
+			project_id: projectId,
+		});
+	},
+
+	unarchiveFeatureSet: async (featureSetId: string, projectId: string): Promise<ApiResponse<FeatureSetResponse>> => {
+		return apiClient.post<FeatureSetResponse>(`/v1/feature-sets/${featureSetId}/unarchive`, undefined, {
 			project_id: projectId,
 		});
 	},

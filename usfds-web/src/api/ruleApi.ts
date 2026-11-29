@@ -20,11 +20,12 @@ export const ruleApi = {
 	listRules: async (
 		projectId: string,
 		status?: RuleStatus,
-		pagination?: { limit?: number; cursor?: string }
+		pagination?: { limit?: number; cursor?: string; includeArchived?: boolean }
 	): Promise<ApiResponse<CursorPage<RuleResponse>>> => {
 		return apiClient.get<CursorPage<RuleResponse>>('/v1/rules', {
 			project_id: projectId,
 			...(status ? { status } : {}),
+			...(pagination?.includeArchived ? { include_archived: true } : {}),
 			limit: pagination?.limit,
 			cursor: pagination?.cursor,
 		});
@@ -82,10 +83,21 @@ export const ruleApi = {
 	},
 
 	/**
-	 * Delete a rule and all its versions (SUC-18)
+	 * Archive a rule (preserves archived_from_status)
 	 */
-	deleteRule: async (ruleId: string): Promise<ApiResponse<boolean>> => {
-		return apiClient.delete<boolean>(`/v1/rules/${ruleId}`);
+	archiveRule: async (ruleId: string, projectId: string): Promise<ApiResponse<RuleResponse>> => {
+		return apiClient.post<RuleResponse>(`/v1/rules/${ruleId}/archive`, undefined, {
+			project_id: projectId,
+		});
+	},
+
+	/**
+	 * Restore an archived rule back to its previous status
+	 */
+	unarchiveRule: async (ruleId: string, projectId: string): Promise<ApiResponse<RuleResponse>> => {
+		return apiClient.post<RuleResponse>(`/v1/rules/${ruleId}/unarchive`, undefined, {
+			project_id: projectId,
+		});
 	},
 
 	/**

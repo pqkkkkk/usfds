@@ -55,3 +55,183 @@ def test_non_retryable_errors_cover_deterministic_failures():
 	"""INV-008 / ISS-021: Deterministic input/business errors must never be retried by BullMQ."""
 	for err_type in (ValueError, LookupError, FileNotFoundError, TypeError, MemoryError):
 		assert err_type in NON_RETRYABLE_ERRORS
+
+
+def test_worker_failed_listener_syncs_terminal_stalled_run_and_ignores_retry(
+	session_factory,
+	local_storage,
+):
+	"""ISS-061: BullMQ 'failed' listener ignores non-terminal retries and non-async jobs, and marks PENDING/RUNNING TrainingRun & DetectionJob FAILED on terminal failure."""
+	import asyncio
+	from types import SimpleNamespace
+	from uuid import uuid4
+
+	from bullmq import UnrecoverableError
+
+	from usfds_core.domain.entities.detection import DetectionJob
+	from usfds_core.domain.entities.enums import DetectionJobStatus, TrainingRunStatus
+	from usfds_core.domain.entities.model import Model, TrainingRun
+	from usfds_core.domain.entities.system import Project, User
+	from usfds_infra.database import (
+		SqlUserRepository,
+		SqliteDetectionJobRepository,
+		SqliteModelRepository,
+		SqliteProjectRepository,
+		SqliteTrainingRunRepository,
+	)
+	from usfds_infra.job_queue import (
+		JOB_BATCH_INFERENCE,
+		JOB_PLUGIN_DRY_RUN,
+		JOB_RULE_BACKTEST,
+		JOB_TRAINING_RUN,
+	)
+	from usfds_worker.handlers import WorkerContext
+	from usfds_worker.main import _make_failed_listener
+
+	ctx = WorkerContext(session_factory=session_factory, storage=local_storage)
+
+	# Seed a RUNNING TrainingRun, a COMPLETED TrainingRun, and a RUNNING DetectionJob
+	project_id = uuid4()
+	user_id = uuid4()
+	model_id = uuid4()
+	running_run_id = uuid4()
+	completed_run_id = uuid4()
+	running_job_id = uuid4()
+
+	with session_factory() as session:
+		SqlUserRepository(session).save(
+			User(user_id=user_id, username="stall_tester", email="stall@test.local", password_hash="x")
+		)
+		SqliteProjectRepository(session).save(
+			Project(project_id=project_id, user_id=user_id, project_name="Stall Sync Proj")
+		)
+		SqliteModelRepository(session).save(
+			Model(model_id=model_id, project_id=project_id, user_id=user_id, model_name="xgboost")
+		)
+		run_repo = SqliteTrainingRunRepository(session)
+		run_repo.save(
+			TrainingRun(
+				run_id=running_run_id,
+				project_id=project_id,
+				user_id=user_id,
+				model_id=model_id,
+				run_name="stalled-run",
+				status=TrainingRunStatus.RUNNING,
+			)
+		)
+		run_repo.save(
+			TrainingRun(
+				run_id=completed_run_id,
+				project_id=project_id,
+				user_id=user_id,
+				model_id=model_id,
+				run_name="already-completed",
+				status=TrainingRunStatus.COMPLETED,
+			)
+		)
+		SqliteDetectionJobRepository(session).save(
+			DetectionJob(
+				job_id=running_job_id,
+				project_id=project_id,
+				user_id=user_id,
+				input_path="datasets/in.parquet",
+				status=DetectionJobStatus.RUNNING,
+			)
+		)
+		session.commit()
+
+	async def _exercise():
+		pending_tasks: set[asyncio.Task] = set()
+		listener = _make_failed_listener(ctx, pending_tasks)
+
+		# 1. Intermediate retry (not terminal: deferredFailure=None, finishedOn=None, normal RuntimeError) -> MUST be ignored
+		retry_job = SimpleNamespace(
+			id=str(running_run_id),
+			name=JOB_TRAINING_RUN,
+			data={"run_id": str(running_run_id)},
+			deferredFailure=None,
+			finishedOn=None,
+			failedReason="transient network error",
+		)
+		listener(retry_job, RuntimeError("transient network error"))
+		if pending_tasks:
+			await asyncio.gather(*list(pending_tasks))
+		with session_factory() as session:
+			run = SqliteTrainingRunRepository(session).get_by_id(running_run_id)
+			assert run is not None and run.status == TrainingRunStatus.RUNNING
+
+		# 2. Non-tracked synchronous jobs on the same queues (plugin_dry_run / rule_backtest) -> MUST be ignored
+		for ignored_name in (JOB_PLUGIN_DRY_RUN, JOB_RULE_BACKTEST):
+			ignored_job = SimpleNamespace(
+				id=str(running_run_id),
+				name=ignored_name,
+				data={"run_id": str(running_run_id), "job_id": str(running_job_id)},
+				deferredFailure="job stalled more than allowable limit",
+				finishedOn=1700000000000,
+				failedReason="job stalled more than allowable limit",
+			)
+			listener(ignored_job, UnrecoverableError("job stalled more than allowable limit"))
+		if pending_tasks:
+			await asyncio.gather(*list(pending_tasks))
+		with session_factory() as session:
+			run = SqliteTrainingRunRepository(session).get_by_id(running_run_id)
+			det = SqliteDetectionJobRepository(session).get_by_id(running_job_id)
+			assert run is not None and run.status == TrainingRunStatus.RUNNING
+			assert det is not None and det.status == DetectionJobStatus.RUNNING
+
+		# 3. Already-terminal DB run (COMPLETED) -> MUST NOT be overwritten to FAILED
+		completed_job = SimpleNamespace(
+			id=str(completed_run_id),
+			name=JOB_TRAINING_RUN,
+			data={"run_id": str(completed_run_id)},
+			deferredFailure="job stalled more than allowable limit",
+			finishedOn=1700000000000,
+			failedReason="job stalled more than allowable limit",
+		)
+		listener(completed_job, UnrecoverableError("job stalled more than allowable limit"))
+		if pending_tasks:
+			await asyncio.gather(*list(pending_tasks))
+		with session_factory() as session:
+			run = SqliteTrainingRunRepository(session).get_by_id(completed_run_id)
+			assert run is not None and run.status == TrainingRunStatus.COMPLETED
+
+		# 4. Terminal stalled failure on RUNNING TrainingRun -> MUST mark DB FAILED with error message
+		stalled_run_job = SimpleNamespace(
+			id=str(running_run_id),
+			name=JOB_TRAINING_RUN,
+			data={"run_id": str(running_run_id)},
+			deferredFailure="job stalled more than allowable limit",
+			finishedOn=1700000000000,
+			failedReason="job stalled more than allowable limit",
+		)
+		listener(stalled_run_job, UnrecoverableError("job stalled more than allowable limit"))
+
+		# 5. Terminal failure (finishedOn set) on RUNNING DetectionJob -> MUST mark DB FAILED
+		failed_det_job = SimpleNamespace(
+			id=str(running_job_id),
+			name=JOB_BATCH_INFERENCE,
+			data={"job_id": str(running_job_id)},
+			deferredFailure=None,
+			finishedOn=1700000000001,
+			failedReason="Worker OOM killed",
+		)
+		listener(failed_det_job, RuntimeError("Worker OOM killed"))
+
+		assert len(pending_tasks) == 2
+		await asyncio.gather(*list(pending_tasks))
+		assert len(pending_tasks) == 0
+
+	asyncio.run(_exercise())
+
+	with session_factory() as session:
+		run = SqliteTrainingRunRepository(session).get_by_id(running_run_id)
+		assert run is not None
+		assert run.status == TrainingRunStatus.FAILED
+		assert "stalled" in (run.error_message or "")
+		assert run.completed_at is not None
+
+		det = SqliteDetectionJobRepository(session).get_by_id(running_job_id)
+		assert det is not None
+		assert det.status == DetectionJobStatus.FAILED
+		assert "Worker OOM killed" in (det.error_message or "")
+		assert det.completed_at is not None

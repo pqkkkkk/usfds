@@ -2,6 +2,7 @@ import { apiClient } from './client';
 import { storageApi, type PresignedDownloadUrlResponse } from './storageApi';
 import type {
   DatasetResponse,
+  DatasetStatus,
   DatasetDetailResponse,
   DatasetArtifactResponse,
   ImportDatasetRequest,
@@ -13,16 +14,18 @@ import type { ApiResponse, CursorPage } from '@/types';
 
 export const datasetApi = {
   /**
-   * Lấy danh sách dataset (tùy chọn lọc theo projectId, search, limit, cursor)
+   * Lấy danh sách dataset (tùy chọn lọc theo projectId, search, includeArchived, status, limit, cursor)
    */
   listDatasets: async (
     projectId: string,
     search?: string,
-    pagination?: { limit?: number; cursor?: string }
+    pagination?: { limit?: number; cursor?: string; includeArchived?: boolean; status?: DatasetStatus }
   ): Promise<ApiResponse<CursorPage<DatasetResponse>>> => {
     return apiClient.get<CursorPage<DatasetResponse>>('/v1/datasets', {
       project_id: projectId,
       search: search,
+      ...(pagination?.status ? { status: pagination.status } : {}),
+      ...(pagination?.includeArchived ? { include_archived: true } : {}),
       limit: pagination?.limit,
       cursor: pagination?.cursor,
     });
@@ -48,10 +51,21 @@ export const datasetApi = {
   },
 
   /**
-   * Xóa dataset cùng toàn bộ artifacts liên quan
+   * Lưu trữ dataset (chuyển sang trạng thái ARCHIVED, giữ nguyên artifacts trên storage)
    */
-  deleteDataset: async (datasetId: string): Promise<ApiResponse<null>> => {
-    return apiClient.delete<null>(`/v1/datasets/${datasetId}`);
+  archiveDataset: async (datasetId: string, projectId: string): Promise<ApiResponse<DatasetResponse>> => {
+    return apiClient.post<DatasetResponse>(`/v1/datasets/${datasetId}/archive`, undefined, {
+      project_id: projectId,
+    });
+  },
+
+  /**
+   * Khôi phục dataset đã lưu trữ về trạng thái ACTIVE
+   */
+  unarchiveDataset: async (datasetId: string, projectId: string): Promise<ApiResponse<DatasetResponse>> => {
+    return apiClient.post<DatasetResponse>(`/v1/datasets/${datasetId}/unarchive`, undefined, {
+      project_id: projectId,
+    });
   },
 
   /**

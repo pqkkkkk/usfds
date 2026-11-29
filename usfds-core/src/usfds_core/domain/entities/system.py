@@ -28,6 +28,7 @@ class Project:
     project_id: UUID = field(default_factory=uuid4)
     description: Optional[str] = None
     status: Union[ProjectStatus, str] = ProjectStatus.ACTIVE
+    archived_at: Optional[datetime] = None
     base_dataset_id: Optional[UUID] = None
     raw_schema: Optional[Dict[str, Any]] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Layers, Plus, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Layers, Plus } from 'lucide-react';
+import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import type {
 	CreateFeatureSetRequest,
 	FeatureResponse,
@@ -17,10 +18,13 @@ interface FeatureSetsTabProps {
 	hasMoreFeatures?: boolean;
 	isFetchingMoreFeatures?: boolean;
 	onLoadMoreFeatures?: () => void;
+	includeArchived?: boolean;
+	onIncludeArchivedChange?: (val: boolean) => void;
 	canCreate: boolean;
-	canDeleteSet: (fs: FeatureSetResponse) => boolean;
+	canArchiveSet: (fs: FeatureSetResponse) => boolean;
 	onCreateSet: (payload: CreateFeatureSetRequest) => Promise<void>;
-	onDeleteSet: (featureSetId: string) => Promise<void>;
+	onArchiveSet: (featureSetId: string) => Promise<void>;
+	onUnarchiveSet: (featureSetId: string) => Promise<void>;
 }
 
 export function FeatureSetsTab({
@@ -34,10 +38,13 @@ export function FeatureSetsTab({
 	hasMoreFeatures = false,
 	isFetchingMoreFeatures = false,
 	onLoadMoreFeatures,
+	includeArchived = false,
+	onIncludeArchivedChange,
 	canCreate,
-	canDeleteSet,
+	canArchiveSet,
 	onCreateSet,
-	onDeleteSet,
+	onArchiveSet,
+	onUnarchiveSet,
 }: FeatureSetsTabProps) {
 	const [showCreateForm, setShowCreateForm] = useState(false);
 	const [setKey, setSetKey] = useState('');
@@ -46,6 +53,8 @@ export function FeatureSetsTab({
 	const [description, setDescription] = useState('');
 	const [selectedFeatureIds, setSelectedFeatureIds] = useState<string[]>([]);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
+	const [archivingSet, setArchivingSet] = useState<FeatureSetResponse | null>(null);
+	const [isArchiving, setIsArchiving] = useState(false);
 
 	const featureById = useMemo(() => {
 		const map = new Map<string, FeatureResponse>();
@@ -54,6 +63,11 @@ export function FeatureSetsTab({
 		}
 		return map;
 	}, [features]);
+
+	const selectableFeatures = useMemo(
+		() => features.filter((f) => f.status !== 'ARCHIVED'),
+		[features]
+	);
 
 	const toggleFeatureId = (featureId: string) => {
 		setSelectedFeatureIds((prev) =>
@@ -98,17 +112,46 @@ export function FeatureSetsTab({
 						Gồm 5 gói chuẩn hệ thống và các gói tùy chỉnh cho dự án hiện tại.
 					</p>
 				</div>
-				{canCreate && (
+				<div className="flex items-center gap-2.5">
+					{onIncludeArchivedChange && (
+						<label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-dark-900 border border-dark-800 text-xs text-slate-300 cursor-pointer select-none">
+							<input
+								type="checkbox"
+								checked={includeArchived}
+								onChange={(e) => onIncludeArchivedChange(e.target.checked)}
+								className="rounded border-dark-700 text-amber-500 focus:ring-amber-500"
+							/>
+							<span>Hiển thị đã lưu trữ</span>
+						</label>
+					)}
+					{canCreate && (
+						<button
+							type="button"
+							onClick={() => setShowCreateForm((v) => !v)}
+							className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs font-medium text-white inline-flex items-center gap-1.5 transition"
+						>
+							<Plus className="w-3.5 h-3.5" />
+							<span>{showCreateForm ? 'Đóng biểu mẫu' : 'Tạo gói đặc trưng'}</span>
+						</button>
+					)}
+				</div>
+			</div>
+
+			{errorMsg && (
+				<div
+					role="alert"
+					className="flex items-center justify-between gap-2 text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2.5"
+				>
+					<span>{errorMsg}</span>
 					<button
 						type="button"
-						onClick={() => setShowCreateForm((v) => !v)}
-						className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs font-medium text-white inline-flex items-center gap-1.5 transition"
+						onClick={() => setErrorMsg(null)}
+						className="text-[11px] text-rose-300 hover:text-slate-100 underline shrink-0"
 					>
-						<Plus className="w-3.5 h-3.5" />
-						<span>{showCreateForm ? 'Đóng biểu mẫu' : 'Tạo gói đặc trưng'}</span>
+						Đóng
 					</button>
-				)}
-			</div>
+				</div>
+			)}
 
 			{showCreateForm && canCreate && (
 				<form
@@ -164,7 +207,7 @@ export function FeatureSetsTab({
 							Chọn đặc trưng trong gói ({selectedFeatureIds.length} đã chọn)
 						</label>
 						<div className="max-h-40 overflow-y-auto bg-dark-950 border border-dark-800 rounded-lg p-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
-							{features.map((f) => (
+							{selectableFeatures.map((f) => (
 								<label
 									key={f.feature_id}
 									className="flex items-center gap-2 px-2 py-1 rounded hover:bg-dark-900 text-xs text-slate-300 cursor-pointer"
@@ -191,12 +234,6 @@ export function FeatureSetsTab({
 							</div>
 						)}
 					</div>
-
-					{errorMsg && (
-						<div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2">
-							{errorMsg}
-						</div>
-					)}
 
 					<div className="flex justify-end">
 						<button
@@ -239,18 +276,45 @@ export function FeatureSetsTab({
 										>
 											{fs.is_builtin ? 'Built-in' : 'Custom'}
 										</span>
+										{fs.status === 'ARCHIVED' && (
+											<span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">
+												<Archive className="w-3 h-3" />
+												<span>Đã lưu trữ</span>
+											</span>
+										)}
 									</div>
 									<h4 className="text-sm font-medium text-slate-200 mt-1">{fs.name}</h4>
 								</div>
-								{!fs.is_builtin && canDeleteSet(fs) && (
-									<button
-										type="button"
-										onClick={() => void onDeleteSet(fs.feature_set_id)}
-										className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30"
-										title="Xóa gói đặc trưng"
-									>
-										<Trash2 className="w-3.5 h-3.5" />
-									</button>
+								{!fs.is_builtin && canArchiveSet(fs) && (
+									fs.status === 'ARCHIVED' ? (
+										<button
+											type="button"
+											onClick={async () => {
+												setErrorMsg(null);
+												try {
+													await onUnarchiveSet(fs.feature_set_id);
+												} catch (err) {
+													setErrorMsg(err instanceof Error ? err.message : 'Khôi phục gói đặc trưng thất bại.');
+												}
+											}}
+											className="p-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+											title="Khôi phục gói đặc trưng"
+										>
+											<ArchiveRestore className="w-3.5 h-3.5" />
+										</button>
+									) : (
+										<button
+											type="button"
+											onClick={() => {
+												setErrorMsg(null);
+												setArchivingSet(fs);
+											}}
+											className="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30"
+											title="Lưu trữ gói đặc trưng"
+										>
+											<Archive className="w-3.5 h-3.5" />
+										</button>
+									)
 								)}
 							</div>
 
@@ -287,6 +351,32 @@ export function FeatureSetsTab({
 					</button>
 				</div>
 			)}
+
+			<ArchiveConfirmModal
+				isOpen={Boolean(archivingSet)}
+				title="Lưu trữ gói đặc trưng"
+				description={
+					archivingSet
+						? `Bạn có chắc muốn lưu trữ gói đặc trưng "${archivingSet.name}" (${archivingSet.set_key})? Gói sẽ chuyển sang trạng thái Đã lưu trữ và có thể khôi phục sau.`
+						: ''
+				}
+				isSubmitting={isArchiving}
+				onConfirm={async () => {
+					if (!archivingSet) return;
+					setIsArchiving(true);
+					setErrorMsg(null);
+					try {
+						await onArchiveSet(archivingSet.feature_set_id);
+						setArchivingSet(null);
+					} catch (err) {
+						setErrorMsg(err instanceof Error ? err.message : 'Lưu trữ gói đặc trưng thất bại.');
+						setArchivingSet(null);
+					} finally {
+						setIsArchiving(false);
+					}
+				}}
+				onCancel={() => setArchivingSet(null)}
+			/>
 		</div>
 	);
 }

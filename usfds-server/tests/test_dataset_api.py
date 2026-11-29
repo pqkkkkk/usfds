@@ -194,16 +194,17 @@ def test_end_to_end_data_management_pipeline():
         assert len(res_export.content) > 0
 
         # -------------------------------------------------------------
-        #  Delete dataset
+        #  Archive dataset (ISS-065: archive-only lifecycle)
         # -------------------------------------------------------------
-        res_del = client.delete(f"/api/v1/datasets/{dataset_id}")
-        assert res_del.status_code == 200
-        assert res_del.json()["success"] is True
+        res_arch = client.post(f"/api/v1/datasets/{dataset_id}/archive", params={"project_id": project_id})
+        assert res_arch.status_code == 200
+        assert res_arch.json()["success"] is True
+        assert res_arch.json()["data"]["status"] == "ARCHIVED"
+        assert res_arch.json()["data"]["archived_at"] is not None
 
         res_check = client.get(f"/api/v1/datasets/{dataset_id}", params={"project_id": project_id})
-        assert res_check.status_code == 404
-        assert res_check.json()["success"] is False
-        assert res_check.json()["statusCode"] == 404
+        assert res_check.status_code == 200
+        assert res_check.json()["data"]["dataset"]["status"] == "ARCHIVED"
 
 
 def test_import_dataset_from_presigned_s3_staging_key_copies_and_cleans_staging(monkeypatch):
@@ -372,9 +373,10 @@ def test_delete_dataset_removes_artifact_files_from_storage(client, server_sessi
 			)
 		)
 
-	res = client.delete(f"/api/v1/datasets/{dataset_id}")
+	res = client.post(f"/api/v1/datasets/{dataset_id}/archive", params={"project_id": str(project_id)})
 	assert res.status_code == 200, res.text
-	assert not full_file.exists()
+	assert res.json()["data"]["status"] == "ARCHIVED"
+	assert full_file.exists()
 
 
 def test_delete_dataset_used_by_active_training_run_returns_409(client, server_session_factory, server_settings):
@@ -424,7 +426,7 @@ def test_delete_dataset_used_by_active_training_run_returns_409(client, server_s
 		)
 		SqliteTrainingRunRepository(session).link_dataset(run.run_id, artifact_id)
 
-	res = client.delete(f"/api/v1/datasets/{dataset_id}")
+	res = client.post(f"/api/v1/datasets/{dataset_id}/archive", params={"project_id": str(project_id)})
 	assert res.status_code == 409, res.text
 	assert full_file.exists()
 
@@ -471,7 +473,7 @@ def test_delete_dataset_used_by_active_detection_job_returns_409(client, server_
 			)
 		)
 
-	res = client.delete(f"/api/v1/datasets/{dataset_id}")
+	res = client.post(f"/api/v1/datasets/{dataset_id}/archive", params={"project_id": str(project_id)})
 	assert res.status_code == 409, res.text
 	assert full_file.exists()
 
@@ -530,8 +532,9 @@ def test_delete_dataset_with_completed_jobs_succeeds(client, server_session_fact
 			)
 		)
 
-	res = client.delete(f"/api/v1/datasets/{dataset_id}")
+	res = client.post(f"/api/v1/datasets/{dataset_id}/archive", params={"project_id": str(project_id)})
 	assert res.status_code == 200, res.text
+	assert res.json()["data"]["status"] == "ARCHIVED"
 
 
 def test_export_dataset_api_streams_zip_and_presigned_upload_without_pandas(
@@ -793,4 +796,88 @@ def test_dataset_api_schema_mapping_explicit_label_value_mapping_queue_mode(clie
 	assert mapped_art["validation_report"]["label_value_mapping"] == {"fraud": 1, "legit": 0}
 	mapped_df = pd.read_parquet(Path(server_settings.storage_dir) / mapped_art["output_paths"]["mapped"])
 	assert mapped_df["label"].tolist() == [1, 0, 1, 0]
+
+
+def test_fe_endpoint_forwards_mapped_artifact_id_to_service(client_queue_mode, server_settings):
+	"""ISS-063 (M2): POST /api/v1/datasets/{id}/feature-engineering forwards mapped_artifact_id intact through FastAPI & queue payload."""
+	proj_res = client_queue_mode.post("/api/v1/projects", json={"project_name": "FE Branch Forward Proj"})
+	assert proj_res.status_code == 201, proj_res.text
+	project_id = proj_res.json()["data"]["project_id"]
+
+	csv_path = Path(server_settings.storage_dir) / "raw_fe_branches.csv"
+	csv_path.parent.mkdir(parents=True, exist_ok=True)
+	pd.DataFrame(
+		{
+			"tx_id": [f"TX_{i}" for i in range(10)],
+			"tx_time": [f"2026-01-04 10:{i:02d}:00" for i in range(10)],
+			"tx_amount": [float(100 + i * 25) for i in range(10)],
+			"cust_id": [f"U_{i % 3}" for i in range(10)],
+			"col_a": [f"A_{i}" for i in range(10)],
+			"col_b": [f"B_{i}" for i in range(10)],
+			"is_fraud": [i % 2 for i in range(10)],
+		}
+	).to_csv(csv_path, index=False)
+
+	res_imp = client_queue_mode.post(
+		"/api/v1/datasets/import",
+		json={"file_path": str(csv_path), "dataset_name": "ds_fe_branches", "project_id": project_id},
+	)
+	assert res_imp.status_code == 201, res_imp.text
+	ds_id = res_imp.json()["data"]["dataset"]["dataset_id"]
+
+	# Create MAPPED branch 1 (with col_a) and MAPPED branch 2 (with col_b)
+	map_1 = client_queue_mode.post(
+		f"/api/v1/datasets/{ds_id}/schema-mapping",
+		json={
+			"event_id_column": "tx_id",
+			"time_column": "tx_time",
+			"amount_column": "tx_amount",
+			"user_id_column": "cust_id",
+			"target_column": "is_fraud",
+			"optional_columns": {"col_a": "col_a"},
+		},
+	)
+	assert map_1.status_code == 201, map_1.text
+	mapped_1_id = map_1.json()["data"]["artifact_id"]
+
+	map_2 = client_queue_mode.post(
+		f"/api/v1/datasets/{ds_id}/schema-mapping",
+		json={
+			"event_id_column": "tx_id",
+			"time_column": "tx_time",
+			"amount_column": "tx_amount",
+			"user_id_column": "cust_id",
+			"target_column": "is_fraud",
+			"optional_columns": {"col_b": "col_b"},
+		},
+	)
+	assert map_2.status_code == 201, map_2.text
+	mapped_2_id = map_2.json()["data"]["artifact_id"]
+
+	# 1. Explicit mapped_artifact_id targeting branch 1 -> forwarded through queue & sets parent_artifact_id == mapped_1_id
+	fe_1 = client_queue_mode.post(
+		f"/api/v1/datasets/{ds_id}/feature-engineering",
+		json={"mapped_artifact_id": mapped_1_id, "split": {"test_size": 0.2}},
+	)
+	assert fe_1.status_code == 201, fe_1.text
+	fe_1_data = fe_1.json()["data"]
+	assert fe_1_data["parent_artifact_id"] == mapped_1_id
+	last_fe_job = client_queue_mode.job_queue.jobs[-1]
+	assert last_fe_job["data"]["config"]["mapped_artifact_id"] == mapped_1_id
+
+	# 2. Omitted mapped_artifact_id -> defaults to LATEST MAPPED (mapped_2_id)
+	fe_default = client_queue_mode.post(
+		f"/api/v1/datasets/{ds_id}/feature-engineering",
+		json={"split": {"test_size": 0.2}},
+	)
+	assert fe_default.status_code == 201, fe_default.text
+	assert fe_default.json()["data"]["parent_artifact_id"] == mapped_2_id
+
+	# 3. Non-existent mapped_artifact_id -> HTTP 400
+	fe_bad = client_queue_mode.post(
+		f"/api/v1/datasets/{ds_id}/feature-engineering",
+		json={"mapped_artifact_id": str(uuid4()), "split": {"test_size": 0.2}},
+	)
+	assert fe_bad.status_code == 400
+
 

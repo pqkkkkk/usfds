@@ -60,6 +60,8 @@ class RuleResponse(BaseModel):
     name: str
     description: str
     status: RuleStatus
+    archived_at: Optional[datetime] = None
+    archived_from_status: Optional[RuleStatus] = None
     current_version_id: Optional[UUID] = None
     current_version: Optional[RuleVersionResponse] = None
     created_by: Optional[str] = None

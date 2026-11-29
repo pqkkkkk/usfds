@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from usfds_core.domain.entities.enums import (
 	FeatureComputeKind,
 	FeatureMegafamily,
+	FeatureSetStatus,
 	FeatureStatus,
 	LogicalDataType,
 )
@@ -37,6 +38,7 @@ class SqlFeatureRepository(IFeatureRepository):
 	@staticmethod
 	def _to_entity(model: FeatureModel) -> Feature:
 		dep_ids = [UUID(d.depends_on_feature_id) for d in (model.dependencies or [])]
+		archived_from = FeatureStatus(model.archived_from_status) if model.archived_from_status else None
 		return Feature(
 			feature_id=UUID(model.feature_id),
 			project_id=UUID(model.project_id) if model.project_id else None,
@@ -54,6 +56,8 @@ class SqlFeatureRepository(IFeatureRepository):
 			required_inputs=list(model.required_inputs or []),
 			depends_on_feature_ids=dep_ids,
 			status=FeatureStatus(model.status),
+			archived_at=model.archived_at,
+			archived_from_status=archived_from,
 			created_by=model.created_by,
 			created_at=model.created_at,
 			updated_at=model.updated_at,
@@ -66,6 +70,13 @@ class SqlFeatureRepository(IFeatureRepository):
 		ck_str = feature.compute_kind.value if hasattr(feature.compute_kind, "value") else str(feature.compute_kind)
 		ot_str = feature.output_type.value if hasattr(feature.output_type, "value") else str(feature.output_type)
 		st_str = feature.status.value if hasattr(feature.status, "value") else str(feature.status)
+		af_str = (
+			feature.archived_from_status.value
+			if hasattr(feature.archived_from_status, "value")
+			else str(feature.archived_from_status)
+			if feature.archived_from_status is not None
+			else None
+		)
 
 		if model is None:
 			model = FeatureModel(
@@ -84,6 +95,8 @@ class SqlFeatureRepository(IFeatureRepository):
 				source_code=feature.source_code,
 				required_inputs=list(feature.required_inputs or []),
 				status=st_str,
+				archived_at=feature.archived_at,
+				archived_from_status=af_str,
 				created_by=feature.created_by,
 				created_at=feature.created_at or datetime.now(timezone.utc),
 				updated_at=feature.updated_at or datetime.now(timezone.utc),
@@ -101,6 +114,8 @@ class SqlFeatureRepository(IFeatureRepository):
 			model.source_code = feature.source_code
 			model.required_inputs = list(feature.required_inputs or [])
 			model.status = st_str
+			model.archived_at = feature.archived_at
+			model.archived_from_status = af_str
 			model.updated_at = datetime.now(timezone.utc)
 
 		self.session.flush()
@@ -142,6 +157,7 @@ class SqlFeatureRepository(IFeatureRepository):
 		include_builtin: bool = True,
 		megafamily: Optional[str] = None,
 		status: Optional[str] = None,
+		include_archived: bool = False,
 	) -> List[Feature]:
 		stmt = select(FeatureModel)
 		if project_id is None:
@@ -160,6 +176,8 @@ class SqlFeatureRepository(IFeatureRepository):
 			stmt = stmt.where(FeatureModel.megafamily == str(megafamily))
 		if status:
 			stmt = stmt.where(FeatureModel.status == str(status))
+		elif not include_archived:
+			stmt = stmt.where(FeatureModel.status != FeatureStatus.ARCHIVED.value)
 
 		rows = self.session.execute(stmt.order_by(FeatureModel.feature_key.asc())).scalars().all()
 		entities = [self._to_entity(r) for r in rows]
@@ -248,6 +266,7 @@ class SqlFeatureSetRepository(IFeatureSetRepository):
 	@staticmethod
 	def _to_entity(model: FeatureSetModel) -> FeatureSet:
 		ordered_items = sorted(model.items or [], key=lambda x: x.display_order)
+		status_val = FeatureSetStatus(model.status) if model.status else FeatureSetStatus.ACTIVE
 		return FeatureSet(
 			feature_set_id=UUID(model.feature_set_id),
 			project_id=UUID(model.project_id) if model.project_id else None,
@@ -258,6 +277,8 @@ class SqlFeatureSetRepository(IFeatureSetRepository):
 			domain_tag=model.domain_tag,
 			default_config=dict(model.default_config or {}),
 			feature_ids=[UUID(it.feature_id) for it in ordered_items],
+			status=status_val,
+			archived_at=model.archived_at,
 			created_by=model.created_by,
 			created_at=model.created_at,
 			updated_at=model.updated_at,
@@ -266,6 +287,11 @@ class SqlFeatureSetRepository(IFeatureSetRepository):
 	def save(self, feature_set: FeatureSet) -> FeatureSet:
 		fsid_str = str(feature_set.feature_set_id)
 		model = self.session.get(FeatureSetModel, fsid_str)
+		st_str = (
+			feature_set.status.value
+			if hasattr(feature_set.status, "value")
+			else str(feature_set.status) if feature_set.status else FeatureSetStatus.ACTIVE.value
+		)
 		if model is None:
 			model = FeatureSetModel(
 				feature_set_id=fsid_str,
@@ -276,6 +302,8 @@ class SqlFeatureSetRepository(IFeatureSetRepository):
 				description=feature_set.description,
 				domain_tag=feature_set.domain_tag,
 				default_config=dict(feature_set.default_config or {}),
+				status=st_str,
+				archived_at=feature_set.archived_at,
 				created_by=feature_set.created_by,
 				created_at=feature_set.created_at or datetime.now(timezone.utc),
 				updated_at=feature_set.updated_at or datetime.now(timezone.utc),
@@ -286,6 +314,8 @@ class SqlFeatureSetRepository(IFeatureSetRepository):
 			model.description = feature_set.description
 			model.domain_tag = feature_set.domain_tag
 			model.default_config = dict(feature_set.default_config or {})
+			model.status = st_str
+			model.archived_at = feature_set.archived_at
 			model.updated_at = datetime.now(timezone.utc)
 
 		self.session.flush()
@@ -330,6 +360,8 @@ class SqlFeatureSetRepository(IFeatureSetRepository):
 		self,
 		project_id: Optional[UUID],
 		include_builtin: bool = True,
+		include_archived: bool = False,
+		status: Optional[str] = None,
 	) -> List[FeatureSet]:
 		stmt = select(FeatureSetModel)
 		if project_id is None:
@@ -343,6 +375,11 @@ class SqlFeatureSetRepository(IFeatureSetRepository):
 			)
 		else:
 			stmt = stmt.where(FeatureSetModel.project_id == str(project_id))
+
+		if status:
+			stmt = stmt.where(FeatureSetModel.status == str(status))
+		elif not include_archived:
+			stmt = stmt.where(FeatureSetModel.status != FeatureSetStatus.ARCHIVED.value)
 
 		rows = self.session.execute(stmt.order_by(FeatureSetModel.set_key.asc())).scalars().all()
 		entities = [self._to_entity(r) for r in rows]

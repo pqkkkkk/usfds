@@ -11,7 +11,6 @@ import {
 	Archive,
 	ArchiveRestore,
 	Edit3,
-	Trash2,
 	Database,
 	ShieldCheck,
 	Terminal,
@@ -27,6 +26,7 @@ import { useActorContext } from '@/hooks/useActorContext';
 import type { ProjectResponse, ProjectStatus } from '../../../types/project';
 import { UserAccountMenu } from '../../layout/UserAccountMenu';
 import { OwnerBadge } from '../../common/OwnerBadge';
+import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectSchemaDrawer } from './ProjectSchemaDrawer';
 
@@ -41,7 +41,10 @@ export const ProjectManagementView: React.FC = () => {
 		projects,
 		currentProject,
 		isLoading,
+		isMutating,
 		error,
+		includeArchived,
+		setIncludeArchived,
 		hasNextPage,
 		isFetchingNextPage,
 		fetchNextPage,
@@ -51,12 +54,14 @@ export const ProjectManagementView: React.FC = () => {
 		createProject,
 		updateProject,
 		resetProjectSchema,
-		deleteProject,
+		archiveProject,
+		unarchiveProject,
 	} = useProject();
 
 	const [statusTab, setStatusTab] = useState<StatusTab>('ALL');
 	const [searchQuery, setSearchQuery] = useState('');
 	const [editingProject, setEditingProject] = useState<ProjectResponse | null>(null);
+	const [archivingProject, setArchivingProject] = useState<ProjectResponse | null>(null);
 	const [inspectingProjectId, setInspectingProjectId] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
 
@@ -97,38 +102,36 @@ export const ProjectManagementView: React.FC = () => {
 		navigate('/datasets');
 	};
 
-	const handleToggleArchive = async (proj: ProjectResponse, e: React.MouseEvent) => {
+	const handleRequestArchive = (proj: ProjectResponse, e: React.MouseEvent) => {
 		e.stopPropagation();
-		const nextStatus: ProjectStatus = proj.status === 'ACTIVE' ? 'ARCHIVED' : 'ACTIVE';
-		const actionLabel = nextStatus === 'ARCHIVED' ? 'lưu trữ' : 'khôi phục';
-		if (!window.confirm(`Bạn có chắc muốn ${actionLabel} dự án "${proj.project_name}"?`)) {
+		setActionError(null);
+		setArchivingProject(proj);
+	};
+
+	const handleConfirmArchive = async () => {
+		if (!archivingProject) {
 			return;
 		}
 		setActionError(null);
 		try {
-			await updateProject(proj.project_id, { status: nextStatus });
+			await archiveProject(archivingProject.project_id);
+			if (inspectingProjectId === archivingProject.project_id && !includeArchived) {
+				setInspectingProjectId(null);
+			}
+			setArchivingProject(null);
 		} catch (err: any) {
-			setActionError(err?.message || `Không thể ${actionLabel} dự án.`);
+			setActionError(err?.message || 'Không thể lưu trữ dự án.');
+			setArchivingProject(null);
 		}
 	};
 
-	const handleDeleteProject = async (proj: ProjectResponse, e: React.MouseEvent) => {
+	const handleUnarchive = async (proj: ProjectResponse, e: React.MouseEvent) => {
 		e.stopPropagation();
-		if (
-			!window.confirm(
-				`Xác nhận xóa vĩnh viễn dự án "${proj.project_name}"?\nToàn bộ tài nguyên thuộc dự án (${proj.datasets_count} tập dữ liệu, ${proj.rules_count} luật) sẽ bị xóa dây chuyền (BR-PM-08).`
-			)
-		) {
-			return;
-		}
 		setActionError(null);
 		try {
-			await deleteProject(proj.project_id);
-			if (inspectingProjectId === proj.project_id) {
-				setInspectingProjectId(null);
-			}
+			await unarchiveProject(proj.project_id);
 		} catch (err: any) {
-			setActionError(err?.message || 'Không thể xóa dự án.');
+			setActionError(err?.message || 'Không thể khôi phục dự án.');
 		}
 	};
 
@@ -324,7 +327,12 @@ export const ProjectManagementView: React.FC = () => {
 							</button>
 							<button
 								type="button"
-								onClick={() => setStatusTab('ARCHIVED')}
+								onClick={() => {
+									setStatusTab('ARCHIVED');
+									if (!includeArchived) {
+										setIncludeArchived(true);
+									}
+								}}
 								className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${statusTab === 'ARCHIVED'
 										? 'bg-amber-600 text-white font-bold'
 										: 'text-slate-400 hover:text-slate-200'
@@ -334,16 +342,34 @@ export const ProjectManagementView: React.FC = () => {
 							</button>
 						</div>
 
-						<div className="relative w-full md:w-80">
-							<Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3" />
-							<input
-								type="search"
-								aria-label="Tìm kiếm dự án"
-								placeholder="Tìm theo tên dự án, mô tả hoặc ID..."
-								value={searchQuery}
-								onChange={(e) => setSearchQuery(e.target.value)}
-								className="w-full pl-9 pr-3 py-2 bg-dark-900 border border-dark-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-brand-500"
-							/>
+						<div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+							<label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-dark-900 border border-dark-800 text-xs text-slate-300 cursor-pointer select-none">
+								<input
+									type="checkbox"
+									checked={includeArchived}
+									onChange={(e) => {
+										const checked = e.target.checked;
+										setIncludeArchived(checked);
+										if (!checked && statusTab === 'ARCHIVED') {
+											setStatusTab('ALL');
+										}
+									}}
+									className="rounded border-dark-700 text-amber-500 focus:ring-amber-500"
+								/>
+								<span>Hiển thị đã lưu trữ</span>
+							</label>
+
+							<div className="relative flex-1 md:w-80">
+								<Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3" />
+								<input
+									type="search"
+									aria-label="Tìm kiếm dự án"
+									placeholder="Tìm theo tên dự án, mô tả hoặc ID..."
+									value={searchQuery}
+									onChange={(e) => setSearchQuery(e.target.value)}
+									className="w-full pl-9 pr-3 py-2 bg-dark-900 border border-dark-800 rounded-xl text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-brand-500"
+								/>
+							</div>
 						</div>
 					</div>
 
@@ -405,7 +431,7 @@ export const ProjectManagementView: React.FC = () => {
 											const isCurrent = currentProject?.project_id === proj.project_id;
 											const columnCount = Object.keys(proj.raw_schema?.columns || {}).length;
 											const canUpdateProj = canAccessRecord('updateProject', proj.user_id, proj.project_id);
-											const canDeleteProj = canAccessRecord('deleteProject', proj.user_id, proj.project_id);
+											const canArchiveProj = canAccessRecord('archiveProject', proj.user_id, proj.project_id);
 
 											return (
 												<tr
@@ -441,12 +467,12 @@ export const ProjectManagementView: React.FC = () => {
 														{proj.status === 'ACTIVE' ? (
 															<span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
 																<CheckCircle2 className="w-3 h-3 text-emerald-400" />
-																ACTIVE
+																Đang hoạt động
 															</span>
 														) : (
 															<span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
 																<Archive className="w-3 h-3 text-amber-400" />
-																ARCHIVED
+																Đã lưu trữ
 															</span>
 														)}
 													</td>
@@ -543,7 +569,7 @@ export const ProjectManagementView: React.FC = () => {
 																<Eye className="w-3.5 h-3.5" />
 															</button>
 
-															{canUpdateProj && (
+															{canUpdateProj && proj.status !== 'ARCHIVED' && (
 																<button
 																	type="button"
 																	onClick={() => setEditingProject(proj)}
@@ -555,10 +581,14 @@ export const ProjectManagementView: React.FC = () => {
 																</button>
 															)}
 
-															{canUpdateProj && (
+															{canArchiveProj && (
 																<button
 																	type="button"
-																	onClick={(e) => handleToggleArchive(proj, e)}
+																	onClick={(e) =>
+																		proj.status === 'ACTIVE'
+																			? handleRequestArchive(proj, e)
+																			: void handleUnarchive(proj, e)
+																	}
 																	title={
 																		proj.status === 'ACTIVE'
 																			? 'Lưu trữ dự án'
@@ -566,8 +596,8 @@ export const ProjectManagementView: React.FC = () => {
 																	}
 																	aria-label={
 																		proj.status === 'ACTIVE'
-																			? `Archive ${proj.project_name}`
-																			: `Restore ${proj.project_name}`
+																			? `Lưu trữ ${proj.project_name}`
+																			: `Khôi phục ${proj.project_name}`
 																	}
 																	className="p-1.5 rounded-lg bg-dark-800 hover:bg-amber-500/20 border border-dark-700 text-slate-400 hover:text-amber-300 transition"
 																>
@@ -576,18 +606,6 @@ export const ProjectManagementView: React.FC = () => {
 																	) : (
 																		<ArchiveRestore className="w-3.5 h-3.5" />
 																	)}
-																</button>
-															)}
-
-															{canDeleteProj && (
-																<button
-																	type="button"
-																	onClick={(e) => handleDeleteProject(proj, e)}
-																	title="Xóa dự án"
-																	aria-label={`Xóa ${proj.project_name}`}
-																	className="p-1.5 rounded-lg bg-dark-800 hover:bg-rose-500/20 border border-dark-700 text-slate-400 hover:text-rose-400 transition"
-																>
-																	<Trash2 className="w-3.5 h-3.5" />
 																</button>
 															)}
 														</div>
@@ -629,6 +647,20 @@ export const ProjectManagementView: React.FC = () => {
 				project={inspectingProject}
 				onClose={() => setInspectingProjectId(null)}
 				onResetSchema={resetProjectSchema}
+			/>
+
+			{/* Confirm Archive Project Modal */}
+			<ArchiveConfirmModal
+				isOpen={Boolean(archivingProject)}
+				title="Lưu trữ dự án"
+				description={
+					archivingProject
+						? `Bạn có chắc muốn lưu trữ dự án "${archivingProject.project_name}"? Toàn bộ dữ liệu, mô hình và tệp lưu trữ sẽ được giữ nguyên ở chế độ chỉ đọc và có thể khôi phục bất kỳ lúc nào.`
+						: ''
+				}
+				isSubmitting={isMutating}
+				onConfirm={handleConfirmArchive}
+				onCancel={() => setArchivingProject(null)}
 			/>
 		</div>
 	);

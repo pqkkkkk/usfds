@@ -163,12 +163,13 @@ class TestProjectManagementAndSchemaGovernance(unittest.TestCase):
         )
         self.assertTrue(self.project_service.get_project(project.project_id).is_schema_locked)
 
-        # Deleting the only dataset automatically unlocks raw_schema (BR-PM-03)
-        self.data_service.delete_dataset(ds1.dataset_id)
-        unlocked_project = self.project_service.get_project(project.project_id)
-        self.assertFalse(unlocked_project.is_schema_locked)
-        self.assertIsNone(unlocked_project.raw_schema)
-        self.assertIsNone(unlocked_project.base_dataset_id)
+        # Archiving the only dataset preserves locked raw_schema (ISS-065 / BR-PM-03)
+        self.data_service.archive_dataset(ds1.dataset_id)
+        still_locked = self.project_service.get_project(project.project_id)
+        self.assertTrue(still_locked.is_schema_locked)
+        self.assertIsNotNone(still_locked.raw_schema)
+        with self.assertRaises(ValueError):
+            self.project_service.reset_project_schema(project.project_id)
 
     def test_rule_validation_against_project_raw_schema(self):
         project = self.project_service.create_project(
@@ -262,18 +263,20 @@ class TestProjectManagementAndSchemaGovernance(unittest.TestCase):
         )
         self.job_repo.save(running_job)
 
-        # Cannot archive or delete while job is RUNNING (BR-PM-08)
+        # Cannot archive while job is RUNNING (BR-PM-08)
         with self.assertRaises(ValueError):
             self.project_service.update_project(
                 project.project_id, status=ProjectStatus.ARCHIVED
             )
         with self.assertRaises(ValueError):
-            self.project_service.delete_project(project.project_id)
+            self.project_service.archive_project(project.project_id)
 
-        # Once job completes, deletion succeeds
+        # Once job completes, archiving succeeds
         running_job.status = DetectionJobStatus.COMPLETED
         self.job_repo.save(running_job)
-        self.assertTrue(self.project_service.delete_project(project.project_id))
+        archived_proj = self.project_service.archive_project(project.project_id)
+        self.assertEqual(archived_proj.status, ProjectStatus.ARCHIVED)
+        self.assertIsNotNone(archived_proj.archived_at)
 
     def test_block_delete_project_with_running_training_run(self):
         from usfds_core.domain.entities.enums import ExecutionType, TrainingRunStatus
@@ -304,16 +307,17 @@ class TestProjectManagementAndSchemaGovernance(unittest.TestCase):
         with self.assertRaises(ValueError):
             svc.update_project(project.project_id, status=ProjectStatus.ARCHIVED)
         with self.assertRaises(ValueError):
-            svc.delete_project(project.project_id)
+            svc.archive_project(project.project_id)
 
         run.status = TrainingRunStatus.PENDING
         run_repo.save(run)
         with self.assertRaises(ValueError):
-            svc.delete_project(project.project_id)
+            svc.archive_project(project.project_id)
 
         run.status = TrainingRunStatus.COMPLETED
         run_repo.save(run)
-        self.assertTrue(svc.delete_project(project.project_id))
+        archived = svc.archive_project(project.project_id)
+        self.assertEqual(archived.status, ProjectStatus.ARCHIVED)
 
     def test_validate_rule_condition_mapped_and_model_score(self):
         from usfds_core.domain.schemas.project_schema import ColumnSchemaSpec, ProjectRawSchema

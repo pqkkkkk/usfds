@@ -11,12 +11,14 @@ import pandas as pd
 from usfds_core.domain.entities.enums import (
 	FeatureComputeKind,
 	FeatureMegafamily,
+	FeatureSetStatus,
 	FeatureStatus,
 	LogicalDataType,
 	ProjectStatus,
 	RuleStatus,
 )
 from usfds_core.domain.entities.feature import Feature, FeatureSet
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.feature_schemas import (
 	ExpressionSpec,
 	FeatureCompatibilityReport,
@@ -82,7 +84,7 @@ class FeatureManagementService:
 			raise LookupError(f"Không tìm thấy dự án '{project_id}'.")
 		status_val = project.status.value if hasattr(project.status, "value") else str(project.status)
 		if status_val == ProjectStatus.ARCHIVED.value:
-			raise ValueError(
+			raise ResourceConflictError(
 				f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể tạo hoặc chỉnh sửa đặc trưng."
 			)
 
@@ -148,12 +150,14 @@ class FeatureManagementService:
 		include_builtin: bool = True,
 		megafamily: Optional[str] = None,
 		status: Optional[str] = None,
+		include_archived: bool = False,
 	) -> List[Feature]:
 		return self.feature_repo.list_by_project(
 			project_id=project_id,
 			include_builtin=include_builtin,
 			megafamily=megafamily,
 			status=status,
+			include_archived=include_archived,
 		)
 
 	def get_feature(self, feature_id: UUID, project_id: Optional[UUID] = None) -> Feature:
@@ -194,6 +198,8 @@ class FeatureManagementService:
 		ck_enum = compute_kind if isinstance(compute_kind, FeatureComputeKind) else FeatureComputeKind(str(compute_kind))
 		ot_enum = output_type if isinstance(output_type, LogicalDataType) else LogicalDataType(str(output_type))
 		st_enum = status if isinstance(status, FeatureStatus) else FeatureStatus(str(status))
+		if st_enum == FeatureStatus.ARCHIVED:
+			raise ValueError("Không thể khởi tạo đặc trưng trực tiếp ở trạng thái ARCHIVED.")
 
 		effective_requires_label = bool(requires_label or ck_enum == FeatureComputeKind.TARGET_RATE)
 		effective_is_stateful = bool(is_stateful or ck_enum == FeatureComputeKind.TARGET_RATE)
@@ -245,6 +251,11 @@ class FeatureManagementService:
 				f"Không thể chỉnh sửa trực tiếp đặc trưng mặc định (Built-in) '{existing.feature_key}'. Hãy Clone về dự án."
 			)
 		self._require_writable_project(project_id)
+		cur_status = existing.status.value if hasattr(existing.status, "value") else str(existing.status)
+		if cur_status == FeatureStatus.ARCHIVED.value:
+			raise ResourceConflictError(
+				f"Đặc trưng '{existing.feature_key}' đang ở trạng thái ARCHIVED và chỉ được phép đọc."
+			)
 
 		if display_name is not None:
 			existing.display_name = str(display_name).strip() or existing.display_name
@@ -267,7 +278,10 @@ class FeatureManagementService:
 		if depends_on_feature_ids is not None:
 			existing.depends_on_feature_ids = list(depends_on_feature_ids)
 		if status is not None:
-			existing.status = status if isinstance(status, FeatureStatus) else FeatureStatus(str(status))
+			target_status = status if isinstance(status, FeatureStatus) else FeatureStatus(str(status))
+			if target_status == FeatureStatus.ARCHIVED:
+				raise ValueError("Vui lòng sử dụng thao tác lưu trữ (/archive) để chuyển đặc trưng sang ARCHIVED.")
+			existing.status = target_status
 		existing.updated_at = datetime.now(timezone.utc)
 
 		self._validate_feature_logic(existing, project_id)
@@ -315,40 +329,113 @@ class FeatureManagementService:
 			created_by=created_by,
 		)
 
-	def delete_feature(self, feature_id: UUID, project_id: UUID) -> bool:
+	def archive_feature(self, feature_id: UUID, project_id: UUID) -> Feature:
 		existing = self.get_feature(feature_id, project_id=project_id)
 		if existing.is_builtin:
-			raise ValueError(f"Không thể xóa đặc trưng mặc định (Built-in) '{existing.feature_key}'.")
+			raise ResourceConflictError(
+				f"Không thể lưu trữ đặc trưng mặc định (Built-in) '{existing.feature_key}'."
+			)
 		self._require_writable_project(project_id)
 
-		dependents = self.feature_repo.list_dependents(feature_id)
+		cur_status = existing.status.value if hasattr(existing.status, "value") else str(existing.status)
+		if cur_status == FeatureStatus.ARCHIVED.value:
+			raise ResourceConflictError(f"Đặc trưng '{existing.feature_key}' đã ở trạng thái ARCHIVED.")
+
+		dependents = [
+			d
+			for d in self.feature_repo.list_dependents(feature_id)
+			if (d.status.value if hasattr(d.status, "value") else str(d.status)) != FeatureStatus.ARCHIVED.value
+		]
 		if dependents:
 			names = ", ".join(d.feature_key for d in dependents)
-			raise ValueError(
-				f"Không thể xóa đặc trưng '{existing.feature_key}' vì đang được đặc trưng khác phụ thuộc: {names}."
+			raise ResourceConflictError(
+				f"Không thể lưu trữ đặc trưng '{existing.feature_key}' vì đang được đặc trưng khác phụ thuộc: {names}."
 			)
 
-		sets = self.feature_set_repo.list_sets_containing_feature(feature_id)
+		sets = [
+			s
+			for s in self.feature_set_repo.list_sets_containing_feature(feature_id)
+			if (s.status.value if hasattr(s.status, "value") else str(s.status)) != FeatureSetStatus.ARCHIVED.value
+		]
 		if sets:
 			set_names = ", ".join(s.name for s in sets)
-			raise ValueError(
-				f"Không thể xóa đặc trưng '{existing.feature_key}' vì đang nằm trong gói đặc trưng: {set_names}."
+			raise ResourceConflictError(
+				f"Không thể lưu trữ đặc trưng '{existing.feature_key}' vì đang nằm trong gói đặc trưng: {set_names}."
 			)
 
 		if self.rule_manager is not None:
 			active_rules = self.rule_manager.list_active_rules_referencing_feature(project_id, existing.feature_key)
 			if active_rules:
 				codes = ", ".join(r.rule_code for r in active_rules)
-				raise ValueError(
-					f"Không thể xóa đặc trưng '{existing.feature_key}' vì đang được Rule ACTIVE tham chiếu: {codes}."
+				raise ResourceConflictError(
+					f"Không thể lưu trữ đặc trưng '{existing.feature_key}' vì đang được Rule ACTIVE tham chiếu: {codes}."
 				)
 
-		return self.feature_repo.delete(feature_id)
+		now = datetime.now(timezone.utc)
+		existing.archived_from_status = (
+			existing.status if isinstance(existing.status, FeatureStatus) else FeatureStatus(cur_status)
+		)
+		existing.status = FeatureStatus.ARCHIVED
+		existing.archived_at = now
+		existing.updated_at = now
+		return self.feature_repo.save(existing)
+
+	def unarchive_feature(self, feature_id: UUID, project_id: UUID) -> Feature:
+		existing = self.get_feature(feature_id, project_id=project_id)
+		if existing.is_builtin:
+			raise ResourceConflictError(
+				f"Không thể khôi phục đặc trưng mặc định (Built-in) '{existing.feature_key}'."
+			)
+		self._require_writable_project(project_id)
+
+		cur_status = existing.status.value if hasattr(existing.status, "value") else str(existing.status)
+		if cur_status != FeatureStatus.ARCHIVED.value:
+			raise ResourceConflictError(f"Đặc trưng '{existing.feature_key}' không ở trạng thái ARCHIVED.")
+
+		archived_deps: List[str] = []
+		for dep_id in (existing.depends_on_feature_ids or []):
+			dep = self.feature_repo.get_by_id(dep_id)
+			if dep is None:
+				archived_deps.append(str(dep_id))
+				continue
+			dep_status = dep.status.value if hasattr(dep.status, "value") else str(dep.status)
+			if dep_status == FeatureStatus.ARCHIVED.value:
+				archived_deps.append(dep.feature_key)
+		if archived_deps:
+			names = ", ".join(archived_deps)
+			raise ResourceConflictError(
+				f"Không thể khôi phục đặc trưng '{existing.feature_key}' vì đặc trưng phụ thuộc đang ở trạng thái ARCHIVED: {names}."
+			)
+
+		prev = existing.archived_from_status
+		if prev is not None:
+			restored = prev if isinstance(prev, FeatureStatus) else FeatureStatus(str(prev))
+			if restored == FeatureStatus.ARCHIVED:
+				restored = FeatureStatus.DRAFT
+		else:
+			restored = FeatureStatus.DRAFT
+
+		existing.status = restored
+		existing.archived_from_status = None
+		existing.archived_at = None
+		existing.updated_at = datetime.now(timezone.utc)
+		return self.feature_repo.save(existing)
 
 	# --- FeatureSet CRUD ---------------------------------------------------------------
 
-	def list_feature_sets(self, project_id: Optional[UUID], include_builtin: bool = True) -> List[FeatureSet]:
-		return self.feature_set_repo.list_by_project(project_id=project_id, include_builtin=include_builtin)
+	def list_feature_sets(
+		self,
+		project_id: Optional[UUID],
+		include_builtin: bool = True,
+		include_archived: bool = False,
+		status: Optional[str] = None,
+	) -> List[FeatureSet]:
+		return self.feature_set_repo.list_by_project(
+			project_id=project_id,
+			include_builtin=include_builtin,
+			include_archived=include_archived,
+			status=status,
+		)
 
 	def get_feature_set(self, feature_set_id: UUID, project_id: Optional[UUID] = None) -> FeatureSet:
 		fs = self.feature_set_repo.get_by_id(feature_set_id)
@@ -421,6 +508,11 @@ class FeatureManagementService:
 		if existing.is_builtin:
 			raise ValueError(f"Không thể chỉnh sửa gói đặc trưng mặc định (Built-in) '{existing.set_key}'.")
 		self._require_writable_project(project_id)
+		cur_status = existing.status.value if hasattr(existing.status, "value") else str(existing.status)
+		if cur_status == FeatureSetStatus.ARCHIVED.value:
+			raise ResourceConflictError(
+				f"Gói đặc trưng '{existing.name}' đang ở trạng thái ARCHIVED và chỉ được phép đọc."
+			)
 
 		if name is not None:
 			existing.name = str(name).strip() or existing.name
@@ -435,12 +527,52 @@ class FeatureManagementService:
 		existing.updated_at = datetime.now(timezone.utc)
 		return self.feature_set_repo.save(existing)
 
-	def delete_feature_set(self, feature_set_id: UUID, project_id: UUID) -> bool:
+	def archive_feature_set(self, feature_set_id: UUID, project_id: UUID) -> FeatureSet:
 		existing = self.get_feature_set(feature_set_id, project_id=project_id)
 		if existing.is_builtin:
-			raise ValueError(f"Không thể xóa gói đặc trưng mặc định (Built-in) '{existing.set_key}'.")
+			raise ResourceConflictError(
+				f"Không thể lưu trữ gói đặc trưng mặc định (Built-in) '{existing.set_key}'."
+			)
 		self._require_writable_project(project_id)
-		return self.feature_set_repo.delete(feature_set_id)
+		cur_status = existing.status.value if hasattr(existing.status, "value") else str(existing.status)
+		if cur_status == FeatureSetStatus.ARCHIVED.value:
+			raise ResourceConflictError(f"Gói đặc trưng '{existing.name}' đã ở trạng thái ARCHIVED.")
+		now = datetime.now(timezone.utc)
+		existing.status = FeatureSetStatus.ARCHIVED
+		existing.archived_at = now
+		existing.updated_at = now
+		return self.feature_set_repo.save(existing)
+
+	def unarchive_feature_set(self, feature_set_id: UUID, project_id: UUID) -> FeatureSet:
+		existing = self.get_feature_set(feature_set_id, project_id=project_id)
+		if existing.is_builtin:
+			raise ResourceConflictError(
+				f"Không thể khôi phục gói đặc trưng mặc định (Built-in) '{existing.set_key}'."
+			)
+		self._require_writable_project(project_id)
+		cur_status = existing.status.value if hasattr(existing.status, "value") else str(existing.status)
+		if cur_status != FeatureSetStatus.ARCHIVED.value:
+			raise ResourceConflictError(f"Gói đặc trưng '{existing.name}' không ở trạng thái ARCHIVED.")
+
+		archived_members: List[str] = []
+		for fid in (existing.feature_ids or []):
+			feat = self.feature_repo.get_by_id(fid)
+			if feat is None:
+				archived_members.append(str(fid))
+				continue
+			f_status = feat.status.value if hasattr(feat.status, "value") else str(feat.status)
+			if f_status == FeatureStatus.ARCHIVED.value:
+				archived_members.append(feat.feature_key)
+		if archived_members:
+			names = ", ".join(archived_members)
+			raise ResourceConflictError(
+				f"Không thể khôi phục gói đặc trưng '{existing.name}' vì còn đặc trưng thành viên đang ở trạng thái ARCHIVED: {names}."
+			)
+
+		existing.status = FeatureSetStatus.ACTIVE
+		existing.archived_at = None
+		existing.updated_at = datetime.now(timezone.utc)
+		return self.feature_set_repo.save(existing)
 
 	# --- Compatibility & Preview -------------------------------------------------------
 

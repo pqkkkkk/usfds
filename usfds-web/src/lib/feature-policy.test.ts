@@ -125,7 +125,8 @@ describe('feature-policy', () => {
 					project_id: PROJECT_1,
 					role_keys: ['data_scientist'],
 					permissions: {
-						'dataset:delete': ['OWN'],
+						'dataset:archive': ['OWN'],
+						'model:archive': ['OWN'],
 						'rule:update': ['OWN'],
 						'rule:dry_run': ['PROJECT'],
 					},
@@ -134,23 +135,28 @@ describe('feature-policy', () => {
 					project_id: PROJECT_2,
 					role_keys: ['project_admin'],
 					permissions: {
-						'dataset:delete': ['PROJECT'],
-						'rule:delete': ['PROJECT'],
+						'project:archive': ['PROJECT'],
+						'dataset:archive': ['PROJECT'],
+						'rule:archive': ['PROJECT'],
+						'model:archive': ['PROJECT'],
 					},
 				},
 			],
 		};
 
 		// OWN scope: allowed only when ownerId === actor.user_id
-		expect(canAccessRecordFeature(actor, 'deleteDataset', ownActorId, PROJECT_1)).toBe(true);
-		expect(canAccessRecordFeature(actor, 'deleteDataset', peerActorId, PROJECT_1)).toBe(false);
-		expect(canAccessRecordFeature(actor, 'deleteDataset', null, PROJECT_1)).toBe(false);
-		expect(canAccessRecordFeature(actor, 'deleteDataset', undefined, PROJECT_1)).toBe(false);
+		expect(canAccessRecordFeature(actor, 'archiveDataset', ownActorId, PROJECT_1)).toBe(true);
+		expect(canAccessRecordFeature(actor, 'archiveDataset', peerActorId, PROJECT_1)).toBe(false);
+		expect(canAccessRecordFeature(actor, 'archiveDataset', null, PROJECT_1)).toBe(false);
+		expect(canAccessRecordFeature(actor, 'archiveDataset', undefined, PROJECT_1)).toBe(false);
+		expect(canAccessRecordFeature(actor, 'archiveModel', ownActorId, PROJECT_1)).toBe(true);
+		expect(canAccessRecordFeature(actor, 'archiveModel', peerActorId, PROJECT_1)).toBe(false);
 
 		// PROJECT scope: allowed regardless of ownerId
 		expect(canAccessRecordFeature(actor, 'dryRunRule', peerActorId, PROJECT_1)).toBe(true);
-		expect(canAccessRecordFeature(actor, 'deleteDataset', peerActorId, PROJECT_2)).toBe(true);
-		expect(canAccessRecordFeature(actor, 'deleteRule', null, PROJECT_2)).toBe(true);
+		expect(canAccessRecordFeature(actor, 'archiveDataset', peerActorId, PROJECT_2)).toBe(true);
+		expect(canAccessRecordFeature(actor, 'archiveRule', null, PROJECT_2)).toBe(true);
+		expect(canAccessRecordFeature(actor, 'archiveProject', peerActorId, PROJECT_2)).toBe(true);
 
 		// system_admin overrides everything
 		const sysAdmin: ActorContextLike = {
@@ -160,6 +166,6 @@ describe('feature-policy', () => {
 			system_permissions: {},
 			projects: [],
 		};
-		expect(canAccessRecordFeature(sysAdmin, 'deleteDataset', peerActorId, PROJECT_1)).toBe(true);
+		expect(canAccessRecordFeature(sysAdmin, 'archiveDataset', peerActorId, PROJECT_1)).toBe(true);
 	});
 });

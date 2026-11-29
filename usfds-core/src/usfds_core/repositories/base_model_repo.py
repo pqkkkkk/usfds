@@ -1,7 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import List, Optional, Union
 from uuid import UUID
 
+from usfds_core.domain.entities.enums import ModelStatus
 from usfds_core.domain.entities.model import Model
 
 
@@ -19,6 +20,10 @@ class IModelRepository(ABC):
         pass
 
     @abstractmethod
-    def list_models(self) -> List[Model]:
-        """List all registered models."""
+    def list_models(
+        self,
+        include_archived: bool = False,
+        status: Optional[Union[ModelStatus, str]] = None,
+    ) -> List[Model]:
+        """List registered models (hides ARCHIVED by default)."""
         pass

@@ -29,6 +29,7 @@ class ProjectResponse(BaseModel):
     owner: Optional[ResourceOwnerDto] = None
     description: Optional[str] = None
     status: str
+    archived_at: Optional[datetime] = None
     is_schema_locked: bool = False
     base_dataset_id: Optional[UUID] = None
     raw_schema: Optional[Dict[str, Any]] = None

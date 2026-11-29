@@ -307,9 +307,9 @@ class TestRuleExecutor(unittest.TestCase):
         )
         self.assertTrue(res.is_triggered)
 
-        # Cannot delete or archive ACTIVE rule
+        # Cannot archive ACTIVE rule
         with self.assertRaises(RuleInUseError):
-            manager.delete_rule(rule.rule_id)
+            manager.archive_rule(rule.rule_id)
         with self.assertRaises(RuleInUseError):
             manager.set_rule_status(rule.rule_id, RuleStatus.ARCHIVED)
 
@@ -324,12 +324,14 @@ class TestRuleExecutor(unittest.TestCase):
         )
         job_repo.save(running_job)
         with self.assertRaises(RuleInUseError):
-            manager.delete_rule(rule.rule_id)
+            manager.archive_rule(rule.rule_id)
 
         # Complete job -> soft archive succeeds
         running_job.status = DetectionJobStatus.COMPLETED
         job_repo.save(running_job)
-        self.assertTrue(manager.delete_rule(rule.rule_id))
+        archived_res = manager.archive_rule(rule.rule_id)
+        self.assertEqual(archived_res.status, RuleStatus.ARCHIVED)
+        self.assertEqual(archived_res.archived_from_status, RuleStatus.INACTIVE)
 
         archived = rule_repo.get_by_id(rule.rule_id)
         self.assertIsNotNone(archived)
@@ -345,6 +347,92 @@ class TestRuleExecutor(unittest.TestCase):
             manager.update_rule(rule.rule_id, name="Mutated")
         with self.assertRaises(ValueError):
             manager.set_rule_status(rule.rule_id, RuleStatus.ACTIVE)
+
+    def test_rule_backtest_serializes_timestamp_nat_na_inf_strict_json(self):
+        """ISS-062: RuleExecutor.backtest_dataframe serializes Timestamp, NaT, NA, Inf, Decimal, UUID, bytes cleanly for strict JSON (allow_nan=False)."""
+        from dataclasses import asdict
+        from datetime import date, datetime, timezone
+        from decimal import Decimal
+        import json
+        import numpy as np
+        import pandas as pd
+
+        uid = uuid4()
+        df = pd.DataFrame(
+            {
+                "event_id": ["TX-1", "TX-2"],
+                "timestamp": [pd.Timestamp("2026-10-01 12:30:00", tz="UTC"), pd.NaT],
+                "user_id": [uid, uid],
+                "amount": [float("inf"), 2500.0],
+                "extra_dec": [Decimal("123.45"), Decimal("NaN")],
+                "extra_na": pd.Series([pd.NA, "ok"], dtype="object"),
+                "extra_date": [date(2026, 10, 1), datetime(2026, 10, 2, 8, 0, tzinfo=timezone.utc)],
+                "extra_inf": [float("-inf"), np.float64("nan")],
+                "extra_bytes": [b"hello", b"\xff\xfe"],
+                "extra_arr": [np.array([1.0, float("nan")]), [pd.Timestamp("2026-10-02"), pd.NaT]],
+                "trigger_flag": [1, 1],
+                "is_fraud": [1, 0],
+            }
+        )
+        condition = {"==": [{"var": "trigger_flag"}, 1]}
+        bt = self.executor.backtest_dataframe(
+            df=df,
+            condition=condition,
+            action=RuleAction.REVIEW,
+            dataset_artifact_id="art-ts",
+            rule_code="R-TS-JSON",
+            rule_name="Timestamp Strict JSON Test",
+        )
+
+        # Must serialize cleanly under BullMQ's strict json.dumps(..., allow_nan=False)
+        serialized = json.dumps(asdict(bt), allow_nan=False)
+        parsed = json.loads(serialized)
+
+        self.assertEqual(parsed["total_hits"], 2)
+        self.assertEqual(parsed["fraud_amount_caught"], 0.0)
+        hit0 = parsed["sample_hits"][0]
+        hit1 = parsed["sample_hits"][1]
+        self.assertEqual(hit0["features"]["timestamp"], "2026-10-01T12:30:00+00:00")
+        self.assertIsNone(hit1["features"]["timestamp"])
+        self.assertIsNone(hit0["features"]["amount"])
+        self.assertEqual(hit0["amount"], 0.0)
+        self.assertEqual(hit1["amount"], 2500.0)
+        self.assertAlmostEqual(hit0["features"]["extra_dec"], 123.45)
+        self.assertIsNone(hit1["features"]["extra_dec"])
+        self.assertIsNone(hit0["features"]["extra_na"])
+        self.assertEqual(hit0["features"]["user_id"], str(uid))
+        self.assertIsNone(hit0["features"]["extra_inf"])
+        self.assertIsNone(hit1["features"]["extra_inf"])
+        self.assertEqual(hit0["features"]["extra_date"], "2026-10-01")
+        self.assertEqual(hit0["features"]["extra_bytes"], "hello")
+        self.assertEqual(hit0["features"]["extra_arr"], [1.0, None])
+        self.assertEqual(hit1["features"]["extra_arr"], ["2026-10-02T00:00:00", None])
+
+        # Extreme amount sum overflow + float32 inf + timedelta64 must remain strict-JSON safe
+        overflow_df = pd.DataFrame(
+            {
+                "event_id": ["OV-1", "OV-2"],
+                "timestamp": [pd.Timestamp("2026-10-01"), pd.NaT],
+                "amount": [1e308, 1e308],
+                "f32_inf": np.array([np.float32("inf"), np.float32("-inf")], dtype=np.float32),
+                "td64": [np.timedelta64(5, "s"), np.timedelta64("NaT", "s")],
+                "trigger_flag": [1, 1],
+                "is_fraud": [1, 1],
+            }
+        )
+        bt_overflow = self.executor.backtest_dataframe(
+            df=overflow_df,
+            condition={"==": [{"var": "trigger_flag"}, 1]},
+            action=RuleAction.REVIEW,
+            dataset_artifact_id="art-ov",
+            rule_code="R-OV",
+            rule_name="Overflow Test",
+        )
+        overflow_parsed = json.loads(json.dumps(asdict(bt_overflow), allow_nan=False))
+        self.assertEqual(overflow_parsed["total_hits"], 2)
+        self.assertIsNone(overflow_parsed["sample_hits"][0]["features"]["f32_inf"])
+        self.assertIsNone(overflow_parsed["sample_hits"][1]["features"]["td64"])
+
 
 
 if __name__ == "__main__":

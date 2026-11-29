@@ -12,6 +12,7 @@ export const projectApi = {
 		userId?: string;
 		status?: ProjectStatus;
 		search?: string;
+		includeArchived?: boolean;
 		limit?: number;
 		cursor?: string;
 	}): Promise<ApiResponse<CursorPage<ProjectResponse>>> => {
@@ -19,6 +20,7 @@ export const projectApi = {
 			user_id: params?.userId,
 			status: params?.status,
 			search: params?.search,
+			...(params?.includeArchived ? { include_archived: true } : {}),
 			limit: params?.limit,
 			cursor: params?.cursor,
 		});
@@ -43,7 +45,11 @@ export const projectApi = {
 		return apiClient.post<ProjectResponse>(`/v1/projects/${projectId}/schema/reset`);
 	},
 
-	deleteProject: async (projectId: string): Promise<ApiResponse<boolean>> => {
-		return apiClient.delete<boolean>(`/v1/projects/${projectId}`);
+	archiveProject: async (projectId: string): Promise<ApiResponse<ProjectResponse>> => {
+		return apiClient.post<ProjectResponse>(`/v1/projects/${projectId}/archive`);
+	},
+
+	unarchiveProject: async (projectId: string): Promise<ApiResponse<ProjectResponse>> => {
+		return apiClient.post<ProjectResponse>(`/v1/projects/${projectId}/unarchive`);
 	},
 };

@@ -27,6 +27,8 @@ interface ProjectContextValue {
 	isLoading: boolean;
 	isMutating: boolean;
 	error: string | null;
+	includeArchived: boolean;
+	setIncludeArchived: (value: boolean) => void;
 	isCreateModalOpen: boolean;
 	openCreateModal: () => void;
 	closeCreateModal: () => void;
@@ -38,7 +40,8 @@ interface ProjectContextValue {
 	createProject: (payload: CreateProjectRequest) => Promise<ProjectResponse>;
 	updateProject: (projectId: string, payload: UpdateProjectRequest) => Promise<ProjectResponse>;
 	resetProjectSchema: (projectId: string) => Promise<ProjectResponse>;
-	deleteProject: (projectId: string) => Promise<boolean>;
+	archiveProject: (projectId: string) => Promise<ProjectResponse>;
+	unarchiveProject: (projectId: string) => Promise<ProjectResponse>;
 }
 
 const ProjectContext = createContext<ProjectContextValue | undefined>(undefined);
@@ -51,6 +54,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 		}
 		return null;
 	});
+	const [includeArchived, setIncludeArchived] = useState(false);
 	const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 	const { isAuthenticated } = useAuth();
 
@@ -64,11 +68,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 		isFetchingNextPage,
 		fetchNextPage,
 	} = useInfiniteQuery({
-		queryKey: PROJECTS_QUERY_KEY,
+		queryKey: [...PROJECTS_QUERY_KEY, includeArchived],
 		enabled: isAuthenticated,
 		initialPageParam: undefined as string | undefined,
 		queryFn: async ({ pageParam }) => {
-			const res = await projectApi.listProjects({ cursor: pageParam });
+			const res = await projectApi.listProjects({
+				cursor: pageParam,
+				includeArchived: includeArchived || undefined,
+			});
 			if (!res.success) {
 				throw new Error(res.error || 'Không thể tải danh sách dự án');
 			}
@@ -159,17 +166,17 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 		},
 	});
 
-	const deleteMutation = useMutation({
+	const archiveMutation = useMutation({
 		mutationFn: async (projectId: string) => {
-			const res = await projectApi.deleteProject(projectId);
-			if (!res.success) {
-				throw new Error(res.error || 'Xóa dự án thất bại');
+			const res = await projectApi.archiveProject(projectId);
+			if (!res.success || !res.data) {
+				throw new Error(res.error || 'Lưu trữ dự án thất bại');
 			}
-			return projectId;
+			return res.data;
 		},
-		onSuccess: (deletedId) => {
-			if (selectedProjectId === deletedId) {
-				const remaining = projects.filter((p) => p.project_id !== deletedId);
+		onSuccess: (archived) => {
+			if (selectedProjectId === archived.project_id && !includeArchived) {
+				const remaining = projects.filter((p) => p.project_id !== archived.project_id);
 				const next = remaining.find((p) => p.status === 'ACTIVE') || remaining[0] || null;
 				setSelectedProjectId(next ? next.project_id : null);
 				if (typeof window !== 'undefined') {
@@ -182,6 +189,19 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 			}
 			queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY_KEY });
 			queryClient.invalidateQueries({ queryKey: ['datasets'] });
+		},
+	});
+
+	const unarchiveMutation = useMutation({
+		mutationFn: async (projectId: string) => {
+			const res = await projectApi.unarchiveProject(projectId);
+			if (!res.success || !res.data) {
+				throw new Error(res.error || 'Khôi phục dự án thất bại');
+			}
+			return res.data;
+		},
+		onSuccess: () => {
+			queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY_KEY });
 		},
 	});
 
@@ -210,12 +230,18 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 		[resetSchemaMutation]
 	);
 
-	const deleteProject = useCallback(
+	const archiveProject = useCallback(
 		async (projectId: string) => {
-			await deleteMutation.mutateAsync(projectId);
-			return true;
+			return archiveMutation.mutateAsync(projectId);
 		},
-		[deleteMutation]
+		[archiveMutation]
+	);
+
+	const unarchiveProject = useCallback(
+		async (projectId: string) => {
+			return unarchiveMutation.mutateAsync(projectId);
+		},
+		[unarchiveMutation]
 	);
 
 	const openCreateModal = useCallback(() => {
@@ -230,7 +256,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 		createMutation.isPending ||
 		updateMutation.isPending ||
 		resetSchemaMutation.isPending ||
-		deleteMutation.isPending;
+		archiveMutation.isPending ||
+		unarchiveMutation.isPending;
 
 	const value = useMemo<ProjectContextValue>(
 		() => ({
@@ -241,6 +268,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 			isLoading: isLoading || isFetching,
 			isMutating,
 			error: error ? (error as Error).message : null,
+			includeArchived,
+			setIncludeArchived,
 			isCreateModalOpen,
 			openCreateModal,
 			closeCreateModal,
@@ -252,7 +281,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 			createProject,
 			updateProject,
 			resetProjectSchema,
-			deleteProject,
+			archiveProject,
+			unarchiveProject,
 		}),
 		[
 			projects,
@@ -262,6 +292,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 			isFetching,
 			isMutating,
 			error,
+			includeArchived,
 			isCreateModalOpen,
 			openCreateModal,
 			closeCreateModal,
@@ -273,7 +304,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 			createProject,
 			updateProject,
 			resetProjectSchema,
-			deleteProject,
+			archiveProject,
+			unarchiveProject,
 		]
 	);
 

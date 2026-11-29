@@ -1,7 +1,12 @@
+import base64
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 import math
 import time
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import UUID
+import numpy as np
 import pandas as pd
 from usfds_core.domain.entities.enums import RuleAction
 from usfds_core.domain.entities.rule import Rule, RuleVersion
@@ -17,6 +22,64 @@ from usfds_core.domain.schemas.rule_schemas import (
     RuleExecutionContext,
     RuleExecutionResult,
 )
+
+
+def _to_json_primitive(v: Any) -> Any:
+    """Convert pandas/numpy/Python values to strict JSON-serializable primitives (allow_nan=False)."""
+    if v is None:
+        return None
+    # Containers first (pd.isna on arrays/lists returns an array)
+    if isinstance(v, dict):
+        return {str(k): _to_json_primitive(val) for k, val in v.items()}
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return [_to_json_primitive(item) for item in v]
+    if isinstance(v, np.ndarray):
+        return [_to_json_primitive(item) for item in v.tolist()]
+    # Check NA/NaT/NaN before datetime/date because pd.NaT is a datetime subclass
+    try:
+        na_flag = pd.isna(v)
+        if isinstance(na_flag, (bool, np.bool_)) and bool(na_flag):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, (pd.Timestamp, datetime, date)):
+        return v.isoformat()
+    if isinstance(v, np.datetime64):
+        try:
+            return pd.Timestamp(v).isoformat()
+        except Exception:
+            return str(np.datetime_as_string(v))
+    if isinstance(v, (pd.Timedelta, timedelta)):
+        return str(v)
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, Decimal):
+        if not v.is_finite():
+            return None
+        f_val = float(v)
+        return f_val if math.isfinite(f_val) else None
+    if isinstance(v, float):
+        return float(v) if math.isfinite(v) else None
+    if isinstance(v, int):
+        return int(v)
+    if isinstance(v, str):
+        return str(v)
+    if isinstance(v, UUID):
+        return str(v)
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        raw = bytes(v)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return base64.b64encode(raw).decode("ascii")
+    if hasattr(v, "item") and callable(v.item):
+        try:
+            unwrapped = v.item()
+            if unwrapped is not v:
+                return _to_json_primitive(unwrapped)
+        except Exception:
+            pass
+    return str(v)
 
 
 class JsonLogicEvaluator:
@@ -377,15 +440,8 @@ class RuleExecutor:
 
         records = work_df.to_dict(orient="records")
         for idx, row in enumerate(records):
-            # Sanitize NaN values to None for clean JSON serialization and evaluation
-            clean_row: Dict[str, Any] = {}
-            for k, v in row.items():
-                if isinstance(v, float) and math.isnan(v):
-                    clean_row[str(k)] = None
-                elif hasattr(v, "item"):
-                    clean_row[str(k)] = v.item()
-                else:
-                    clean_row[str(k)] = v
+            # Sanitize all values to strict JSON primitives (ISS-062)
+            clean_row: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in row.items()}
 
             tx_id = str(clean_row.get(resolved_id) if resolved_id and clean_row.get(resolved_id) is not None else f"TX-{idx + 1:06d}")
             payload: Dict[str, Any] = {
@@ -414,7 +470,9 @@ class RuleExecutor:
             amt_val = 0.0
             if resolved_amount and clean_row.get(resolved_amount) is not None:
                 try:
-                    amt_val = float(clean_row[resolved_amount])
+                    parsed_amt = float(clean_row[resolved_amount])
+                    if math.isfinite(parsed_amt):
+                        amt_val = parsed_amt
                 except (ValueError, TypeError):
                     amt_val = 0.0
 
@@ -422,11 +480,13 @@ class RuleExecutor:
                 total_hits += 1
                 if gt_val == 1:
                     tp += 1
-                    fraud_amount_caught += amt_val
+                    if math.isfinite(fraud_amount_caught + amt_val):
+                        fraud_amount_caught += amt_val
                 elif gt_val == 0:
                     fp += 1
                 else:
-                    fraud_amount_caught += amt_val
+                    if math.isfinite(fraud_amount_caught + amt_val):
+                        fraud_amount_caught += amt_val
 
                 if len(sample_hits) < max_samples:
                     matched_clauses = self._extract_matched_clauses(condition, payload)
@@ -478,7 +538,7 @@ class RuleExecutor:
             precision=precision,
             recall=recall,
             fpr=fpr,
-            fraud_amount_caught=round(fraud_amount_caught, 2),
+            fraud_amount_caught=round(fraud_amount_caught, 2) if math.isfinite(fraud_amount_caught) else 0.0,
             execution_time_ms=execution_time_ms,
             avg_execution_time_ms=avg_execution_time_ms,
             sample_hits=sample_hits,

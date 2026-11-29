@@ -431,9 +431,9 @@ def test_in_use_protection_blocks_deleting_referenced_feature():
 		rule_manager=rule_manager,
 	)
 
-	# 1. Built-in cannot be deleted
+	# 1. Built-in cannot be archived
 	with pytest.raises(ValueError, match="Built-in|mặc định"):
-		feat_svc.delete_feature(features[0].feature_id, project_id=project.project_id)
+		feat_svc.archive_feature(features[0].feature_id, project_id=project.project_id)
 
 	f_base = feat_svc.create_feature(
 		project_id=project.project_id,
@@ -478,21 +478,23 @@ def test_in_use_protection_blocks_deleting_referenced_feature():
 
 	# Blocked by dependency (f_ratio)
 	with pytest.raises(ValueError):
-		feat_svc.delete_feature(f_base.feature_id, project_id=project.project_id)
-	feat_svc.delete_feature(f_ratio.feature_id, project_id=project.project_id)
+		feat_svc.archive_feature(f_base.feature_id, project_id=project.project_id)
+	feat_svc.archive_feature(f_ratio.feature_id, project_id=project.project_id)
 
 	# Still blocked by FeatureSet
 	with pytest.raises(ValueError):
-		feat_svc.delete_feature(f_base.feature_id, project_id=project.project_id)
-	feat_svc.delete_feature_set(f_set.feature_set_id, project_id=project.project_id)
+		feat_svc.archive_feature(f_base.feature_id, project_id=project.project_id)
+	feat_svc.archive_feature_set(f_set.feature_set_id, project_id=project.project_id)
 
 	# Still blocked by ACTIVE Rule
 	with pytest.raises(ValueError):
-		feat_svc.delete_feature(f_base.feature_id, project_id=project.project_id)
+		feat_svc.archive_feature(f_base.feature_id, project_id=project.project_id)
 	rule_manager.set_rule_status(rule.rule_id, RuleStatus.INACTIVE)
 
-	# Now deletion succeeds
-	assert feat_svc.delete_feature(f_base.feature_id, project_id=project.project_id) is True
+	# Now archiving succeeds and preserves archived_from_status
+	archived = feat_svc.archive_feature(f_base.feature_id, project_id=project.project_id)
+	assert archived.status == FeatureStatus.ARCHIVED
+	assert archived.archived_from_status == FeatureStatus.ACTIVE
 
 
 def test_rule_only_detection_and_backtest_auto_compile_missing_enriched_features():
@@ -591,3 +593,128 @@ def test_rule_only_detection_and_backtest_auto_compile_missing_enriched_features
 	)
 	assert bt2.total_hits == 0
 	assert any("merchant_hist_fraud_rate" in w for w in bt2.feature_warnings)
+
+
+def test_compiled_feature_pipeline_transform_assigns_string_and_boolean_columns():
+	"""ISS-063: CompiledFeaturePipeline.transform initializes and assigns STRING and BOOLEAN features without float64 LossySetitemError or incompatible-dtype warnings."""
+	import warnings
+	from usfds_core.domain.entities.feature import Feature
+
+	vel_feat = Feature(
+		feature_key="user_tx_cnt_1h",
+		display_name="User 1h TX Count",
+		megafamily=FeatureMegafamily.ORDERS,
+		compute_kind=FeatureComputeKind.VELOCITY,
+		output_type=LogicalDataType.NUMERIC,
+		config_json={"entity_key": "user_id", "agg_fn": "COUNT", "window": "1h"},
+		required_inputs=["user_id", "timestamp"],
+	)
+	py_str_feat = Feature(
+		feature_key="card_bin_prefix_6",
+		display_name="Card BIN Prefix 6",
+		megafamily=FeatureMegafamily.IDENTITY,
+		compute_kind=FeatureComputeKind.PYTHON_CODE,
+		output_type=LogicalDataType.STRING,
+		source_code="def compute(df, params):\n    return df['card_bin'].astype(str).str.slice(0, 6)\n",
+		required_inputs=["card_bin"],
+	)
+	py_bool_feat = Feature(
+		feature_key="is_high_amount_py",
+		display_name="High Amount Flag (Python)",
+		megafamily=FeatureMegafamily.MONETARY,
+		compute_kind=FeatureComputeKind.PYTHON_CODE,
+		output_type=LogicalDataType.BOOLEAN,
+		source_code="def compute(df, params):\n    return df['amount'] > 500\n",
+		required_inputs=["amount"],
+	)
+	expr_str_feat = Feature(
+		feature_key="amount_bucket_str",
+		display_name="Amount Bucket String",
+		megafamily=FeatureMegafamily.MONETARY,
+		compute_kind=FeatureComputeKind.EXPRESSION,
+		output_type=LogicalDataType.STRING,
+		config_json={"expr": "if_else(amount >= 1000, 'HIGH', 'LOW')"},
+		required_inputs=["amount"],
+		depends_on_feature_ids=[vel_feat.feature_id],
+	)
+	expr_bool_feat = Feature(
+		feature_key="is_large_expr",
+		display_name="Large Amount Expr",
+		megafamily=FeatureMegafamily.MONETARY,
+		compute_kind=FeatureComputeKind.EXPRESSION,
+		output_type=LogicalDataType.BOOLEAN,
+		config_json={"expr": "amount >= 1000"},
+		required_inputs=["amount"],
+		depends_on_feature_ids=[vel_feat.feature_id],
+	)
+
+	train_df = pd.DataFrame(
+		{
+			"event_id": ["e1", "e2", "e3"],
+			"user_id": ["u1", "u1", "u2"],
+			"timestamp": pd.to_datetime(["2026-01-01 10:00:00", "2026-01-01 10:15:00", "2026-01-01 10:20:00"]),
+			"amount": [100.0, 1200.0, 600.0],
+			"card_bin": ["60119300", "41592500", "51000011"],
+			"label": [0, 1, 0],
+		}
+	)
+	test_df = pd.DataFrame(
+		{
+			"event_id": ["e4", "e5"],
+			"user_id": ["u1", "u2"],
+			"timestamp": pd.to_datetime(["2026-01-01 10:30:00", "2026-01-01 10:40:00"]),
+			"amount": [1500.0, 200.0],
+			"card_bin": ["60119399", "41592588"],
+			"label": [1, 0],
+		}
+	)
+
+	pipeline = CompiledFeaturePipeline(
+		[vel_feat, py_str_feat, py_bool_feat, expr_str_feat, expr_bool_feat]
+	)
+	train_out = pipeline.fit_transform(train_df)
+	assert list(train_out["card_bin_prefix_6"]) == ["601193", "415925", "510000"]
+	assert list(train_out["is_high_amount_py"]) == [False, True, True]
+
+	# Transform on separate test_df (with train_history_tail populated from vel_feat!)
+	# Treat FutureWarning (which is TypeError/LossySetitemError in pandas 3.x) as an error
+	with warnings.catch_warnings():
+		warnings.simplefilter("error", FutureWarning)
+		test_out = pipeline.transform(test_df)
+	assert list(test_out["card_bin_prefix_6"]) == ["601193", "415925"]
+	assert list(test_out["is_high_amount_py"]) == [True, False]
+	assert list(test_out["amount_bucket_str"]) == ["HIGH", "LOW"]
+	assert list(test_out["is_large_expr"]) == [True, False]
+	assert list(test_out["user_tx_cnt_1h"]) == [3.0, 2.0]
+
+	# Multi-level DAG: Level 0 PYTHON_CODE STRING & BOOLEAN feeding Level 1 DuckDB VELOCITY with train_history_tail
+	vel_on_str = Feature(
+		feature_key="prefix_cnt_24h",
+		display_name="Prefix 24h Count",
+		megafamily=FeatureMegafamily.ORDERS,
+		compute_kind=FeatureComputeKind.VELOCITY,
+		output_type=LogicalDataType.NUMERIC,
+		depends_on_feature_ids=[py_str_feat.feature_id],
+		config_json={"entity_key": "card_bin_prefix_6", "agg_fn": "COUNT", "window": "24h"},
+	)
+	vel_on_bool = Feature(
+		feature_key="high_amt_flag_cnt_24h",
+		display_name="High Amount Flag 24h Count",
+		megafamily=FeatureMegafamily.ORDERS,
+		compute_kind=FeatureComputeKind.VELOCITY,
+		output_type=LogicalDataType.NUMERIC,
+		depends_on_feature_ids=[py_bool_feat.feature_id],
+		config_json={"entity_key": "is_high_amount_py", "agg_fn": "COUNT", "window": "24h"},
+	)
+	stacked_pipe = CompiledFeaturePipeline([py_str_feat, py_bool_feat, vel_on_str, vel_on_bool])
+	stacked_pipe.fit_transform(train_df)
+	assert stacked_pipe.train_history_tail is not None and len(stacked_pipe.train_history_tail) > 0
+	with warnings.catch_warnings():
+		warnings.simplefilter("error", FutureWarning)
+		stacked_test = stacked_pipe.transform(test_df)
+	assert list(stacked_test["card_bin_prefix_6"]) == ["601193", "415925"]
+	assert list(stacked_test["is_high_amount_py"]) == [True, False]
+	assert list(stacked_test["prefix_cnt_24h"]) == [1.0, 1.0]
+	assert list(stacked_test["high_amt_flag_cnt_24h"]) == [1.0, 1.0]
+
+

@@ -161,6 +161,40 @@ class TestQueueDispatchers(unittest.TestCase):
 		self.assertEqual(job_opts["attempts"], 1)
 		self.assertNotIn("backoff", job_opts)
 
+	def test_raise_from_failed_reason_preserves_value_error_and_raises_runtime_error_for_other(self):
+		"""ISS-062: raise_from_failed_reason raises ValueError only for 'ValueError:' prefix; TypeError/unknown/no-prefix raise RuntimeError."""
+		from usfds_infra.job_queue.bullmq_queue import raise_from_failed_reason
+
+		with self.assertRaises(ValueError) as ve_ctx:
+			raise_from_failed_reason("ValueError: invalid threshold")
+		self.assertEqual(str(ve_ctx.exception), "invalid threshold")
+
+		with self.assertRaises(LookupError) as le_ctx:
+			raise_from_failed_reason("LookupError: artifact missing")
+		self.assertEqual(str(le_ctx.exception), "artifact missing")
+
+		with self.assertRaises(FileNotFoundError) as fnf_ctx:
+			raise_from_failed_reason("FileNotFoundError: file missing")
+		self.assertEqual(str(fnf_ctx.exception), "file missing")
+
+		with self.assertRaises(RuntimeError) as te_ctx:
+			raise_from_failed_reason("TypeError: Object of type Timestamp is not JSON serializable")
+		self.assertIn("Timestamp", str(te_ctx.exception))
+
+		with self.assertRaises(RuntimeError) as raw_ctx:
+			raise_from_failed_reason("Object of type Timestamp is not JSON serializable")
+		self.assertIn("Timestamp", str(raw_ctx.exception))
+
+	def test_raise_from_failed_reason_preserves_resource_conflict_error(self):
+		"""ISS-065 / INV-008: Worker ResourceConflictError/DatasetInUseError/RuleInUseError re-raise ResourceConflictError for HTTP 409."""
+		from usfds_core.domain.exceptions import ResourceConflictError
+		from usfds_infra.job_queue.bullmq_queue import raise_from_failed_reason
+
+		for prefix in ("ResourceConflictError", "DatasetInUseError", "RuleInUseError"):
+			with self.assertRaises(ResourceConflictError) as ctx:
+				raise_from_failed_reason(f"{prefix}: project is ARCHIVED")
+			self.assertEqual(str(ctx.exception), "project is ARCHIVED")
+
 
 if __name__ == "__main__":
 	unittest.main()

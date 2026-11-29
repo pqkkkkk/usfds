@@ -1,5 +1,5 @@
 # 03 — Architecture Principles, System Invariants & Guardrail Matrix
-<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added; bug details moved to docs/issues. -->
+<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added; bug details moved to docs/issues. [26-11-29] Updated INV-003 and INV-011 for archive-only lineage lifecycle (ISS-065). -->
 
 Read this file for **every** task (plan and review).
 
@@ -58,9 +58,9 @@ Read this file for **every** task (plan and review).
 
 ### `INV-003` — 3-scope RBAC (`OWN < PROJECT < SYSTEM`) & no privilege escalation
 - **Rule:**
-  - `GrantScope.OWN` allows read / update / delete only where `user_id == actor.user_id`; list queries under `OWN` filter `owner_id = actor.user_id` (`ISS-043`).
+  - `GrantScope.OWN` allows read / update / archive-unarchive (and non-lineage delete) only where `user_id == actor.user_id`; list queries under `OWN` filter `owner_id = actor.user_id` (`ISS-043`, `ISS-065`). Lineage archive/unarchive permissions are `project:archive`, `dataset:archive`, `rule:archive`, `feature:archive`, `model:archive` (one permission covers both `/archive` and `/unarchive`). <!-- [26-11-29] -->
   - `SYSTEM_ONLY_PERMISSIONS` are never granted to `RoleScope.PROJECT` roles; a non-`system_admin` cannot grant more than they hold; the last `project_admin` of a project cannot be removed or demoted.
-- **Enforcement:** Tier 2 (`test_auth_and_rbac_api.py`, `test_authz_enforcement.py`, `test_authz_management.py`) + Tier 3 for every new router / endpoint.
+- **Enforcement:** Tier 2 (`test_auth_and_rbac_api.py`, `test_authz_enforcement.py`, `test_authz_management.py`, `test_archive_lifecycle_api.py`) + Tier 3 for every new router / endpoint. <!-- [26-11-29] -->
 
 ### `INV-004` — File I/O boundary & user-code sandbox
 - **Rule:**
@@ -118,11 +118,12 @@ Read this file for **every** task (plan and review).
   - Binary label normalization never silently coerces unknown labels to `0` / `-1` while reporting `PASSED` (`ISS-047`); it fails fast or uses the shared normalizer across mapping → warehouse → rule backtest → training (`C4`).
 - **Enforcement:** Tier 2 (`test_system_metadata.py`, `test_mapping_service.py`, `test_project_warehouse.py`, `test_rule_engine.py`) + Tier 3.
 
-### `INV-011` — Safe deletion & zero orphans
+### `INV-011` — Archive-only lineage lifecycle, in-use guards & zero orphans
 - **Rule:**
-  - In-use resources cannot be deleted: dataset with an active job → `409`; feature with dependents / in a `FeatureSet` / used by an `ACTIVE` rule → `400`; `CORE` metadata → `400`; project with active jobs or training runs (`ITrainingRunRepository.list_active_by_project`) → `400`; active rules or rules in a project with active `use_rules=True` jobs → `409` (non-active rules soft-archive to read-only `RuleStatus.ARCHIVED`, `ISS-002`, `ISS-048`). <!-- [26-11-28] -->
-  - Deleting a DB record that owns files (e.g. `delete_dataset`) also deletes its artifacts on `IFileStorage` (`ISS-017`). `user_id` foreign keys use `ON DELETE RESTRICT` (`ISS-023`).
-- **Enforcement:** Tier 2 (`test_dataset_api.py`, `test_feature_api.py`, `test_migrations.py`) + Tier 3.
+  - **Archive-only lineage (`ISS-065`):** The 7 lineage resources (`Project`, `Dataset`, `Rule`, `Feature`, `FeatureSet`, `Model`, `ModelVersion`) have no HTTP `DELETE` routes; they transition exclusively through `POST .../{archive,unarchive}`, preserve all `IFileStorage` artifacts and audit lineage, hide `ARCHIVED` rows from default list queries (`include_archived=False`), and record `archived_at` (plus `archived_from_status` on multi-state `Rule`, `Feature`, `ModelVersion`). Archiving a `Project` does not mutate child statuses, blocks new writes/runs under `ProjectStatus.ARCHIVED` (`409`), and keeps `raw_schema` locked (`BR-PM-03`) while any active or archived dataset/rule exists. <!-- [26-11-29] -->
+  - **In-use & active-state guards (`409 Conflict`):** Archiving is blocked when: `Project` or `Dataset` has active `PENDING`/`RUNNING` `TrainingRun` or `DetectionJob`; `Rule` is `ACTIVE` or a project has active `use_rules=True` detection jobs; `ModelVersion` is `APPROVED` or referenced by an active detection job; `Model` has active training runs, active detection jobs, or an `APPROVED` version (global built-in models also require `model_builtin:manage`); `Feature` is built-in, has dependents, is in a `FeatureSet`, or is used by an `ACTIVE` rule; `FeatureSet` is built-in. Archived resources are rejected (`409`/`400`) when referenced by new mapping, feature engineering, training, activation, or detection operations. <!-- [26-11-29] -->
+  - **Non-lineage hard delete & FK integrity:** `ProjectMember`, member role assignments, and non-`CORE` `SystemColumnMetadata` rows retain hard delete (`CORE` metadata delete blocked `400`). `user_id` foreign keys use `ON DELETE RESTRICT` (`ISS-023`). <!-- [26-11-29] -->
+- **Enforcement:** Tier 2 (`test_archive_lifecycle.py`, `test_archive_repositories.py`, `test_archive_lifecycle_api.py`, `test_dataset_api.py`, `test_feature_api.py`, `test_migrations.py`) + Tier 3. <!-- [26-11-29] -->
 
 ### `INV-012` — Optimistic concurrency & immutable history
 - **Rule:**
@@ -170,7 +171,7 @@ Read this file for **every** task (plan and review).
 | `INV-008` | Queue sync, idempotency, DB hygiene | 1 + 2 | `test_worker_guards.py`, `test_queue_mode_api.py`, `test_remote_poller.py` | — |
 | `INV-009` | Two-tier prep & anti-leakage | 2 + 3 | `test_architecture_guards.py`, `test_feature_engineering_service.py`, `test_artifact_manifest_and_pipeline.py` | — <!-- [26-11-28] --> |
 | `INV-010` | Single-source columns & labels | 2 + 3 | `test_system_metadata.py`, `test_mapping_service.py`, `test_project_warehouse.py`, `test_rule_engine.py` | — |
-| `INV-011` | In-use & zero-orphan delete | 2 + 3 | `test_dataset_api.py`, `test_feature_api.py`, `test_rule_api.py`, `test_project_api.py`, `test_migrations.py` | — <!-- [26-11-28] --> |
+| `INV-011` | Archive-only lineage & in-use guards | 2 + 3 | `test_archive_lifecycle.py`, `test_archive_repositories.py`, `test_archive_lifecycle_api.py`, `test_dataset_api.py`, `test_feature_api.py`, `test_rule_api.py`, `test_project_api.py`, `test_migrations.py` | — <!-- [26-11-29] --> |
 | `INV-012` | Optimistic lock & immutability | 2 | `test_case_repositories.py`, `test_model_version_uniqueness.py`, `test_rule_api.py` | — |
 | `INV-013` | Hybrid decision & metric math | 2 + 3 | `test_architecture_guards.py`, `test_insight_report_service.py` | — |
 | `INV-014` | FE layering & error propagation | 1 + 2 | `test_layering_guard.mjs`, `client.test.ts`, `usfds-review` | `ISS-032` |

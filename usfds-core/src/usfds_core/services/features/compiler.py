@@ -55,6 +55,59 @@ def _coerce_column_series(series: pd.Series, output_type: str) -> pd.Series:
 	return pd.to_numeric(series, errors="coerce").astype("float64")
 
 
+def _empty_series_like(template: pd.Series, length: int) -> pd.Series:
+	"""Create an empty/null Series matching template dtype for safe history-tail alignment."""
+	if isinstance(template.dtype, pd.BooleanDtype) or pd.api.types.is_bool_dtype(template):
+		return pd.Series([pd.NA] * length, dtype="boolean")
+	if pd.api.types.is_datetime64_any_dtype(template):
+		return pd.Series([pd.NaT] * length, dtype=template.dtype)
+	if (
+		pd.api.types.is_string_dtype(template)
+		or pd.api.types.is_object_dtype(template)
+		or isinstance(template.dtype, pd.CategoricalDtype)
+	):
+		return pd.Series([None] * length, dtype="object")
+	return pd.Series(np.nan, index=range(length), dtype="float64")
+
+
+def _assign_target_series(
+	combined_work: pd.DataFrame,
+	col_name: str,
+	series: pd.Series,
+	output_type: str,
+) -> None:
+	"""Assign target-row values into combined_work with dtype-safe initialization (ISS-063)."""
+	mask = combined_work["_is_target"] == 1
+	if output_type == LogicalDataType.BOOLEAN.value:
+		if col_name not in combined_work.columns:
+			combined_work[col_name] = pd.Series(pd.NA, index=combined_work.index, dtype="boolean")
+		elif not isinstance(combined_work[col_name].dtype, pd.BooleanDtype):
+			try:
+				combined_work[col_name] = combined_work[col_name].astype("boolean")
+			except (TypeError, ValueError):
+				combined_work[col_name] = combined_work[col_name].astype("object")
+		if isinstance(combined_work[col_name].dtype, pd.BooleanDtype):
+			combined_work.loc[mask, col_name] = series.astype("boolean").array
+		else:
+			combined_work.loc[mask, col_name] = series.astype("object").to_numpy()
+		return
+
+	if output_type == LogicalDataType.STRING.value:
+		if col_name not in combined_work.columns:
+			combined_work[col_name] = pd.Series(None, index=combined_work.index, dtype="object")
+		elif not pd.api.types.is_object_dtype(combined_work[col_name]):
+			combined_work[col_name] = combined_work[col_name].astype("object")
+		combined_work.loc[mask, col_name] = series.astype("object").to_numpy()
+		return
+
+	# Default: NUMERIC
+	if col_name not in combined_work.columns:
+		combined_work[col_name] = pd.Series(np.nan, index=combined_work.index, dtype="float64")
+	elif not pd.api.types.is_float_dtype(combined_work[col_name]):
+		combined_work[col_name] = pd.to_numeric(combined_work[col_name], errors="coerce").astype("float64")
+	combined_work.loc[mask, col_name] = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64)
+
+
 class DAGResolver:
 	"""Resolves feature dependencies via Kahn's algorithm into parallel topological levels."""
 
@@ -449,10 +502,10 @@ class CompiledFeaturePipeline:
 		# Combined frame for causal DuckDB velocity continuity across train->test boundary
 		if self.train_history_tail is not None and len(self.train_history_tail) > 0:
 			tail = self.train_history_tail.copy().reset_index(drop=True)
-			# Align missing columns in tail with target columns safely
+			# Align missing columns in tail with target columns safely (dtype-aligned)
 			for c in target_df.columns:
 				if c not in tail.columns and c not in ("_row_idx", "_is_target"):
-					tail[c] = np.nan
+					tail[c] = _empty_series_like(target_df[c], len(tail))
 			tail = tail[[c for c in target_df.columns if c not in ("_row_idx", "_is_target")]].copy()
 			tail["_row_idx"] = np.arange(-len(tail), 0, dtype=np.int64)
 			tail["_is_target"] = 0
@@ -503,20 +556,14 @@ class CompiledFeaturePipeline:
 					for f in duckdb_feats:
 						series = _coerce_column_series(duck_indexed[f.feature_key], f.output_type.value)
 						target_df[f.feature_key] = series
-						if f.feature_key not in combined_work.columns:
-							combined_work[f.feature_key] = np.nan
-						mask = combined_work["_is_target"] == 1
-						combined_work.loc[mask, f.feature_key] = series.to_numpy()
+						_assign_target_series(combined_work, f.feature_key, series, f.output_type.value)
 
 			for f in target_feats:
 				spec = TargetRateSpec.model_validate(f.config_json or {})
 				state = self.fitted_states.get(f.feature_key, {})
 				series = TargetRateEncoder.transform(target_df, spec.group_col, state)
 				target_df[f.feature_key] = series
-				if f.feature_key not in combined_work.columns:
-					combined_work[f.feature_key] = np.nan
-				mask = combined_work["_is_target"] == 1
-				combined_work.loc[mask, f.feature_key] = series.to_numpy()
+				_assign_target_series(combined_work, f.feature_key, series, LogicalDataType.NUMERIC.value)
 
 			if python_feats:
 				py_res, _ = runner.run_level(
@@ -529,10 +576,7 @@ class CompiledFeaturePipeline:
 				for f in python_feats:
 					series = _coerce_column_series(py_indexed[f.feature_key], f.output_type.value)
 					target_df[f.feature_key] = series
-					if f.feature_key not in combined_work.columns:
-						combined_work[f.feature_key] = np.nan
-					mask = combined_work["_is_target"] == 1
-					combined_work.loc[mask, f.feature_key] = series.to_numpy()
+					_assign_target_series(combined_work, f.feature_key, series, f.output_type.value)
 
 		return target_df.drop(columns=["_row_idx", "_is_target"], errors="ignore")
 

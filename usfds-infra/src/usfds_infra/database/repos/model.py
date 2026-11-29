@@ -5,7 +5,14 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from usfds_core.domain.entities.enums import DatasetRole, ExecutionType, ModelVersionStatus, RiskLevel, TrainingRunStatus
+from usfds_core.domain.entities.enums import (
+    DatasetRole,
+    ExecutionType,
+    ModelStatus,
+    ModelVersionStatus,
+    RiskLevel,
+    TrainingRunStatus,
+)
 from usfds_core.domain.entities.model import Model, ModelVersion, RunDataset, TrainingRun
 from usfds_core.repositories.base_model_repo import IModelRepository
 from usfds_core.repositories.base_model_version_repo import (
@@ -53,6 +60,13 @@ class SqliteModelRepository(IModelRepository):
             except ValueError:
                 risk_val = record.risk_level
 
+        status_val: Union[ModelStatus, str] = ModelStatus.ACTIVE
+        if record.status:
+            try:
+                status_val = ModelStatus(record.status)
+            except ValueError:
+                status_val = record.status
+
         return Model(
             model_id=UUID(record.model_id),
             project_id=UUID(record.project_id) if record.project_id else None,
@@ -66,6 +80,8 @@ class SqliteModelRepository(IModelRepository):
             default_hyperparameters=record.default_hyperparameters,
             risk_level=risk_val,
             github_repo=record.github_repo,
+            status=status_val,
+            archived_at=record.archived_at,
             created_at=record.created_at,
             updated_at=record.updated_at,
         )
@@ -82,6 +98,11 @@ class SqliteModelRepository(IModelRepository):
             if hasattr(model.risk_level, "value")
             else str(model.risk_level) if model.risk_level else None
         )
+        status_str = (
+            model.status.value
+            if hasattr(model.status, "value")
+            else str(model.status) if model.status else ModelStatus.ACTIVE.value
+        )
 
         if record is None:
             record = MLModel(
@@ -97,6 +118,8 @@ class SqliteModelRepository(IModelRepository):
                 default_hyperparameters=model.default_hyperparameters,
                 risk_level=risk_str,
                 github_repo=model.github_repo,
+                status=status_str,
+                archived_at=model.archived_at,
                 created_at=model.created_at or datetime.now(timezone.utc),
                 updated_at=model.updated_at or datetime.now(timezone.utc),
             )
@@ -113,6 +136,8 @@ class SqliteModelRepository(IModelRepository):
             record.default_hyperparameters = model.default_hyperparameters
             record.risk_level = risk_str
             record.github_repo = model.github_repo
+            record.status = status_str
+            record.archived_at = model.archived_at
             record.updated_at = datetime.now(timezone.utc)
 
         self.session.flush()
@@ -122,8 +147,18 @@ class SqliteModelRepository(IModelRepository):
         record = self.session.get(MLModel, str(model_id))
         return self._to_entity(record) if record else None
 
-    def list_models(self) -> List[Model]:
-        stmt = select(MLModel).order_by(MLModel.created_at.desc())
+    def list_models(
+        self,
+        include_archived: bool = False,
+        status: Optional[Union[ModelStatus, str]] = None,
+    ) -> List[Model]:
+        stmt = select(MLModel)
+        if status is not None:
+            status_str = status.value if hasattr(status, "value") else str(status)
+            stmt = stmt.where(MLModel.status == status_str)
+        elif not include_archived:
+            stmt = stmt.where(MLModel.status != ModelStatus.ARCHIVED.value)
+        stmt = stmt.order_by(MLModel.created_at.desc())
         records = self.session.execute(stmt).scalars().all()
         return [self._to_entity(r) for r in records]
 
@@ -157,6 +192,13 @@ class SqliteModelVersionRepository(IModelVersionRepository):
             except ValueError:
                 status_val = record.status
 
+        archived_from_val: Optional[Union[ModelVersionStatus, str]] = None
+        if record.archived_from_status:
+            try:
+                archived_from_val = ModelVersionStatus(record.archived_from_status)
+            except ValueError:
+                archived_from_val = record.archived_from_status
+
         return ModelVersion(
             version_id=UUID(record.version_id),
             model_id=UUID(record.model_id),
@@ -171,6 +213,8 @@ class SqliteModelVersionRepository(IModelVersionRepository):
             framework=record.framework,
             decision_threshold=record.decision_threshold,
             status=status_val,
+            archived_at=record.archived_at,
+            archived_from_status=archived_from_val,
             registered_by=record.registered_by,
             registered_at=record.registered_at,
         )
@@ -181,6 +225,13 @@ class SqliteModelVersionRepository(IModelVersionRepository):
             version.status.value
             if hasattr(version.status, "value")
             else str(version.status)
+        )
+        archived_from_str = (
+            version.archived_from_status.value
+            if hasattr(version.archived_from_status, "value")
+            else str(version.archived_from_status)
+            if version.archived_from_status is not None
+            else None
         )
 
         try:
@@ -200,6 +251,8 @@ class SqliteModelVersionRepository(IModelVersionRepository):
                         framework=version.framework,
                         decision_threshold=version.decision_threshold,
                         status=status_str,
+                        archived_at=version.archived_at,
+                        archived_from_status=archived_from_str,
                         registered_by=version.registered_by,
                         registered_at=version.registered_at or datetime.now(timezone.utc),
                     )
@@ -213,6 +266,8 @@ class SqliteModelVersionRepository(IModelVersionRepository):
                     record.framework = version.framework
                     record.decision_threshold = version.decision_threshold
                     record.status = status_str
+                    record.archived_at = version.archived_at
+                    record.archived_from_status = archived_from_str
                 self.session.flush()
         except IntegrityError as exc:
             err_msg = str(exc.orig or exc)
@@ -245,6 +300,7 @@ class SqliteModelVersionRepository(IModelVersionRepository):
             model_id,
             project_id=project_id,
             scope_to_project=scope_to_project,
+            include_archived=True,
         )
         if not versions:
             return None
@@ -256,12 +312,19 @@ class SqliteModelVersionRepository(IModelVersionRepository):
         project_id: Optional[UUID] = None,
         *,
         scope_to_project: bool = False,
+        include_archived: bool = False,
+        status: Optional[Union[ModelVersionStatus, str]] = None,
     ) -> List[ModelVersion]:
         stmt = select(ModelVersionModel).where(ModelVersionModel.model_id == str(model_id))
         if project_id is not None:
             stmt = stmt.where(ModelVersionModel.project_id == str(project_id))
         elif scope_to_project:
             stmt = stmt.where(ModelVersionModel.project_id.is_(None))
+        if status is not None:
+            status_str = status.value if hasattr(status, "value") else str(status)
+            stmt = stmt.where(ModelVersionModel.status == status_str)
+        elif not include_archived:
+            stmt = stmt.where(ModelVersionModel.status != ModelVersionStatus.ARCHIVED.value)
         stmt = stmt.order_by(ModelVersionModel.registered_at.desc())
         records = self.session.execute(stmt).scalars().all()
         entities = [self._to_entity(r) for r in records]

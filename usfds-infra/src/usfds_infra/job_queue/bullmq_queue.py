@@ -4,6 +4,7 @@ import sys
 import time
 from typing import Any, Callable, Coroutine, Dict, Optional
 
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_infra.database.engine import to_psycopg_conninfo
 
 QUEUE_TRAINING = "usfds-training"
@@ -42,13 +43,15 @@ class QueueWaitTimeoutError(TimeoutError):
 def raise_from_failed_reason(failed_reason: Optional[str]) -> None:
 	"""Re-raise a worker failure ("<ExceptionType>: <message>", see usfds-worker main.py) as the original exception type."""
 	reason = str(failed_reason or "Worker job failed")
+	if reason.startswith(("ResourceConflictError:", "DatasetInUseError:", "RuleInUseError:")):
+		raise ResourceConflictError(reason.split(":", 1)[1].strip())
 	if reason.startswith("FileNotFoundError:"):
 		raise FileNotFoundError(reason.split(":", 1)[1].strip())
 	if reason.startswith("LookupError:"):
 		raise LookupError(reason.split(":", 1)[1].strip())
 	if reason.startswith("ValueError:"):
 		raise ValueError(reason.split(":", 1)[1].strip())
-	raise ValueError(reason)
+	raise RuntimeError(reason)
 
 
 def build_bullmq_opts(db_url: str, schema: str = DEFAULT_SCHEMA) -> Dict[str, Any]:

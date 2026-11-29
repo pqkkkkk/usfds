@@ -74,7 +74,7 @@ describe('M4 Project Portal & Settings Feature Visibility', () => {
 								permissions: {
 									'project:read': ['PROJECT'],
 									'project:update': ['PROJECT'],
-									'project:delete': ['PROJECT'],
+									'project:archive': ['PROJECT'],
 									'project:reset_schema': ['PROJECT'],
 									'project_member:read': ['PROJECT'],
 									'project_member:manage': ['PROJECT'],
@@ -107,15 +107,15 @@ describe('M4 Project Portal & Settings Feature Visibility', () => {
 		// Create project hidden when lacking project:create
 		expect(screen.queryByText('Dự án mới')).not.toBeInTheDocument();
 
-		// Project 1 (fraud_analyst): edit/archive/delete hidden
+		// Project 1 (fraud_analyst): edit/archive hidden
 		expect(screen.queryByLabelText('Chỉnh sửa Dự án 1')).not.toBeInTheDocument();
-		expect(screen.queryByLabelText('Archive Dự án 1')).not.toBeInTheDocument();
+		expect(screen.queryByLabelText('Lưu trữ Dự án 1')).not.toBeInTheDocument();
 		expect(screen.queryByLabelText('Xóa Dự án 1')).not.toBeInTheDocument();
 
-		// Project 2 (project_admin): edit/archive/delete visible
+		// Project 2 (project_admin): edit/archive visible; hard-delete removed
 		expect(screen.getByLabelText('Chỉnh sửa Dự án 2')).toBeInTheDocument();
-		expect(screen.getByLabelText('Archive Dự án 2')).toBeInTheDocument();
-		expect(screen.getByLabelText('Xóa Dự án 2')).toBeInTheDocument();
+		expect(screen.getByLabelText('Lưu trữ Dự án 2')).toBeInTheDocument();
+		expect(screen.queryByLabelText('Xóa Dự án 2')).not.toBeInTheDocument();
 
 		unmount();
 

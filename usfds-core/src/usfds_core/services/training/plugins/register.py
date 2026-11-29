@@ -3,8 +3,9 @@
 import io
 import json
 import logging
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
+import stat
 import tempfile
 from typing import Optional, Tuple, Union
 from uuid import NAMESPACE_DNS, UUID, uuid4, uuid5
@@ -15,41 +16,88 @@ from usfds_core.domain.entities.model import Model
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest, PluginValidationResult
 from usfds_core.repositories.base_model_repo import IModelRepository
 from usfds_core.services.training.plugins.runner_template import RUNNER_SCRIPT_FILENAME
-from usfds_core.services.training.plugins.validator import ModelPluginValidator
+from usfds_core.services.training.plugins.validator import (
+    ModelPluginValidator,
+    _is_ignored_archive_path,
+    is_ignored_archive_path,
+)
 from usfds_core.storage.base_storage import IFileStorage
 
 logger = logging.getLogger(__name__)
 
 
 def package_directory_to_zip_bytes(source_dir: Path) -> bytes:
-    """Compress a directory into a clean in-memory ZIP archive (excluding __pycache__ and .venv)."""
+    """Compress a directory into a clean in-memory ZIP archive (excluding __MACOSX, ._*, __pycache__, .venv)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(source_dir.rglob("*")):
             if file_path.is_dir():
                 continue
             rel_parts = file_path.relative_to(source_dir).parts
-            if any(part in ("__pycache__", ".git", ".venv", "venv", ".pytest_cache") for part in rel_parts):
-                continue
-            if file_path.suffix == ".pyc" or file_path.name == RUNNER_SCRIPT_FILENAME:
+            if is_ignored_archive_path(rel_parts, for_packaging=True):
                 continue
             arcname = "/".join(rel_parts)
             zf.write(file_path, arcname=arcname)
     return buf.getvalue()
 
 
-def extract_zip_bytes_to_directory(zip_bytes: bytes, target_dir: Path) -> Path:
-    """Extract ZIP bytes into `target_dir`. If the archive has a single top-level directory, flatten it."""
-    target_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-        zf.extractall(target_dir)
+def extract_zip_bytes_to_directory(
+    zip_bytes: bytes,
+    target_dir: Path,
+    *,
+    flatten_single_root: bool = True,
+) -> Path:
+    """Safely extract ZIP bytes into `target_dir`, filtering macOS metadata and blocking Zip Slip (ISS-064).
 
-    entries = [p for p in target_dir.iterdir() if p.name != "__MACOSX"]
-    if len(entries) == 1 and entries[0].is_dir():
-        nested_root = entries[0]
-        for child in list(nested_root.iterdir()):
-            shutil.move(str(child), str(target_dir / child.name))
-        shutil.rmtree(nested_root, ignore_errors=True)
+    If `flatten_single_root` is True and the archive has a single top-level directory, flatten it safely
+    via a temporary staging directory (handles same-name nested dirs like `svm/svm`).
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    resolved_target = target_dir.resolve()
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        for info in zf.infolist():
+            raw_name = info.filename.replace("\\", "/")
+            posix_path = PurePosixPath(raw_name)
+            if (
+                raw_name.startswith("/")
+                or any(part == ".." for part in posix_path.parts)
+                or (posix_path.parts and ":" in posix_path.parts[0])
+            ):
+                raise ValueError(f"Unsafe ZIP entry path detected (Zip Slip): '{info.filename}'")
+
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == stat.S_IFLNK:
+                raise ValueError(f"Symbolic link entry not permitted in ZIP archive: '{info.filename}'")
+
+            parts = [p for p in posix_path.parts if p not in ("", ".")]
+            if not parts or is_ignored_archive_path(parts):
+                continue
+
+            dest_path = (resolved_target / Path(*parts)).resolve()
+            if not dest_path.is_relative_to(resolved_target):
+                raise ValueError(f"Unsafe ZIP entry path escapes target directory: '{info.filename}'")
+
+            if info.is_dir():
+                dest_path.mkdir(parents=True, exist_ok=True)
+            else:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, open(dest_path, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+
+    if flatten_single_root:
+        entries = [p for p in target_dir.iterdir() if not is_ignored_archive_path((p.name,))]
+        if len(entries) == 1 and entries[0].is_dir():
+            nested_root = entries[0]
+            staging_dir = Path(tempfile.mkdtemp(prefix="_usfds_flatten_", dir=target_dir))
+            try:
+                for child in list(nested_root.iterdir()):
+                    shutil.move(str(child), str(staging_dir / child.name))
+                shutil.rmtree(nested_root, ignore_errors=True)
+                for child in list(staging_dir.iterdir()):
+                    shutil.move(str(child), str(target_dir / child.name))
+            finally:
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
     return target_dir
 
@@ -68,9 +116,7 @@ def package_model_bundle_bytes(
                 if file_path.is_dir():
                     continue
                 rel_parts = file_path.relative_to(plugin_src_dir).parts
-                if any(part in ("__pycache__", ".git", ".venv", "venv") for part in rel_parts):
-                    continue
-                if file_path.suffix == ".pyc":
+                if is_ignored_archive_path(rel_parts, for_packaging=True):
                     continue
                 arcname = "src/" + "/".join(rel_parts)
                 zf.write(file_path, arcname=arcname)
@@ -80,6 +126,8 @@ def package_model_bundle_bytes(
                 if file_path.is_dir():
                     continue
                 rel_parts = file_path.relative_to(artifact_dir).parts
+                if is_ignored_archive_path(rel_parts, for_packaging=False):
+                    continue
                 arcname = "artifacts/" + "/".join(rel_parts)
                 zf.write(file_path, arcname=arcname)
 

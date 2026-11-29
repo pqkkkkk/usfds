@@ -5,13 +5,10 @@ import {
 	X,
 	ShieldAlert,
 	Loader2,
-	CheckCircle2,
-	Archive,
 } from 'lucide-react';
 import type {
 	CreateProjectRequest,
 	ProjectResponse,
-	ProjectStatus,
 	UpdateProjectRequest,
 } from '../../../types/project';
 
@@ -32,7 +29,6 @@ const ProjectFormDialogContent: React.FC<Omit<ProjectFormModalProps, 'isOpen'>> 
 	const isEditMode = Boolean(editingProject);
 	const [projectName, setProjectName] = useState(editingProject?.project_name || '');
 	const [description, setDescription] = useState(editingProject?.description || '');
-	const [status, setStatus] = useState<ProjectStatus>(editingProject?.status || 'ACTIVE');
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -51,7 +47,6 @@ const ProjectFormDialogContent: React.FC<Omit<ProjectFormModalProps, 'isOpen'>> 
 				await onUpdate(editingProject.project_id, {
 					project_name: trimmedName,
 					description: description.trim() || undefined,
-					status,
 				});
 			} else {
 				await onCreate({
@@ -151,47 +146,6 @@ const ProjectFormDialogContent: React.FC<Omit<ProjectFormModalProps, 'isOpen'>> 
 							className="w-full px-3 py-2 bg-dark-950 border border-dark-700 rounded-lg text-xs text-slate-200 focus:border-brand-500 focus:outline-none transition resize-none"
 						/>
 					</div>
-
-					{isEditMode && (
-						<div>
-							<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-								Trạng thái dự án
-							</label>
-							<div className="grid grid-cols-2 gap-2.5">
-								<button
-									type="button"
-									onClick={() => setStatus('ACTIVE')}
-									className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition ${
-										status === 'ACTIVE'
-											? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-											: 'bg-dark-950 border-dark-800 text-slate-400 hover:text-slate-200'
-									}`}
-								>
-									<CheckCircle2 className="w-4 h-4 shrink-0" />
-									<div>
-										<div className="text-xs font-bold font-mono">Đang hoạt động</div>
-										<div className="text-[10px] opacity-80">Đang hoạt động</div>
-									</div>
-								</button>
-
-								<button
-									type="button"
-									onClick={() => setStatus('ARCHIVED')}
-									className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition ${
-										status === 'ARCHIVED'
-											? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-											: 'bg-dark-950 border-dark-800 text-slate-400 hover:text-slate-200'
-									}`}
-								>
-									<Archive className="w-4 h-4 shrink-0" />
-									<div>
-										<div className="text-xs font-bold font-mono">Đã lưu trữ</div>
-										<div className="text-[10px] opacity-80">Chỉ đọc</div>
-									</div>
-								</button>
-							</div>
-						</div>
-					)}
 
 					{/* Modal Footer */}
 					<div className="flex items-center justify-end gap-2.5 pt-3 border-t border-dark-800">

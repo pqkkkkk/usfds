@@ -19,12 +19,22 @@ from usfds_infra.compute import ModalTrainingProvider
 from usfds_infra.database import (
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
+	SqliteDetectionJobRepository,
 	SqliteModelRepository,
 	SqliteModelVersionRepository,
+	SqliteProjectRepository,
 	SqliteTrainingRunRepository,
 )
 from usfds_infra.job_queue import QueueTrainingDispatcher
-from usfds_server.providers.repos import get_artifact_repo, get_dataset_repo, get_model_repo, get_model_version_repo, get_training_run_repo
+from usfds_server.providers.repos import (
+	get_artifact_repo,
+	get_dataset_repo,
+	get_detection_job_repo,
+	get_model_repo,
+	get_model_version_repo,
+	get_project_repo,
+	get_training_run_repo,
+)
 from usfds_server.dependencies import get_db, get_storage, get_job_queue
 from usfds_server.config import settings
 
@@ -68,6 +78,8 @@ def _assemble_training_service(
     storage: IFileStorage,
     provider_registry: RemoteProviderRegistry,
     compute_policy: ComputeSelectionPolicy,
+    project_repo: Optional[SqliteProjectRepository] = None,
+    detection_job_repo: Optional[SqliteDetectionJobRepository] = None,
 ) -> TrainingOrchestrationService:
     executor: Optional[TrainingRunExecutor] = None
 
@@ -97,6 +109,8 @@ def _assemble_training_service(
         model_repo=model_repo,
         dataset_artifact_repo=artifact_repo,
         dataset_repo=dataset_repo,
+        project_repo=project_repo,
+        detection_job_repo=detection_job_repo,
         file_storage=storage,
         plugin_registry=plugin_registry,
         provider_registry=provider_registry,
@@ -123,6 +137,8 @@ def build_training_service_for_session(
         training_run_repo=SqliteTrainingRunRepository(session),
         artifact_repo=SqliteDatasetArtifactRepository(session),
         dataset_repo=SqliteDatasetRepository(session),
+        project_repo=SqliteProjectRepository(session),
+        detection_job_repo=SqliteDetectionJobRepository(session),
         storage=storage,
         provider_registry=provider_registry,
         compute_policy=compute_policy,
@@ -135,6 +151,8 @@ def get_training_service(
     training_run_repo: SqliteTrainingRunRepository = Depends(get_training_run_repo),
     artifact_repo: SqliteDatasetArtifactRepository = Depends(get_artifact_repo),
     dataset_repo: SqliteDatasetRepository = Depends(get_dataset_repo),
+    project_repo: SqliteProjectRepository = Depends(get_project_repo),
+    detection_job_repo: SqliteDetectionJobRepository = Depends(get_detection_job_repo),
     storage: IFileStorage = Depends(get_storage),
     provider_registry: RemoteProviderRegistry = Depends(get_remote_provider_registry),
     compute_policy: ComputeSelectionPolicy = Depends(get_compute_selection_policy),
@@ -145,6 +163,8 @@ def get_training_service(
         training_run_repo=training_run_repo,
         artifact_repo=artifact_repo,
         dataset_repo=dataset_repo,
+        project_repo=project_repo,
+        detection_job_repo=detection_job_repo,
         storage=storage,
         provider_registry=provider_registry,
         compute_policy=compute_policy,

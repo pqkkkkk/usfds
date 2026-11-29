@@ -77,6 +77,8 @@ class ModelResponse(BaseModel):
     default_hyperparameters: Optional[Dict[str, Any]] = None
     risk_level: Optional[str] = None
     github_repo: Optional[str] = None
+    status: str = "ACTIVE"
+    archived_at: Optional[datetime] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
 
@@ -99,6 +101,8 @@ class ModelVersionResponse(BaseModel):
     framework: Optional[str] = None
     decision_threshold: float = 0.5
     status: str
+    archived_at: Optional[datetime] = None
+    archived_from_status: Optional[str] = None
     registered_by: Optional[str] = None
     registered_at: datetime
 

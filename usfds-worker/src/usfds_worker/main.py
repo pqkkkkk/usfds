@@ -1,15 +1,23 @@
 import asyncio
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import signal
 import sys
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Set
+from uuid import UUID
 
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-from usfds_infra.database import create_postgres_engine, create_session_factory
+from usfds_core.domain.entities.enums import DetectionJobStatus, TrainingRunStatus
+from usfds_infra.database import (
+	SqliteDetectionJobRepository,
+	SqliteTrainingRunRepository,
+	create_postgres_engine,
+	create_session_factory,
+)
 from usfds_infra.job_queue import (
 	JOB_BATCH_INFERENCE,
 	JOB_DATASET_INGESTION,
@@ -109,6 +117,113 @@ def _make_processor(
 	return processor
 
 
+_TERMINAL_SYNC_JOB_NAMES = (JOB_TRAINING_RUN, JOB_BATCH_INFERENCE)
+
+
+def _is_terminal_job_failure(job: Any, err: Any = None) -> bool:
+	"""Return True only when BullMQ failed the job terminally (stalled exhaustion, UnrecoverableError, or finishedOn set)."""
+	if getattr(job, "deferredFailure", None):
+		return True
+	if getattr(job, "finishedOn", None):
+		return True
+	if err is not None:
+		try:
+			from bullmq import UnrecoverableError
+
+			if isinstance(err, UnrecoverableError):
+				return True
+		except Exception:
+			pass
+		if type(err).__name__ == "UnrecoverableError":
+			return True
+	return False
+
+
+def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = None) -> bool:
+	"""Mark PENDING/RUNNING TrainingRun or DetectionJob as FAILED when BullMQ fails a job terminally (ISS-061)."""
+	job_name = getattr(job, "name", None)
+	if job_name not in _TERMINAL_SYNC_JOB_NAMES:
+		return False
+	if not _is_terminal_job_failure(job, err):
+		return False
+
+	data = getattr(job, "data", None) or {}
+	raw_id = (
+		(data.get("run_id") if isinstance(data, dict) else None)
+		if job_name == JOB_TRAINING_RUN
+		else (data.get("job_id") if isinstance(data, dict) else None)
+	) or getattr(job, "id", None)
+	try:
+		target_uuid = UUID(str(raw_id))
+	except (ValueError, TypeError):
+		logger.warning(f"Ignoring terminal failure sync for '{job_name}' with non-UUID id '{raw_id}'")
+		return False
+
+	reason = str(
+		getattr(job, "deferredFailure", None)
+		or getattr(job, "failedReason", None)
+		or err
+		or "Worker job failed"
+	)
+
+	with ctx.session_factory() as session:
+		if job_name == JOB_TRAINING_RUN:
+			run_repo = SqliteTrainingRunRepository(session)
+			run = run_repo.get_by_id(target_uuid)
+			if run and run.status in (TrainingRunStatus.PENDING, TrainingRunStatus.RUNNING):
+				run.status = TrainingRunStatus.FAILED
+				run.error_message = reason
+				run.completed_at = datetime.now(timezone.utc)
+				run_repo.save(run)
+				session.commit()
+				logger.warning(f"Marked TrainingRun {target_uuid} FAILED after terminal BullMQ failure: {reason}")
+				return True
+		elif job_name == JOB_BATCH_INFERENCE:
+			job_repo = SqliteDetectionJobRepository(session)
+			det_job = job_repo.get_by_id(target_uuid)
+			if det_job and det_job.status in (DetectionJobStatus.PENDING, DetectionJobStatus.RUNNING):
+				det_job.status = DetectionJobStatus.FAILED
+				det_job.error_message = reason
+				det_job.completed_at = datetime.now(timezone.utc)
+				job_repo.save(det_job)
+				session.commit()
+				logger.warning(f"Marked DetectionJob {target_uuid} FAILED after terminal BullMQ failure: {reason}")
+				return True
+	return False
+
+
+def _make_failed_listener(
+	ctx: WorkerContext,
+	pending_tasks: Set[asyncio.Task[Any]],
+) -> Callable[..., None]:
+	"""Build a BullMQ Worker 'failed' event listener that syncs terminal stalled/failed jobs to DB (ISS-061)."""
+	def on_failed(job: Any, err: Any = None) -> None:
+		job_name = getattr(job, "name", None)
+		if job_name not in _TERMINAL_SYNC_JOB_NAMES:
+			return
+		if not _is_terminal_job_failure(job, err):
+			return
+
+		async def _run_sync() -> None:
+			try:
+				await asyncio.to_thread(_sync_terminal_failed_job_to_db, ctx, job, err)
+			except Exception as sync_err:
+				logger.exception(
+					f"Failed to sync terminal failure for job '{job_name}' ({getattr(job, 'id', None)}): {sync_err}"
+				)
+
+		try:
+			loop = asyncio.get_running_loop()
+		except RuntimeError:
+			_sync_terminal_failed_job_to_db(ctx, job, err)
+			return
+		task = loop.create_task(_run_sync())
+		pending_tasks.add(task)
+		task.add_done_callback(pending_tasks.discard)
+
+	return on_failed
+
+
 async def _serve(settings: WorkerSettings) -> None:
 	from bullmq import Worker
 
@@ -156,7 +271,14 @@ async def _serve(settings: WorkerSettings) -> None:
 		QUEUE_ANALYTICS: _make_processor(ctx, ANALYTICS_QUEUE_HANDLERS),
 	}
 	queue_names = selected_queue_names(settings)
-	workers = [Worker(name, processors[name], opts) for name in queue_names]
+	pending_failure_sync_tasks: Set[asyncio.Task[Any]] = set()
+	failed_listener = _make_failed_listener(ctx, pending_failure_sync_tasks)
+	workers = []
+	for name in queue_names:
+		worker = Worker(name, processors[name], opts)
+		if name in (QUEUE_TRAINING, QUEUE_BATCH_INFERENCE):
+			worker.on("failed", failed_listener)
+		workers.append(worker)
 	logger.info(f"usfds-worker listening on {', '.join(queue_names)}")
 
 	stop = asyncio.Event()
@@ -170,6 +292,8 @@ async def _serve(settings: WorkerSettings) -> None:
 
 	logger.info("Shutting down usfds-worker...")
 	await asyncio.gather(*(w.close() for w in workers))
+	if pending_failure_sync_tasks:
+		await asyncio.gather(*list(pending_failure_sync_tasks), return_exceptions=True)
 	engine.dispose()
 
 

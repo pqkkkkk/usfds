@@ -9,6 +9,7 @@ from usfds_core.domain.entities.enums import (
     TrainingRunStatus,
 )
 from usfds_core.domain.entities.system import Project
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactRepository
 from usfds_core.repositories.base_dataset_repo import IDatasetRepository
 from usfds_core.repositories.base_detection_job_repo import IDetectionJobRepository
@@ -74,8 +75,8 @@ class ProjectManagementService:
             "detection_jobs_count": detection_jobs_count,
         }
 
-    def _check_active_workloads(self, project_id: UUID, action_label: str = "xóa hoặc lưu trữ") -> None:
-        """Enforces BR-PM-08: Prevents deleting or archiving a project with active/running jobs."""
+    def _check_active_workloads(self, project_id: UUID, action_label: str = "lưu trữ") -> None:
+        """Enforces BR-PM-08: Prevents archiving a project with active/running jobs or training runs."""
         if self.detection_job_repo is not None:
             jobs = self.detection_job_repo.list_by_project(project_id)
             active_jobs = [
@@ -84,7 +85,7 @@ class ProjectManagementService:
                 in (DetectionJobStatus.RUNNING.value, DetectionJobStatus.PENDING.value)
             ]
             if active_jobs:
-                raise ValueError(
+                raise ResourceConflictError(
                     f"Không thể {action_label} dự án '{project_id}' khi đang có {len(active_jobs)} "
                     f"tác vụ DetectionJob ở trạng thái RUNNING/PENDING."
                 )
@@ -92,7 +93,7 @@ class ProjectManagementService:
         if self.training_run_repo is not None:
             runs = self.training_run_repo.list_active_by_project(project_id)
             if runs:
-                raise ValueError(
+                raise ResourceConflictError(
                     f"Không thể {action_label} dự án '{project_id}' khi đang có {len(runs)} "
                     f"tiến trình huấn luyện (TrainingRun) ở trạng thái RUNNING/PENDING."
                 )
@@ -156,10 +157,16 @@ class ProjectManagementService:
         user_id: Optional[Union[UUID, str]] = None,
         status: Optional[Union[ProjectStatus, str]] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
     ) -> List[Tuple[Project, Dict[str, int]]]:
         """Lists projects with optional filtering and attaches resource statistics."""
         u_uuid = UUID(str(user_id)) if user_id else None
-        projects = self.project_repo.list_all(user_id=u_uuid, status=status, search=search)
+        projects = self.project_repo.list_all(
+            user_id=u_uuid,
+            status=status,
+            search=search,
+            include_archived=include_archived,
+        )
         return [(p, self._compute_project_stats(p.project_id)) for p in projects]
 
     def update_project(
@@ -169,8 +176,23 @@ class ProjectManagementService:
         description: Optional[str] = None,
         status: Optional[Union[ProjectStatus, str]] = None,
     ) -> Project:
-        """Updates Project metadata or status while enforcing BR-PM-07 and BR-PM-08."""
+        """Updates Project metadata or status while enforcing BR-PM-07, BR-PM-08, and archive guards."""
         project = self.get_project(project_id)
+        current_status = (
+            project.status.value if hasattr(project.status, "value") else str(project.status)
+        )
+        target_status: Optional[ProjectStatus] = None
+        if status is not None:
+            target_status = (
+                status
+                if isinstance(status, ProjectStatus)
+                else ProjectStatus(str(status).upper())
+            )
+
+        if current_status == ProjectStatus.ARCHIVED.value and target_status != ProjectStatus.ACTIVE:
+            raise ResourceConflictError(
+                f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể chỉnh sửa."
+            )
 
         if project_name is not None:
             clean_name = project_name.strip()
@@ -187,30 +209,50 @@ class ProjectManagementService:
         if description is not None:
             project.description = description
 
-        if status is not None:
-            target_status = (
-                status
-                if isinstance(status, ProjectStatus)
-                else ProjectStatus(str(status).upper())
-            )
-            if target_status == ProjectStatus.ARCHIVED:
+        now = datetime.now(timezone.utc)
+        if target_status is not None:
+            if target_status == ProjectStatus.ARCHIVED and current_status != ProjectStatus.ARCHIVED.value:
                 self._check_active_workloads(project.project_id, action_label="lưu trữ (ARCHIVE)")
+                project.archived_at = now
+            elif target_status == ProjectStatus.ACTIVE:
+                project.archived_at = None
             project.status = target_status
 
-        project.updated_at = datetime.now(timezone.utc)
+        project.updated_at = now
         return self.project_repo.save(project)
 
     def reset_project_schema(self, project_id: Union[UUID, str]) -> Project:
-        """Explicitly unlocks/resets `project.raw_schema = None` when no dependent resources exist (BR-PM-03)."""
+        """Explicitly unlocks/resets `project.raw_schema = None` only when zero dependent resources (including ARCHIVED) exist (BR-PM-03 / ISS-065)."""
         project = self.get_project(project_id)
-        stats = self._compute_project_stats(project.project_id)
+        current_status = (
+            project.status.value if hasattr(project.status, "value") else str(project.status)
+        )
+        if current_status == ProjectStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể đặt lại RAW schema."
+            )
 
-        if stats["datasets_count"] > 0 or stats["rules_count"] > 0 or stats["detection_jobs_count"] > 0:
-            raise ValueError(
+        datasets_total = (
+            len(self.dataset_repo.list_by_project(project.project_id, include_archived=True))
+            if self.dataset_repo is not None
+            else 0
+        )
+        rules_total = (
+            len(self.rule_repo.list_by_project(project.project_id, include_archived=True))
+            if self.rule_repo is not None
+            else 0
+        )
+        jobs_total = (
+            len(self.detection_job_repo.list_by_project(project.project_id))
+            if self.detection_job_repo is not None
+            else 0
+        )
+
+        if datasets_total > 0 or rules_total > 0 or jobs_total > 0:
+            raise ResourceConflictError(
                 f"Không thể đặt lại (reset) RAW schema khi dự án vẫn còn tài nguyên phụ thuộc "
-                f"(datasets={stats['datasets_count']}, rules={stats['rules_count']}, "
-                f"detection_jobs={stats['detection_jobs_count']}). "
-                f"Vui lòng xóa các tài nguyên phụ thuộc trước."
+                f"(kể cả bản ghi đã lưu trữ: datasets={datasets_total}, rules={rules_total}, "
+                f"detection_jobs={jobs_total})."
             )
 
         project.raw_schema = None
@@ -218,88 +260,41 @@ class ProjectManagementService:
         project.updated_at = datetime.now(timezone.utc)
         return self.project_repo.save(project)
 
-    def handle_dataset_deleted(
-        self,
-        project_id: Union[UUID, str],
-        deleted_dataset_id: Union[UUID, str],
-    ) -> Optional[Project]:
-        """Automatically unlocks `raw_schema` if the last dataset in a project is deleted and no rules/jobs exist,
-        or preserves `raw_schema` if other resources still depend on it.
-        """
-        p_uuid = UUID(str(project_id))
-        d_uuid = UUID(str(deleted_dataset_id))
-        project = self.project_repo.get_by_id(p_uuid)
-        if not project:
-            return None
-
-        remaining_datasets = (
-            self.dataset_repo.list_by_project(p_uuid)
-            if self.dataset_repo is not None
-            else []
-        )
-        remaining_rules = (
-            [
-                r for r in self.rule_repo.list_by_project(p_uuid)
-                if str(r.status.value if hasattr(r.status, "value") else r.status) != "ARCHIVED"
-            ]
-            if self.rule_repo is not None
-            else []
-        )
-        remaining_jobs = (
-            self.detection_job_repo.list_by_project(p_uuid)
-            if self.detection_job_repo is not None
-            else []
-        )
-
-        if not remaining_datasets and not remaining_rules and not remaining_jobs:
-            project.raw_schema = None
-            project.base_dataset_id = None
-            project.updated_at = datetime.now(timezone.utc)
-            return self.project_repo.save(project)
-
-        if project.base_dataset_id == d_uuid:
-            # Keep raw_schema intact on the Project record, update base_dataset_id pointer
-            project.base_dataset_id = (
-                remaining_datasets[-1].dataset_id if remaining_datasets else None
-            )
-            project.updated_at = datetime.now(timezone.utc)
-            return self.project_repo.save(project)
-
-        return project
-
-    def delete_project(self, project_id: Union[UUID, str]) -> bool:
-        """Deletes a Project and cascades deletion to its datasets, rules, and physical storage (BR-PM-08)."""
+    def archive_project(self, project_id: Union[UUID, str]) -> Project:
+        """Archives a Project without mutating child entities or deleting storage artifacts (BR-PM-08 / ISS-065)."""
         project = self.get_project(project_id)
-        p_uuid = project.project_id
+        current_status = (
+            project.status.value if hasattr(project.status, "value") else str(project.status)
+        )
+        if current_status == ProjectStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Dự án '{project.project_name}' đã ở trạng thái ARCHIVED."
+            )
 
-        # 1. Verify no running/pending jobs
-        self._check_active_workloads(p_uuid, action_label="xóa (DELETE)")
+        self._check_active_workloads(project.project_id, action_label="lưu trữ (ARCHIVE)")
 
-        # 2. Cascade delete Rules in project
-        if self.rule_repo is not None:
-            for rule in self.rule_repo.list_by_project(p_uuid):
-                self.rule_repo.delete(rule.rule_id)
+        now = datetime.now(timezone.utc)
+        project.status = ProjectStatus.ARCHIVED
+        project.archived_at = now
+        project.updated_at = now
+        return self.project_repo.save(project)
 
-        # 3. Cascade delete Datasets & their physical files in project
-        if self.dataset_repo is not None:
-            for ds in self.dataset_repo.list_by_project(p_uuid):
-                if self.file_storage is not None:
-                    try:
-                        self.file_storage.delete(f"datasets/{ds.dataset_id}")
-                    except Exception:
-                        pass
-                self.dataset_repo.delete(ds.dataset_id)
+    def unarchive_project(self, project_id: Union[UUID, str]) -> Project:
+        """Restores an ARCHIVED Project back to ACTIVE."""
+        project = self.get_project(project_id)
+        current_status = (
+            project.status.value if hasattr(project.status, "value") else str(project.status)
+        )
+        if current_status != ProjectStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Dự án '{project.project_name}' không ở trạng thái ARCHIVED."
+            )
 
-        # 4. Clean up project-level inference/model storage directories if any
-        if self.file_storage is not None:
-            for prefix in (f"datasets/{p_uuid}", f"models/{p_uuid}"):
-                try:
-                    self.file_storage.delete(prefix)
-                except Exception:
-                    pass
-
-        # 5. Delete Project record
-        return self.project_repo.delete(p_uuid)
+        now = datetime.now(timezone.utc)
+        project.status = ProjectStatus.ACTIVE
+        project.archived_at = None
+        project.updated_at = now
+        return self.project_repo.save(project)
 
 
 __all__ = ["ProjectManagementService"]

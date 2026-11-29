@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import {
 	AlertCircle,
 	AlertTriangle,
+	Archive,
+	ArchiveRestore,
 	CheckCircle2,
 	Code2,
 	Copy,
@@ -9,8 +11,8 @@ import {
 	Edit3,
 	Play,
 	Search,
-	Trash2,
 } from 'lucide-react';
+import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import type {
 	FeatureCompatibilityItem,
 	FeatureMegafamily,
@@ -38,16 +40,19 @@ interface FeatureCatalogTabProps {
 	onMegafamilyChange?: (val: 'ALL' | FeatureMegafamily) => void;
 	originFilter?: 'ALL' | 'BUILTIN' | 'CUSTOM';
 	onOriginFilterChange?: (val: 'ALL' | 'BUILTIN' | 'CUSTOM') => void;
+	includeArchived?: boolean;
+	onIncludeArchivedChange?: (val: boolean) => void;
 	hasNextPage?: boolean;
 	isFetchingNextPage?: boolean;
 	onLoadMore?: () => void;
 	canCreate: boolean;
 	canUpdateFeature: (f: FeatureResponse) => boolean;
-	canDeleteFeature: (f: FeatureResponse) => boolean;
+	canArchiveFeature: (f: FeatureResponse) => boolean;
 	previewArtifactId?: string;
 	onClone: (f: FeatureResponse) => Promise<void>;
 	onEdit: (f: FeatureResponse) => void;
-	onDelete: (f: FeatureResponse) => Promise<void>;
+	onArchive: (f: FeatureResponse) => Promise<void>;
+	onUnarchive: (f: FeatureResponse) => Promise<void>;
 	onPreview: (f: FeatureResponse) => Promise<FeaturePreviewResponse | null>;
 }
 
@@ -61,16 +66,19 @@ export function FeatureCatalogTab({
 	onMegafamilyChange,
 	originFilter: controlledOriginFilter,
 	onOriginFilterChange,
+	includeArchived = false,
+	onIncludeArchivedChange,
 	hasNextPage = false,
 	isFetchingNextPage = false,
 	onLoadMore,
 	canCreate,
 	canUpdateFeature,
-	canDeleteFeature,
+	canArchiveFeature,
 	previewArtifactId,
 	onClone,
 	onEdit,
-	onDelete,
+	onArchive,
+	onUnarchive,
 	onPreview,
 }: FeatureCatalogTabProps) {
 	const [internalSearch, setInternalSearch] = useState('');
@@ -85,6 +93,8 @@ export function FeatureCatalogTab({
 	const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
 	const [previewResult, setPreviewResult] = useState<FeaturePreviewResponse | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
+	const [archivingFeature, setArchivingFeature] = useState<FeatureResponse | null>(null);
+	const [isArchiving, setIsArchiving] = useState(false);
 
 	const compatById = useMemo(() => {
 		const map = new Map<string, FeatureCompatibilityItem>();
@@ -190,6 +200,18 @@ export function FeatureCatalogTab({
 						<option value="BUILTIN">Hệ thống (Built-in)</option>
 						<option value="CUSTOM">Tùy chỉnh (Custom)</option>
 					</select>
+
+					{onIncludeArchivedChange && (
+						<label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-dark-950 border border-dark-700 text-xs text-slate-300 cursor-pointer select-none">
+							<input
+								type="checkbox"
+								checked={includeArchived}
+								onChange={(e) => onIncludeArchivedChange(e.target.checked)}
+								className="rounded border-dark-700 text-amber-500 focus:ring-amber-500"
+							/>
+							<span>Hiển thị đã lưu trữ</span>
+						</label>
+					)}
 				</div>
 
 				<div className="flex flex-wrap gap-1.5">
@@ -264,6 +286,12 @@ export function FeatureCatalogTab({
 														{item.requires_label && (
 															<span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/30">
 																Cần nhãn
+															</span>
+														)}
+														{item.status === 'ARCHIVED' && (
+															<span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">
+																<Archive className="w-3 h-3" />
+																<span>Đã lưu trữ</span>
 															</span>
 														)}
 													</div>
@@ -427,7 +455,7 @@ export function FeatureCatalogTab({
 									<span>Chạy thử Preview</span>
 								</button>
 							)}
-							{!selectedFeature.is_builtin && canUpdateFeature(selectedFeature) && (
+							{!selectedFeature.is_builtin && selectedFeature.status !== 'ARCHIVED' && canUpdateFeature(selectedFeature) && (
 								<button
 									type="button"
 									onClick={() => onEdit(selectedFeature)}
@@ -437,20 +465,67 @@ export function FeatureCatalogTab({
 									<span>Chỉnh sửa</span>
 								</button>
 							)}
-							{!selectedFeature.is_builtin && canDeleteFeature(selectedFeature) && (
-								<button
-									type="button"
-									onClick={() => void onDelete(selectedFeature)}
-									className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs text-rose-300 inline-flex items-center gap-1.5 transition"
-								>
-									<Trash2 className="w-3.5 h-3.5" />
-									<span>Xóa</span>
-								</button>
+							{!selectedFeature.is_builtin && canArchiveFeature(selectedFeature) && (
+								selectedFeature.status === 'ARCHIVED' ? (
+									<button
+										type="button"
+										onClick={async () => {
+											setActionError(null);
+											try {
+												await onUnarchive(selectedFeature);
+											} catch (err) {
+												setActionError(err instanceof Error ? err.message : 'Khôi phục đặc trưng thất bại.');
+											}
+										}}
+										className="px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs text-emerald-300 inline-flex items-center gap-1.5 transition"
+									>
+										<ArchiveRestore className="w-3.5 h-3.5" />
+										<span>Khôi phục</span>
+									</button>
+								) : (
+									<button
+										type="button"
+										onClick={() => {
+											setActionError(null);
+											setArchivingFeature(selectedFeature);
+										}}
+										className="px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-xs text-amber-300 inline-flex items-center gap-1.5 transition"
+									>
+										<Archive className="w-3.5 h-3.5" />
+										<span>Lưu trữ</span>
+									</button>
+								)
 							)}
 						</div>
 					</>
 				)}
 			</div>
+
+			<ArchiveConfirmModal
+				isOpen={Boolean(archivingFeature)}
+				title="Lưu trữ đặc trưng"
+				description={
+					archivingFeature
+						? `Bạn có chắc muốn lưu trữ đặc trưng "${archivingFeature.feature_key}"? Đặc trưng sẽ chuyển sang trạng thái Đã lưu trữ (chỉ đọc) và có thể khôi phục về trạng thái ban đầu.`
+						: ''
+				}
+				isSubmitting={isArchiving}
+				onConfirm={async () => {
+					if (!archivingFeature) return;
+					setIsArchiving(true);
+					setActionError(null);
+					try {
+						await onArchive(archivingFeature);
+						setArchivingFeature(null);
+					} catch (err) {
+						setActionError(err instanceof Error ? err.message : 'Lưu trữ đặc trưng thất bại.');
+						setArchivingFeature(null);
+					} finally {
+						setIsArchiving(false);
+					}
+				}}
+				onCancel={() => setArchivingFeature(null)}
+			/>
 		</div>
 	);
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { http, HttpResponse } from 'msw';
 import { API, server } from '@/test/server';
 import { datasetApi } from '@/api/datasetApi';
+import { featureApi } from '@/api/featureApi';
 import { trainingApi } from '@/api/trainingApi';
 import { detectionApi } from '@/api/detectionApi';
 import { ruleApi } from '@/api/ruleApi';
@@ -55,6 +56,18 @@ describe('Project-scoped API clients (ISS-042)', () => {
 			http.get(`${API}/v1/rules`, capture('listRules')),
 			http.get(`${API}/v1/rules/rule-1`, captureObj('getRule')),
 			http.get(`${API}/v1/rules/rule-1/versions`, capture('getRuleVersions')),
+			http.post(`${API}/v1/datasets/ds-1/archive`, captureObj('archiveDataset')),
+			http.post(`${API}/v1/datasets/ds-1/unarchive`, captureObj('unarchiveDataset')),
+			http.post(`${API}/v1/rules/rule-1/archive`, captureObj('archiveRule')),
+			http.post(`${API}/v1/rules/rule-1/unarchive`, captureObj('unarchiveRule')),
+			http.post(`${API}/v1/features/f-1/archive`, captureObj('archiveFeature')),
+			http.post(`${API}/v1/features/f-1/unarchive`, captureObj('unarchiveFeature')),
+			http.post(`${API}/v1/feature-sets/fs-1/archive`, captureObj('archiveFeatureSet')),
+			http.post(`${API}/v1/feature-sets/fs-1/unarchive`, captureObj('unarchiveFeatureSet')),
+			http.post(`${API}/v1/training/models/m-1/archive`, captureObj('archiveModel')),
+			http.post(`${API}/v1/training/models/m-1/unarchive`, captureObj('unarchiveModel')),
+			http.post(`${API}/v1/training/models/m-1/versions/v-1/archive`, captureObj('archiveModelVersion')),
+			http.post(`${API}/v1/training/models/m-1/versions/v-1/unarchive`, captureObj('unarchiveModelVersion')),
 			http.get(
 				`${API}/v1/storage/presigned-download`,
 				captureObj('requestPresignedDownload', {
@@ -85,6 +98,18 @@ describe('Project-scoped API clients (ISS-042)', () => {
 		await ruleApi.listRules(projectId);
 		await ruleApi.getRule('rule-1', projectId);
 		await ruleApi.getRuleVersions('rule-1', projectId);
+		await datasetApi.archiveDataset('ds-1', projectId);
+		await datasetApi.unarchiveDataset('ds-1', projectId);
+		await ruleApi.archiveRule('rule-1', projectId);
+		await ruleApi.unarchiveRule('rule-1', projectId);
+		await featureApi.archiveFeature('f-1', projectId);
+		await featureApi.unarchiveFeature('f-1', projectId);
+		await featureApi.archiveFeatureSet('fs-1', projectId);
+		await featureApi.unarchiveFeatureSet('fs-1', projectId);
+		await trainingApi.archiveModel('m-1', projectId);
+		await trainingApi.unarchiveModel('m-1', projectId);
+		await trainingApi.archiveModelVersion('m-1', 'v-1', projectId);
+		await trainingApi.unarchiveModelVersion('m-1', 'v-1', projectId);
 		await storageApi.requestPresignedDownload({
 			objectKey: 'exports/projects/p1/file.csv',
 			projectId,
@@ -112,6 +137,18 @@ describe('Project-scoped API clients (ISS-042)', () => {
 			listRules: projectId,
 			getRule: projectId,
 			getRuleVersions: projectId,
+			archiveDataset: projectId,
+			unarchiveDataset: projectId,
+			archiveRule: projectId,
+			unarchiveRule: projectId,
+			archiveFeature: projectId,
+			unarchiveFeature: projectId,
+			archiveFeatureSet: projectId,
+			unarchiveFeatureSet: projectId,
+			archiveModel: projectId,
+			unarchiveModel: projectId,
+			archiveModelVersion: projectId,
+			unarchiveModelVersion: projectId,
 			requestPresignedDownload: projectId,
 		});
 	});

@@ -77,6 +77,8 @@ class FeatureResponse(BaseModel):
 	required_inputs: List[str] = Field(default_factory=list)
 	depends_on_feature_ids: List[UUID] = Field(default_factory=list)
 	status: str
+	archived_at: Optional[datetime] = None
+	archived_from_status: Optional[str] = None
 	created_by: Optional[str] = None
 	created_at: datetime
 	updated_at: datetime
@@ -143,6 +145,8 @@ class FeatureSetResponse(BaseModel):
 	domain_tag: str
 	default_config: Dict[str, Any] = Field(default_factory=dict)
 	feature_ids: List[UUID] = Field(default_factory=list)
+	status: str = "ACTIVE"
+	archived_at: Optional[datetime] = None
 	created_by: Optional[str] = None
 	created_at: datetime
 	updated_at: datetime

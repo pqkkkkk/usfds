@@ -12,6 +12,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from usfds_core.domain.entities.auth import ActorContext
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.entities.detection import DetectionJob
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.authz_service import AuthzService
@@ -148,6 +149,8 @@ def start_detection_job(
 		)
 	except FileNotFoundError as e:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+	except ResourceConflictError as e:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 	except ValueError as e:
 		err_msg = str(e)
 		code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST

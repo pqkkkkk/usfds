@@ -24,6 +24,8 @@ export type DataClassification =
   | 'CONFIDENTIAL'
   | 'RESTRICTED';
 
+export type DatasetStatus = 'ACTIVE' | 'ARCHIVED';
+
 export interface DatasetResponse {
   dataset_id: string;
   project_id: string;
@@ -32,6 +34,8 @@ export interface DatasetResponse {
   dataset_name: string;
   display_name?: string;
   description?: string;
+  status?: DatasetStatus;
+  archived_at?: string | null;
   contains_pii: boolean;
   data_classification?: DataClassification | string;
   created_at: string;
@@ -150,6 +154,8 @@ export interface FeatureEngineeringConfig {
   feature_set_ids?: string[];
   feature_set_id?: string | null;
   feature_ids?: string[];
+  mapped_artifact_id?: string;
+  parent_artifact_id?: string;
 }
 
 export interface ExportDatasetRequest {

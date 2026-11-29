@@ -3,7 +3,12 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
 from uuid import UUID, uuid4
 
-from usfds_core.domain.entities.enums import DataClassification, PipelineStage, ValidationStatus
+from usfds_core.domain.entities.enums import (
+    DataClassification,
+    DatasetStatus,
+    PipelineStage,
+    ValidationStatus,
+)
 
 
 @dataclass
@@ -17,6 +22,8 @@ class Dataset:
     description: Optional[str] = None
     contains_pii: bool = False
     data_classification: Optional[Union[DataClassification, str]] = None
+    status: Union[DatasetStatus, str] = DatasetStatus.ACTIVE
+    archived_at: Optional[datetime] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: Optional[datetime] = None
 

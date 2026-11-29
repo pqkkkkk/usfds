@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from usfds_core.domain.entities.auth import AccessTarget, ActorContext
 from usfds_core.domain.entities.feature import Feature, FeatureSet
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.authz_service import AuthzService
 from usfds_core.services.features.compiler import FeatureCompiler
@@ -69,6 +70,14 @@ def _to_feature_response(f: Feature, owner: Optional[ResourceOwnerDto] = None) -
 		required_inputs=list(f.required_inputs or []),
 		depends_on_feature_ids=list(f.depends_on_feature_ids or []),
 		status=f.status.value if hasattr(f.status, "value") else str(f.status),
+		archived_at=f.archived_at,
+		archived_from_status=(
+			f.archived_from_status.value
+			if hasattr(f.archived_from_status, "value")
+			else str(f.archived_from_status)
+			if f.archived_from_status is not None
+			else None
+		),
 		created_by=f.created_by,
 		created_at=f.created_at,
 		updated_at=f.updated_at,
@@ -88,6 +97,8 @@ def _to_feature_set_response(fs: FeatureSet, owner: Optional[ResourceOwnerDto] =
 		domain_tag=fs.domain_tag,
 		default_config=dict(fs.default_config or {}),
 		feature_ids=list(fs.feature_ids or []),
+		status=fs.status.value if hasattr(fs.status, "value") else str(fs.status),
+		archived_at=fs.archived_at,
 		created_by=fs.created_by,
 		created_at=fs.created_at,
 		updated_at=fs.updated_at,
@@ -100,6 +111,7 @@ def list_features(
 	megafamily: Optional[str] = Query(default=None),
 	include_builtin: bool = Query(default=True),
 	status_filter: Optional[str] = Query(default=None, alias="status"),
+	include_archived: bool = Query(default=False, description="Include ARCHIVED features when status is not set"),
 	origin: Optional[str] = Query(default=None, description="Filter by BUILTIN or CUSTOM"),
 	search: Optional[str] = Query(default=None, description="Search by key, display name, or description"),
 	limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
@@ -115,6 +127,7 @@ def list_features(
 		include_builtin=include_builtin,
 		megafamily=megafamily,
 		status=status_filter,
+		include_archived=include_archived,
 	)
 	if owner_filter is not None:
 		items = [f for f in items if f.is_builtin or f.user_id == owner_filter]
@@ -205,6 +218,8 @@ def create_feature(
 		)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -297,6 +312,8 @@ def update_feature(
 		)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -304,15 +321,16 @@ def update_feature(
 	return ApiResponse.ok(data=_to_feature_response(updated, owner=owner), message="Cập nhật đặc trưng thành công")
 
 
-@router.delete("/{feature_id}", response_model=ApiResponse[bool])
-def delete_feature(
+@router.post("/{feature_id}/archive", response_model=ApiResponse[FeatureResponse])
+def archive_feature(
 	feature_id: UUID,
 	project_id: UUID = Query(..., description="Project ID"),
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 	service: FeatureManagementService = Depends(get_feature_management_service),
-) -> ApiResponse[bool]:
-	authz.require_project_scope(actor, "feature:delete", project_id)
+	user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[FeatureResponse]:
+	authz.require_project_scope(actor, "feature:archive", project_id)
 	try:
 		existing = service.get_feature(feature_id, project_id=project_id)
 	except LookupError as exc:
@@ -320,17 +338,53 @@ def delete_feature(
 
 	if not existing.is_builtin:
 		authz.require_project_permission(
-			actor, "feature:delete", project_id, owner_id=existing.user_id, action="mutate"
+			actor, "feature:archive", project_id, owner_id=existing.user_id, action="mutate"
 		)
 
 	try:
-		deleted = service.delete_feature(feature_id, project_id=project_id)
+		archived = service.archive_feature(feature_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-	return ApiResponse.ok(data=deleted, message="Đã xóa đặc trưng")
+	owner = resolve_owners(user_repo, [archived.user_id] if archived.user_id else []).get(archived.user_id)
+	return ApiResponse.ok(data=_to_feature_response(archived, owner=owner), message="Đã lưu trữ đặc trưng")
+
+
+@router.post("/{feature_id}/unarchive", response_model=ApiResponse[FeatureResponse])
+def unarchive_feature(
+	feature_id: UUID,
+	project_id: UUID = Query(..., description="Project ID"),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: FeatureManagementService = Depends(get_feature_management_service),
+	user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[FeatureResponse]:
+	authz.require_project_scope(actor, "feature:archive", project_id)
+	try:
+		existing = service.get_feature(feature_id, project_id=project_id)
+	except LookupError as exc:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+	if not existing.is_builtin:
+		authz.require_project_permission(
+			actor, "feature:archive", project_id, owner_id=existing.user_id, action="mutate"
+		)
+
+	try:
+		restored = service.unarchive_feature(feature_id, project_id=project_id)
+	except LookupError as exc:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+	except ValueError as exc:
+		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+	owner = resolve_owners(user_repo, [restored.user_id] if restored.user_id else []).get(restored.user_id)
+	return ApiResponse.ok(data=_to_feature_response(restored, owner=owner), message="Đã khôi phục đặc trưng")
 
 
 @router.post("/{feature_id}/clone", response_model=ApiResponse[FeatureResponse], status_code=status.HTTP_201_CREATED)
@@ -370,6 +424,8 @@ def clone_feature(
 		)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -385,6 +441,8 @@ def clone_feature(
 def list_feature_sets(
 	project_id: UUID = Query(..., description="Project ID"),
 	include_builtin: bool = Query(default=True),
+	status_filter: Optional[str] = Query(default=None, alias="status"),
+	include_archived: bool = Query(default=False, description="Include ARCHIVED feature sets when status is not set"),
 	search: Optional[str] = Query(default=None, description="Search by set_key, name, or domain_tag"),
 	limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
 	cursor: Optional[str] = Query(default=None, description="Opaque pagination cursor"),
@@ -394,7 +452,12 @@ def list_feature_sets(
 	user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[CursorPage[FeatureSetResponse]]:
 	owner_filter = authz.resolve_project_list_owner(actor, "feature:read", project_id)
-	sets = service.list_feature_sets(project_id=project_id, include_builtin=include_builtin)
+	sets = service.list_feature_sets(
+		project_id=project_id,
+		include_builtin=include_builtin,
+		include_archived=include_archived,
+		status=status_filter,
+	)
 	if owner_filter is not None:
 		sets = [s for s in sets if s.is_builtin or s.user_id == owner_filter]
 	if search and search.strip():
@@ -441,6 +504,8 @@ def create_feature_set(
 		)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -503,6 +568,8 @@ def update_feature_set(
 		)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -510,15 +577,16 @@ def update_feature_set(
 	return ApiResponse.ok(data=_to_feature_set_response(updated, owner=owner), message="Cập nhật gói đặc trưng thành công")
 
 
-@feature_set_router.delete("/{feature_set_id}", response_model=ApiResponse[bool])
-def delete_feature_set(
+@feature_set_router.post("/{feature_set_id}/archive", response_model=ApiResponse[FeatureSetResponse])
+def archive_feature_set(
 	feature_set_id: UUID,
 	project_id: UUID = Query(..., description="Project ID"),
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 	service: FeatureManagementService = Depends(get_feature_management_service),
-) -> ApiResponse[bool]:
-	authz.require_project_scope(actor, "feature:delete", project_id)
+	user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[FeatureSetResponse]:
+	authz.require_project_scope(actor, "feature:archive", project_id)
 	try:
 		existing = service.get_feature_set(feature_set_id, project_id=project_id)
 	except LookupError as exc:
@@ -526,14 +594,50 @@ def delete_feature_set(
 
 	if not existing.is_builtin:
 		authz.require_project_permission(
-			actor, "feature:delete", project_id, owner_id=existing.user_id, action="mutate"
+			actor, "feature:archive", project_id, owner_id=existing.user_id, action="mutate"
 		)
 
 	try:
-		deleted = service.delete_feature_set(feature_set_id, project_id=project_id)
+		archived = service.archive_feature_set(feature_set_id, project_id=project_id)
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-	return ApiResponse.ok(data=deleted, message="Đã xóa gói đặc trưng")
+	owner = resolve_owners(user_repo, [archived.user_id] if archived.user_id else []).get(archived.user_id)
+	return ApiResponse.ok(data=_to_feature_set_response(archived, owner=owner), message="Đã lưu trữ gói đặc trưng")
+
+
+@feature_set_router.post("/{feature_set_id}/unarchive", response_model=ApiResponse[FeatureSetResponse])
+def unarchive_feature_set(
+	feature_set_id: UUID,
+	project_id: UUID = Query(..., description="Project ID"),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: FeatureManagementService = Depends(get_feature_management_service),
+	user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[FeatureSetResponse]:
+	authz.require_project_scope(actor, "feature:archive", project_id)
+	try:
+		existing = service.get_feature_set(feature_set_id, project_id=project_id)
+	except LookupError as exc:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+	if not existing.is_builtin:
+		authz.require_project_permission(
+			actor, "feature:archive", project_id, owner_id=existing.user_id, action="mutate"
+		)
+
+	try:
+		restored = service.unarchive_feature_set(feature_set_id, project_id=project_id)
+	except LookupError as exc:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+	except ValueError as exc:
+		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+	owner = resolve_owners(user_repo, [restored.user_id] if restored.user_id else []).get(restored.user_id)
+	return ApiResponse.ok(data=_to_feature_set_response(restored, owner=owner), message="Đã khôi phục gói đặc trưng")

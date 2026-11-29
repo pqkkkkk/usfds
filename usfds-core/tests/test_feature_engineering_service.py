@@ -276,5 +276,123 @@ class TestVelocityFeatureEngineer(unittest.TestCase):
         self.assertEqual(list(out["tx_sum_last_1h"]), [10.0, 30.0, 30.0])
 
 
+def test_execute_fe_uses_explicit_or_latest_mapped_artifact():
+    """ISS-063: DataManagementService.execute_feature_engineering picks latest MAPPED by default, respects explicit mapped_artifact_id, and rejects foreign/non-MAPPED IDs."""
+    from datetime import datetime, timedelta, timezone
+    import pytest
+    from usfds_core.domain.entities.dataset import Dataset
+    from usfds_core.repositories.in_memory_repos import (
+        InMemoryDatasetArtifactRepository,
+        InMemoryDatasetRepository,
+    )
+    from usfds_core.services.data_management.service import DataManagementService
+
+    storage = InMemoryStorage()
+    dataset_repo = InMemoryDatasetRepository()
+    artifact_repo = InMemoryDatasetArtifactRepository()
+
+    uid = uuid4()
+    pid = uuid4()
+    ds1 = Dataset(dataset_id=uuid4(), user_id=uid, project_id=pid, dataset_name="ds_primary", display_name="DS 1")
+    ds2 = Dataset(dataset_id=uuid4(), user_id=uid, project_id=pid, dataset_name="ds_foreign", display_name="DS 2")
+    dataset_repo.save(ds1)
+    dataset_repo.save(ds2)
+
+    base_ts = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+
+    def _make_df(extra_col: str) -> bytes:
+        df = pd.DataFrame({
+            SystemColumn.EVENT_ID.value: [f"tx_{i}" for i in range(10)],
+            SystemColumn.TIMESTAMP.value: pd.date_range("2026-01-01", periods=10, freq="h"),
+            SystemColumn.AMOUNT.value: [float(100 + i * 10) for i in range(10)],
+            SystemColumn.USER_ID.value: [f"u_{i % 3}" for i in range(10)],
+            extra_col: [f"val_{i}" for i in range(10)],
+            SystemColumn.LABEL.value: [i % 2 for i in range(10)],
+        })
+        buf = io.BytesIO()
+        df.to_parquet(buf, index=False)
+        return buf.getvalue()
+
+    old_mapped_path = f"datasets/{ds1.dataset_id}/mapped_old.parquet"
+    new_mapped_path = f"datasets/{ds1.dataset_id}/mapped_new.parquet"
+    foreign_mapped_path = f"datasets/{ds2.dataset_id}/mapped_foreign.parquet"
+    storage.save_bytes(old_mapped_path, _make_df("legacy_col"))
+    storage.save_bytes(new_mapped_path, _make_df("fresh_col"))
+    storage.save_bytes(foreign_mapped_path, _make_df("foreign_col"))
+
+    raw_art = DatasetArtifact(
+        dataset_id=ds1.dataset_id,
+        storage_path=f"datasets/{ds1.dataset_id}/raw.csv",
+        pipeline_stage=PipelineStage.RAW,
+        created_at=base_ts,
+    )
+    old_mapped = DatasetArtifact(
+        dataset_id=ds1.dataset_id,
+        parent_artifact_id=raw_art.artifact_id,
+        storage_path=f"datasets/{ds1.dataset_id}/m_old",
+        output_paths={"mapped": old_mapped_path},
+        pipeline_stage=PipelineStage.MAPPED,
+        created_at=base_ts + timedelta(minutes=1),
+    )
+    new_mapped = DatasetArtifact(
+        dataset_id=ds1.dataset_id,
+        parent_artifact_id=raw_art.artifact_id,
+        storage_path=f"datasets/{ds1.dataset_id}/m_new",
+        output_paths={"mapped": new_mapped_path},
+        pipeline_stage=PipelineStage.MAPPED,
+        created_at=base_ts + timedelta(minutes=10),
+    )
+    foreign_mapped = DatasetArtifact(
+        dataset_id=ds2.dataset_id,
+        storage_path=f"datasets/{ds2.dataset_id}/m_foreign",
+        output_paths={"mapped": foreign_mapped_path},
+        pipeline_stage=PipelineStage.MAPPED,
+        created_at=base_ts + timedelta(minutes=20),
+    )
+    for art in (raw_art, old_mapped, new_mapped, foreign_mapped):
+        artifact_repo.save(art)
+
+    dm_service = DataManagementService(
+        dataset_repo=dataset_repo,
+        artifact_repo=artifact_repo,
+        file_storage=storage,
+    )
+
+    # 1. No mapped_artifact_id -> selects LATEST MAPPED artifact (new_mapped)
+    fe_default = dm_service.execute_feature_engineering(ds1.dataset_id, FeatureEngineeringConfig())
+    assert fe_default.parent_artifact_id == new_mapped.artifact_id
+    train_default = pd.read_parquet(io.BytesIO(storage.read_bytes(fe_default.output_paths["train"])))
+    assert "fresh_col" in train_default.columns
+    assert "legacy_col" not in train_default.columns
+
+    # 2. Explicit mapped_artifact_id pointing to old_mapped -> uses old_mapped
+    cfg_explicit = FeatureEngineeringConfig(mapped_artifact_id=str(old_mapped.artifact_id))
+    assert cfg_explicit.mapped_artifact_id == str(old_mapped.artifact_id)
+    fe_explicit = dm_service.execute_feature_engineering(ds1.dataset_id, cfg_explicit)
+    assert fe_explicit.parent_artifact_id == old_mapped.artifact_id
+    train_explicit = pd.read_parquet(io.BytesIO(storage.read_bytes(fe_explicit.output_paths["train"])))
+    assert "legacy_col" in train_explicit.columns
+
+    # 3. parent_artifact_id alias also works
+    cfg_alias = FeatureEngineeringConfig(parent_artifact_id=str(old_mapped.artifact_id))
+    assert cfg_alias.mapped_artifact_id == str(old_mapped.artifact_id)
+    fe_alias = dm_service.execute_feature_engineering(ds1.dataset_id, cfg_alias)
+    assert fe_alias.parent_artifact_id == old_mapped.artifact_id
+
+    # 4. Foreign dataset's mapped_artifact_id -> raises ValueError
+    with pytest.raises(ValueError):
+        dm_service.execute_feature_engineering(
+            ds1.dataset_id,
+            FeatureEngineeringConfig(mapped_artifact_id=str(foreign_mapped.artifact_id)),
+        )
+
+    # 5. Non-MAPPED stage artifact (RAW) -> raises ValueError
+    with pytest.raises(ValueError):
+        dm_service.execute_feature_engineering(
+            ds1.dataset_id,
+            FeatureEngineeringConfig(mapped_artifact_id=str(raw_art.artifact_id)),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ export function useDatasetList(projectId?: string) {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStageTab, setSelectedStageTab] = useState<StageFilterTab>('all');
+  const [includeArchived, setIncludeArchived] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const {
@@ -22,12 +23,15 @@ export function useDatasetList(projectId?: string) {
     isFetchingNextPage,
     fetchNextPage,
   } = useInfiniteQuery({
-    queryKey: [...DATASETS_QUERY_KEY, projectId],
+    queryKey: [...DATASETS_QUERY_KEY, projectId, includeArchived],
     enabled: Boolean(projectId),
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => {
       if (!projectId) return { items: [], nextCursor: null };
-      const res = await datasetApi.listDatasets(projectId, undefined, { cursor: pageParam });
+      const res = await datasetApi.listDatasets(projectId, undefined, {
+        cursor: pageParam,
+        includeArchived: includeArchived || undefined,
+      });
       if (!res.success) {
         throw new Error(res.error || 'Không tải được danh sách tập dữ liệu');
       }
@@ -41,17 +45,37 @@ export function useDatasetList(projectId?: string) {
     [datasetPages]
   );
 
-  // 2. TanStack Mutation for deleting dataset
-  const deleteMutation = useMutation({
+  // 2. TanStack Mutations for archiving / unarchiving dataset
+  const archiveMutation = useMutation({
     mutationFn: async (id: string) => {
-      const res = await datasetApi.deleteDataset(id);
-      if (!res.success) {
-        throw new Error(res.error || 'Xóa tập dữ liệu thất bại');
+      if (!projectId) {
+        throw new Error('Thiếu mã dự án');
       }
-      return id;
+      const res = await datasetApi.archiveDataset(id, projectId);
+      if (!res.success || !res.data) {
+        throw new Error(res.error || 'Lưu trữ tập dữ liệu thất bại');
+      }
+      return res.data;
     },
-    onSuccess: (deletedId) => {
-      setSelectedIds(prev => prev.filter(x => x !== deletedId));
+    onSuccess: (archived) => {
+      setSelectedIds(prev => prev.filter(x => x !== archived.dataset_id));
+      queryClient.invalidateQueries({ queryKey: DATASETS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY_KEY });
+    },
+  });
+
+  const unarchiveMutation = useMutation({
+    mutationFn: async (id: string) => {
+      if (!projectId) {
+        throw new Error('Thiếu mã dự án');
+      }
+      const res = await datasetApi.unarchiveDataset(id, projectId);
+      if (!res.success || !res.data) {
+        throw new Error(res.error || 'Khôi phục tập dữ liệu thất bại');
+      }
+      return res.data;
+    },
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: DATASETS_QUERY_KEY });
       queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY_KEY });
     },
@@ -119,38 +143,35 @@ export function useDatasetList(projectId?: string) {
 
   const isAllSelected = filteredDatasets.length > 0 && selectedIds.length === filteredDatasets.length;
 
-  // Delete single dataset
-  const deleteDataset = useCallback(async (id: string, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (!window.confirm(`Bạn có chắc muốn xóa tập dữ liệu "${id}" cùng toàn bộ artifact liên quan?`)) {
-      return false;
-    }
-    try {
-      await deleteMutation.mutateAsync(id);
-      return true;
-    } catch (err) {
-      console.error('Delete dataset error:', err);
-      return false;
-    }
-  }, [deleteMutation]);
+  // Archive / unarchive single dataset
+  const archiveDataset = useCallback(async (id: string) => {
+    return archiveMutation.mutateAsync(id);
+  }, [archiveMutation]);
+
+  const unarchiveDataset = useCallback(async (id: string) => {
+    return unarchiveMutation.mutateAsync(id);
+  }, [unarchiveMutation]);
 
   return {
     datasets: filteredDatasets,
     rawDatasets: datasets,
     isLoading: isLoading || isFetching,
-    isDeleting: deleteMutation.isPending,
+    isArchiving: archiveMutation.isPending || unarchiveMutation.isPending,
     error: error ? (error as Error).message : null,
     searchQuery,
     setSearchQuery,
     selectedStageTab,
     setSelectedStageTab,
+    includeArchived,
+    setIncludeArchived,
     selectedIds,
     isAllSelected,
     metrics,
     toggleSelectRow,
     toggleSelectAll,
     clearSelection,
-    deleteDataset,
+    archiveDataset,
+    unarchiveDataset,
     refetch,
     hasNextPage,
     isFetchingNextPage,

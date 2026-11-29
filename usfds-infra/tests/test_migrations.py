@@ -286,3 +286,115 @@ def test_every_orm_table_is_documented_in_arch_erd():
 		f"  stale_in_erd={stale_in_erd}"
 	)
 
+
+def test_alembic_archive_columns_upgrade_downgrade_and_pg_sql(tmp_path):
+	"""ISS-065 / INV-006: Archive lifecycle migration upgrades from f56bffce222f, has zero drift, downgrades cleanly, and renders PG SQL."""
+	db_file = tmp_path / "archive_mig.db"
+	engine = create_sqlite_engine(db_file)
+	cfg = alembic_config(f"sqlite:///{db_file.as_posix()}")
+	command.upgrade(cfg, "f56bffce222f")
+
+	alice_id = str(uuid4())
+	proj_id = str(uuid4())
+	ds_id = str(uuid4())
+	rule_id = str(uuid4())
+	feat_id = str(uuid4())
+	fset_id = str(uuid4())
+	model_id = str(uuid4())
+	ver_id = str(uuid4())
+
+	with engine.begin() as conn:
+		conn.execute(
+			text(
+				"INSERT INTO users (user_id, username, email, full_name, password_hash, status, created_at, updated_at) "
+				"VALUES (:uid, 'alice', 'alice@usfds.local', 'Alice', 'hash', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO projects (project_id, project_name, user_id, status, created_at, updated_at) "
+				"VALUES (:pid, 'Proj Archive Mig', :uid, 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"pid": proj_id, "uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO datasets (dataset_id, project_id, user_id, dataset_name, contains_pii, created_at, updated_at) "
+				"VALUES (:did, :pid, :uid, 'ds_mig', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"did": ds_id, "pid": proj_id, "uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO rules (rule_id, project_id, user_id, rule_code, name, status, created_at, updated_at) "
+				"VALUES (:rid, :pid, :uid, 'R-MIG', 'Rule Mig', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"rid": rule_id, "pid": proj_id, "uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO features (feature_id, project_id, user_id, feature_key, display_name, megafamily, compute_kind, output_type, is_stateful, requires_label, config_json, required_inputs, status, created_at, updated_at) "
+				"VALUES (:fid, :pid, :uid, 'f_mig', 'F Mig', 'MONETARY', 'EXPRESSION', 'NUMERIC', 0, 0, '{}', '[]', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"fid": feat_id, "pid": proj_id, "uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO feature_sets (feature_set_id, project_id, user_id, set_key, name, domain_tag, default_config, created_at, updated_at) "
+				"VALUES (:fsid, :pid, :uid, 'fs_mig', 'FS Mig', 'CUSTOM', '{}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"fsid": fset_id, "pid": proj_id, "uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO models (model_id, project_id, user_id, model_name, execution_type, created_at, updated_at) "
+				"VALUES (:mid, :pid, :uid, 'm_mig', 'BUILTIN', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"mid": model_id, "pid": proj_id, "uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO model_versions (version_id, model_id, project_id, user_id, semver, artifact_uri, decision_threshold, status, registered_at) "
+				"VALUES (:vid, :mid, :pid, :uid, 'v1', 'models/v1.joblib', 0.5, 'CANDIDATE', CURRENT_TIMESTAMP)"
+			),
+			{"vid": ver_id, "mid": model_id, "pid": proj_id, "uid": alice_id},
+		)
+
+	# Upgrade to head
+	init_db(engine)
+	assert len(head_revisions()) == 1
+	assert _current_revision(engine) != "f56bffce222f"
+	assert schema_drift(engine) == []
+
+	# Existing rows get default status='ACTIVE' and NULL archived_at/archived_from_status
+	with engine.connect() as conn:
+		assert conn.execute(text("SELECT status, archived_at FROM datasets WHERE dataset_id = :id"), {"id": ds_id}).one() == ("ACTIVE", None)
+		assert conn.execute(text("SELECT status, archived_at FROM feature_sets WHERE feature_set_id = :id"), {"id": fset_id}).one() == ("ACTIVE", None)
+		assert conn.execute(text("SELECT status, archived_at FROM models WHERE model_id = :id"), {"id": model_id}).one() == ("ACTIVE", None)
+		assert conn.execute(text("SELECT archived_at FROM projects WHERE project_id = :id"), {"id": proj_id}).scalar_one() is None
+		assert conn.execute(text("SELECT archived_at, archived_from_status FROM rules WHERE rule_id = :id"), {"id": rule_id}).one() == (None, None)
+		assert conn.execute(text("SELECT archived_at, archived_from_status FROM features WHERE feature_id = :id"), {"id": feat_id}).one() == (None, None)
+		assert conn.execute(text("SELECT archived_at, archived_from_status FROM model_versions WHERE version_id = :id"), {"id": ver_id}).one() == (None, None)
+
+	# Offline PostgreSQL SQL render check
+	output = io.StringIO()
+	with redirect_stdout(output):
+		command.upgrade(alembic_config("postgresql+psycopg://usfds@localhost/usfds"), "head", sql=True)
+	pg_sql = output.getvalue()
+	assert "archived_at" in pg_sql
+	assert "archived_from_status" in pg_sql
+
+	# Downgrade -1 back to f56bffce222f cleanly
+	command.downgrade(cfg, "-1")
+	assert _current_revision(engine) == "f56bffce222f"
+	insp = inspect(engine)
+	assert "archived_at" not in {c["name"] for c in insp.get_columns("projects")}
+	assert "status" not in {c["name"] for c in insp.get_columns("datasets")}
+	assert "archived_from_status" not in {c["name"] for c in insp.get_columns("rules")}
+	assert "archived_from_status" not in {c["name"] for c in insp.get_columns("features")}
+	assert "status" not in {c["name"] for c in insp.get_columns("feature_sets")}
+	assert "status" not in {c["name"] for c in insp.get_columns("models")}
+	assert "archived_from_status" not in {c["name"] for c in insp.get_columns("model_versions")}
+	engine.dispose()
+

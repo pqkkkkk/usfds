@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from usfds_core.domain.entities.auth import ActorContext, BaseQueryFilter, ProjectActorContext
 from usfds_core.domain.entities.enums import ProjectStatus
 from usfds_core.domain.entities.system import Project
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.access_logic import effective_scope
 from usfds_core.services.auth.auth_service import AuthService
@@ -53,6 +54,7 @@ def _to_project_response(
         owner=owner,
         description=project.description,
         status=status_str,
+        archived_at=project.archived_at,
         is_schema_locked=project.is_schema_locked,
         base_dataset_id=project.base_dataset_id,
         raw_schema=project.raw_schema,
@@ -112,6 +114,7 @@ def list_projects(
     project_status: Optional[ProjectStatus] = Query(
         None, alias="status", description="Filter by ACTIVE / ARCHIVED"
     ),
+    include_archived: bool = Query(False, description="Include ARCHIVED projects when status is not set"),
     search: Optional[str] = Query(None, description="Search by project name or description"),
     limit: int = Query(DEFAULT_PAGE_LIMIT, ge=1, le=MAX_PAGE_LIMIT),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
@@ -120,7 +123,12 @@ def list_projects(
     service: ProjectManagementService = Depends(get_project_management_service),
     user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[CursorPage[ProjectResponse]]:
-    items = service.list_projects(user_id=user_id, status=project_status, search=search)
+    items = service.list_projects(
+        user_id=user_id,
+        status=project_status,
+        search=search,
+        include_archived=include_archived,
+    )
     if effective_scope(actor, "project:list_all", None) is None:
         filters = authz.can_list(actor, "project:read", [p.project_id for p, _ in items])
         items = [(p, stats) for p, stats in items if _matches_project_filters(p, filters)]
@@ -184,6 +192,12 @@ def update_project(
         authz.require_project_permission(
             actor, "project:update", project_id, owner_id=existing.user_id, action="mutate"
         )
+        if request.status is not None and (
+            request.status == ProjectStatus.ARCHIVED or existing.status == ProjectStatus.ARCHIVED
+        ):
+            authz.require_project_permission(
+                actor, "project:archive", project_id, owner_id=existing.user_id, action="mutate"
+            )
         project = service.update_project(
             project_id=project_id,
             project_name=request.project_name,
@@ -198,6 +212,8 @@ def update_project(
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -229,34 +245,74 @@ def reset_project_schema(
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.delete(
-    "/{project_id}",
-    response_model=ApiResponse[bool],
-    summary="Delete a project and cascade clean its resources (BR-PM-08)",
+@router.post(
+    "/{project_id}/archive",
+    response_model=ApiResponse[ProjectResponse],
+    summary="Archive a project without deleting child resources or storage artifacts (ISS-065)",
 )
-def delete_project(
+def archive_project(
     project_id: UUID,
     actor: ActorContext = Depends(get_actor_context),
     authz: AuthzService = Depends(get_authz_service),
     service: ProjectManagementService = Depends(get_project_management_service),
-) -> ApiResponse[bool]:
-    authz.require_project_scope(actor, "project:delete", project_id)
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[ProjectResponse]:
+    authz.require_project_scope(actor, "project:archive", project_id)
     try:
         existing, _ = service.get_project_with_stats(project_id)
         authz.require_project_permission(
-            actor, "project:delete", project_id, owner_id=existing.user_id, action="mutate"
+            actor, "project:archive", project_id, owner_id=existing.user_id, action="mutate"
         )
-        deleted = service.delete_project(project_id)
+        project = service.archive_project(project_id)
+        _, stats = service.get_project_with_stats(project.project_id)
+        owner = resolve_owners(user_repo, [project.user_id]).get(project.user_id)
         return ApiResponse.ok(
-            data=deleted,
-            message=f"Project '{project_id}' deleted successfully",
+            data=_to_project_response(project, stats, owner=owner),
+            message=f"Project '{project.project_name}' archived successfully",
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post(
+    "/{project_id}/unarchive",
+    response_model=ApiResponse[ProjectResponse],
+    summary="Restore an ARCHIVED project back to ACTIVE (ISS-065)",
+)
+def unarchive_project(
+    project_id: UUID,
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: ProjectManagementService = Depends(get_project_management_service),
+    user_repo: IUserRepository = Depends(get_user_repo),
+) -> ApiResponse[ProjectResponse]:
+    authz.require_project_scope(actor, "project:archive", project_id)
+    try:
+        existing, _ = service.get_project_with_stats(project_id)
+        authz.require_project_permission(
+            actor, "project:archive", project_id, owner_id=existing.user_id, action="mutate"
+        )
+        project = service.unarchive_project(project_id)
+        _, stats = service.get_project_with_stats(project.project_id)
+        owner = resolve_owners(user_repo, [project.user_id]).get(project.user_id)
+        return ApiResponse.ok(
+            data=_to_project_response(project, stats, owner=owner),
+            message=f"Project '{project.project_name}' restored successfully",
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

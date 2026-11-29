@@ -21,6 +21,8 @@ export type FeatureOutputType = 'NUMERIC' | 'STRING' | 'BOOLEAN';
 
 export type FeatureStatus = 'ACTIVE' | 'DRAFT' | 'ARCHIVED';
 
+export type FeatureSetStatus = 'ACTIVE' | 'ARCHIVED';
+
 export type FeatureCompatibilityStatus =
 	| 'AVAILABLE'
 	| 'MISSING_INPUTS'
@@ -46,6 +48,8 @@ export interface FeatureResponse {
 	required_inputs: string[];
 	depends_on_feature_ids: string[];
 	status: FeatureStatus;
+	archived_at?: string | null;
+	archived_from_status?: FeatureStatus | null;
 	created_by?: string | null;
 	created_at: string;
 	updated_at: string;
@@ -137,6 +141,8 @@ export interface FeatureSetResponse {
 	domain_tag: string;
 	default_config: Record<string, unknown>;
 	feature_ids: string[];
+	status?: FeatureSetStatus;
+	archived_at?: string | null;
 	created_by?: string | null;
 	created_at: string;
 	updated_at: string;

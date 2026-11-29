@@ -1,11 +1,16 @@
 """SQLAlchemy repositories for the `dataset` domain (moved from database/repositories.py, 26-11-14)."""
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 from uuid import UUID
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
-from usfds_core.domain.entities.enums import DataClassification, PipelineStage, ValidationStatus
+from usfds_core.domain.entities.enums import (
+    DataClassification,
+    DatasetStatus,
+    PipelineStage,
+    ValidationStatus,
+)
 from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactRepository
 from usfds_core.repositories.base_dataset_repo import IDatasetRepository
 from usfds_infra.database.models import DatasetArtifactModel, DatasetModel
@@ -41,6 +46,13 @@ class SqliteDatasetRepository(IDatasetRepository):
             except ValueError:
                 classification = model.data_classification
 
+        status_val: Union[DatasetStatus, str] = DatasetStatus.ACTIVE
+        if model.status:
+            try:
+                status_val = DatasetStatus(model.status)
+            except ValueError:
+                status_val = model.status
+
         return Dataset(
             dataset_id=UUID(model.dataset_id),
             project_id=UUID(model.project_id),
@@ -50,6 +62,8 @@ class SqliteDatasetRepository(IDatasetRepository):
             description=model.description,
             contains_pii=model.contains_pii,
             data_classification=classification,
+            status=status_val,
+            archived_at=model.archived_at,
             created_at=model.created_at,
             updated_at=model.updated_at,
         )
@@ -60,6 +74,11 @@ class SqliteDatasetRepository(IDatasetRepository):
             dataset.data_classification.value
             if hasattr(dataset.data_classification, "value")
             else str(dataset.data_classification) if dataset.data_classification else None
+        )
+        status_str = (
+            dataset.status.value
+            if hasattr(dataset.status, "value")
+            else str(dataset.status) if dataset.status else DatasetStatus.ACTIVE.value
         )
 
         if model is None:
@@ -72,6 +91,8 @@ class SqliteDatasetRepository(IDatasetRepository):
                 description=dataset.description,
                 contains_pii=dataset.contains_pii,
                 data_classification=cls_str,
+                status=status_str,
+                archived_at=dataset.archived_at,
                 created_at=dataset.created_at or datetime.now(timezone.utc),
                 updated_at=dataset.updated_at or datetime.now(timezone.utc),
             )
@@ -82,6 +103,8 @@ class SqliteDatasetRepository(IDatasetRepository):
             model.description = dataset.description
             model.contains_pii = dataset.contains_pii
             model.data_classification = cls_str
+            model.status = status_str
+            model.archived_at = dataset.archived_at
             model.updated_at = datetime.now(timezone.utc)
 
         self.session.flush()
@@ -99,10 +122,15 @@ class SqliteDatasetRepository(IDatasetRepository):
         model = self.session.execute(stmt).scalar_one_or_none()
         return self._to_entity(model) if model else None
 
-    def list_by_project(self, project_id: UUID) -> List[Dataset]:
-        stmt = select(DatasetModel).where(
-            DatasetModel.project_id == str(project_id)
-        ).order_by(DatasetModel.created_at.desc())
+    def list_by_project(
+        self,
+        project_id: UUID,
+        include_archived: bool = False,
+    ) -> List[Dataset]:
+        stmt = select(DatasetModel).where(DatasetModel.project_id == str(project_id))
+        if not include_archived:
+            stmt = stmt.where(DatasetModel.status != DatasetStatus.ARCHIVED.value)
+        stmt = stmt.order_by(DatasetModel.created_at.desc())
         models = self.session.execute(stmt).scalars().all()
         return [self._to_entity(m) for m in models]
 
@@ -110,10 +138,17 @@ class SqliteDatasetRepository(IDatasetRepository):
         self,
         project_id: Optional[UUID] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
+        status: Optional[Union[DatasetStatus, str]] = None,
     ) -> List[Dataset]:
         stmt = select(DatasetModel)
         if project_id:
             stmt = stmt.where(DatasetModel.project_id == str(project_id))
+        if status is not None:
+            status_str = status.value if hasattr(status, "value") else str(status)
+            stmt = stmt.where(DatasetModel.status == status_str)
+        elif not include_archived:
+            stmt = stmt.where(DatasetModel.status != DatasetStatus.ARCHIVED.value)
         if search:
             search_pattern = f"%{search}%"
             stmt = stmt.where(

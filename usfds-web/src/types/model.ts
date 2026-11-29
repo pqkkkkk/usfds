@@ -5,6 +5,8 @@ import type { ResourceOwner } from './api';
 
 export type ExecutionType = 'BUILTIN' | 'SCRIPT' | 'DOCKER_IMAGE';
 
+export type ModelStatus = 'ACTIVE' | 'ARCHIVED';
+
 export type ModelVersionStatus = 'DRAFT' | 'CANDIDATE' | 'APPROVED' | 'DEPRECATED' | 'ARCHIVED';
 
 export type TrainingRunStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
@@ -54,6 +56,8 @@ export interface ModelResponse {
 	default_hyperparameters?: Record<string, any> | null;
 	risk_level?: string | null;
 	github_repo?: string | null;
+	status?: ModelStatus;
+	archived_at?: string | null;
 	created_at: string;
 	updated_at?: string | null;
 }
@@ -73,6 +77,8 @@ export interface ModelVersionResponse {
 	framework?: string | null;
 	decision_threshold: number;
 	status: ModelVersionStatus | string;
+	archived_at?: string | null;
+	archived_from_status?: ModelVersionStatus | string | null;
 	registered_by?: string | null;
 	registered_at: string;
 }

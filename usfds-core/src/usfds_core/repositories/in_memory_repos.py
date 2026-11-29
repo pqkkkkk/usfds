@@ -10,7 +10,17 @@ from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_rule_repo import IRuleRepository, IRuleVersionRepository
 
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
-from usfds_core.domain.entities.enums import DatasetRole, InvestigationStatus, ProjectStatus
+from usfds_core.domain.entities.enums import (
+    DatasetRole,
+    DatasetStatus,
+    FeatureSetStatus,
+    FeatureStatus,
+    InvestigationStatus,
+    ModelStatus,
+    ModelVersionStatus,
+    ProjectStatus,
+    RuleStatus,
+)
 from usfds_core.domain.entities.investigation import InvestigationCase
 from usfds_core.domain.entities.model import Model, ModelVersion, RunDataset, TrainingRun
 from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactRepository
@@ -39,8 +49,24 @@ class InMemoryModelRepository(IModelRepository):
     def get_by_id(self, model_id: UUID) -> Optional[Model]:
         return self._models.get(model_id)
 
-    def list_models(self) -> List[Model]:
-        return list(self._models.values())
+    def list_models(
+        self,
+        include_archived: bool = False,
+        status: Optional[Union[ModelStatus, str]] = None,
+    ) -> List[Model]:
+        res = list(self._models.values())
+        if status is not None:
+            st_val = status.value if hasattr(status, "value") else str(status)
+            res = [
+                m for m in res
+                if (m.status.value if hasattr(m.status, "value") else str(m.status)) == st_val
+            ]
+        elif not include_archived:
+            res = [
+                m for m in res
+                if (m.status.value if hasattr(m.status, "value") else str(m.status)) != ModelStatus.ARCHIVED.value
+            ]
+        return res
 
 
 class InMemoryTrainingRunRepository(ITrainingRunRepository):
@@ -165,14 +191,28 @@ class InMemoryModelVersionRepository(IModelVersionRepository):
         project_id: Optional[UUID] = None,
         *,
         scope_to_project: bool = False,
+        include_archived: bool = False,
+        status: Optional[Union[ModelVersionStatus, str]] = None,
     ) -> List[ModelVersion]:
         from usfds_core.repositories.base_model_version_repo import parse_version_sort_key
 
+        filtered = [
+            v for v in self._versions.values()
+            if self._matches_scope(v, model_id, project_id, scope_to_project)
+        ]
+        if status is not None:
+            st_val = status.value if hasattr(status, "value") else str(status)
+            filtered = [
+                v for v in filtered
+                if (v.status.value if hasattr(v.status, "value") else str(v.status)) == st_val
+            ]
+        elif not include_archived:
+            filtered = [
+                v for v in filtered
+                if (v.status.value if hasattr(v.status, "value") else str(v.status)) != ModelVersionStatus.ARCHIVED.value
+            ]
         return sorted(
-            (
-                v for v in self._versions.values()
-                if self._matches_scope(v, model_id, project_id, scope_to_project)
-            ),
+            filtered,
             key=lambda v: (parse_version_sort_key(v.semver), v.registered_at),
             reverse=True,
         )
@@ -197,17 +237,40 @@ class InMemoryDatasetRepository(IDatasetRepository):
                 return d
         return None
 
-    def list_by_project(self, project_id: UUID) -> List[Dataset]:
-        return [d for d in self._datasets.values() if d.project_id == project_id]
+    def list_by_project(
+        self,
+        project_id: UUID,
+        include_archived: bool = False,
+    ) -> List[Dataset]:
+        res = [d for d in self._datasets.values() if d.project_id == project_id]
+        if not include_archived:
+            res = [
+                d for d in res
+                if (d.status.value if hasattr(d.status, "value") else str(d.status)) != DatasetStatus.ARCHIVED.value
+            ]
+        return res
 
     def list_all(
         self,
         project_id: Optional[UUID] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
+        status: Optional[Union[DatasetStatus, str]] = None,
     ) -> List[Dataset]:
         res = list(self._datasets.values())
         if project_id:
             res = [d for d in res if d.project_id == project_id]
+        if status is not None:
+            st_val = status.value if hasattr(status, "value") else str(status)
+            res = [
+                d for d in res
+                if (d.status.value if hasattr(d.status, "value") else str(d.status)) == st_val
+            ]
+        elif not include_archived:
+            res = [
+                d for d in res
+                if (d.status.value if hasattr(d.status, "value") else str(d.status)) != DatasetStatus.ARCHIVED.value
+            ]
         if search:
             lower_s = search.lower()
             res = [
@@ -433,8 +496,18 @@ class InMemoryRuleRepository(IRuleRepository):
                 return r
         return None
 
-    def list_by_project(self, project_id: UUID) -> List[Rule]:
-        return [r for r in self._rules.values() if r.project_id == project_id]
+    def list_by_project(
+        self,
+        project_id: UUID,
+        include_archived: bool = False,
+    ) -> List[Rule]:
+        res = [r for r in self._rules.values() if r.project_id == project_id]
+        if not include_archived:
+            res = [
+                r for r in res
+                if (r.status.value if hasattr(r.status, "value") else str(r.status)) != RuleStatus.ARCHIVED.value
+            ]
+        return res
 
     def delete(self, rule_id: UUID) -> bool:
         if rule_id in self._rules:
@@ -491,6 +564,7 @@ class InMemoryProjectRepository(IProjectRepository):
         user_id: Optional[UUID] = None,
         status: Optional[Union[ProjectStatus, str]] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
     ) -> List[Project]:
         res = list(self._projects.values())
         if user_id:
@@ -500,6 +574,11 @@ class InMemoryProjectRepository(IProjectRepository):
             res = [
                 p for p in res
                 if (p.status.value if hasattr(p.status, "value") else str(p.status)) == status_val
+            ]
+        elif not include_archived:
+            res = [
+                p for p in res
+                if (p.status.value if hasattr(p.status, "value") else str(p.status)) != ProjectStatus.ARCHIVED.value
             ]
         if search:
             lower_s = search.lower()
@@ -592,6 +671,7 @@ class InMemoryFeatureRepository:
         include_builtin: bool = True,
         megafamily: Optional[str] = None,
         status: Optional[str] = None,
+        include_archived: bool = False,
     ) -> List[Any]:
         out = []
         for f in self._features.values():
@@ -605,10 +685,12 @@ class InMemoryFeatureRepository:
                 mf = f.megafamily.value if hasattr(f.megafamily, "value") else str(f.megafamily)
                 if mf != str(megafamily):
                     continue
+            st = f.status.value if hasattr(f.status, "value") else str(f.status)
             if status:
-                st = f.status.value if hasattr(f.status, "value") else str(f.status)
                 if st != str(status):
                     continue
+            elif not include_archived and st == FeatureStatus.ARCHIVED.value:
+                continue
             out.append(f)
         return sorted(out, key=lambda x: (0 if x.project_id is None else 1, x.feature_key))
 
@@ -656,6 +738,8 @@ class InMemoryFeatureSetRepository:
         self,
         project_id: Optional[UUID],
         include_builtin: bool = True,
+        include_archived: bool = False,
+        status: Optional[str] = None,
     ) -> List[Any]:
         out = []
         for fs in self._sets.values():
@@ -665,6 +749,12 @@ class InMemoryFeatureSetRepository:
             else:
                 if fs.project_id != project_id and not (include_builtin and fs.project_id is None):
                     continue
+            st = fs.status.value if hasattr(fs.status, "value") else str(fs.status)
+            if status:
+                if st != str(status):
+                    continue
+            elif not include_archived and st == FeatureSetStatus.ARCHIVED.value:
+                continue
             out.append(fs)
         return sorted(out, key=lambda x: (0 if x.project_id is None else 1, x.set_key))
 

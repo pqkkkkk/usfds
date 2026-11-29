@@ -209,47 +209,59 @@ def test_project_lifecycle_and_schema_governance_api():
         assert eval_res.json()["data"]["is_triggered"] is True
 
         # -------------------------------------------------------------
-        # 7. Schema Reset Guard & Auto-Unlock when resources removed (BR-PM-03)
+        # 7. Schema Reset Guard stays locked when archived resources exist (BR-PM-03 / ISS-065)
         # -------------------------------------------------------------
         # Cannot reset schema while datasets and rules exist
         reset_fail_res = client.post(f"/api/v1/projects/{project_id}/schema/reset")
-        assert reset_fail_res.status_code == 400
+        assert reset_fail_res.status_code == 409
 
-        # Delete first dataset -> schema remains locked because ds2 and rule still exist
-        client.delete(f"/api/v1/datasets/{ds1_id}")
+        # Archive first dataset -> schema remains locked
+        arch_ds1 = client.post(f"/api/v1/datasets/{ds1_id}/archive", params={"project_id": project_id})
+        assert arch_ds1.status_code == 200, arch_ds1.text
         proj_after_ds1 = client.get(f"/api/v1/projects/{project_id}").json()["data"]
         assert proj_after_ds1["is_schema_locked"] is True
 
-        # Deactivate & archive rule, then delete second dataset -> auto-unlocks schema!
+        # Deactivate & archive rule, then archive second dataset -> schema stays locked (ISS-065)
         deact_res = client.patch(
             f"/api/v1/rules/{rule_id}/status",
             json={"status": "INACTIVE"},
         )
         assert deact_res.status_code == 200, deact_res.text
-        del_rule_res = client.delete(f"/api/v1/rules/{rule_id}")
-        assert del_rule_res.status_code == 200, del_rule_res.text
-        client.delete(f"/api/v1/datasets/{ds2_id}")
-        proj_unlocked = client.get(f"/api/v1/projects/{project_id}").json()["data"]
-        assert proj_unlocked["is_schema_locked"] is False
-        assert proj_unlocked["raw_schema"] is None
+        arch_rule_res = client.post(f"/api/v1/rules/{rule_id}/archive", params={"project_id": project_id})
+        assert arch_rule_res.status_code == 200, arch_rule_res.text
+        arch_ds2 = client.post(f"/api/v1/datasets/{ds2_id}/archive", params={"project_id": project_id})
+        assert arch_ds2.status_code == 200, arch_ds2.text
+        proj_still_locked = client.get(f"/api/v1/projects/{project_id}").json()["data"]
+        assert proj_still_locked["is_schema_locked"] is True
+        assert proj_still_locked["raw_schema"] is not None
+        assert client.post(f"/api/v1/projects/{project_id}/schema/reset").status_code == 409
 
         # -------------------------------------------------------------
-        # 8. Update & Delete Project
+        # 8. Update, Archive & Unarchive Project (ISS-065)
         # -------------------------------------------------------------
         patch_res = client.patch(
             f"/api/v1/projects/{project_id}",
-            json={"project_name": "E-Commerce Fraud Updated", "status": "ARCHIVED"},
+            json={"project_name": "E-Commerce Fraud Updated"},
         )
         assert patch_res.status_code == 200
         assert patch_res.json()["data"]["project_name"] == "E-Commerce Fraud Updated"
-        assert patch_res.json()["data"]["status"] == "ARCHIVED"
 
-        del_proj_res = client.delete(f"/api/v1/projects/{project_id}")
-        assert del_proj_res.status_code == 200
-        assert del_proj_res.json()["data"] is True
+        arch_proj_res = client.post(f"/api/v1/projects/{project_id}/archive")
+        assert arch_proj_res.status_code == 200, arch_proj_res.text
+        assert arch_proj_res.json()["data"]["status"] == "ARCHIVED"
+        assert arch_proj_res.json()["data"]["archived_at"] is not None
 
-        get_deleted = client.get(f"/api/v1/projects/{project_id}")
-        assert get_deleted.status_code == 404
+        # Archived project is still readable by ID for audit/lineage, hidden from default list
+        get_archived = client.get(f"/api/v1/projects/{project_id}")
+        assert get_archived.status_code == 200
+        assert get_archived.json()["data"]["status"] == "ARCHIVED"
+        default_projects = client.get("/api/v1/projects").json()["data"]["items"]
+        assert all(p["project_id"] != project_id for p in default_projects)
+
+        unarch_proj_res = client.post(f"/api/v1/projects/{project_id}/unarchive")
+        assert unarch_proj_res.status_code == 200, unarch_proj_res.text
+        assert unarch_proj_res.json()["data"]["status"] == "ACTIVE"
+        assert unarch_proj_res.json()["data"]["archived_at"] is None
 
 
 def test_project_archive_and_delete_blocked_by_active_training_run():
@@ -288,8 +300,8 @@ def test_project_archive_and_delete_blocked_by_active_training_run():
             session.commit()
             run_id = run.run_id
 
-        assert client.patch(f"/api/v1/projects/{project_id}", json={"status": "ARCHIVED"}).status_code == 400
-        assert client.delete(f"/api/v1/projects/{project_id}").status_code == 400
+        assert client.patch(f"/api/v1/projects/{project_id}", json={"status": "ARCHIVED"}).status_code == 409
+        assert client.post(f"/api/v1/projects/{project_id}/archive").status_code == 409
 
         with dependencies._session_factory() as session:
             repo = SqliteTrainingRunRepository(session)
@@ -298,5 +310,5 @@ def test_project_archive_and_delete_blocked_by_active_training_run():
             repo.save(loaded)
             session.commit()
 
-        assert client.delete(f"/api/v1/projects/{project_id}").status_code == 200
+        assert client.post(f"/api/v1/projects/{project_id}/archive").status_code == 200
 

@@ -23,6 +23,7 @@ export const featureKeys = {
 			params?.origin || 'ALL',
 			params?.search || '',
 			params?.include_builtin ?? true,
+			params?.include_archived ?? false,
 			params?.status || 'ALL',
 			params?.limit ?? 50,
 		] as const,
@@ -37,6 +38,8 @@ export const featureKeys = {
 			'sets',
 			projectId || '',
 			params?.include_builtin ?? true,
+			params?.include_archived ?? false,
+			params?.status || 'ALL',
 			params?.search || '',
 			params?.limit ?? 50,
 		] as const,
@@ -179,14 +182,26 @@ export function useFeatureMutations(projectId: string | null | undefined) {
 		onSuccess: invalidateAll,
 	});
 
-	const deleteFeature = useMutation({
+	const archiveFeature = useMutation({
 		mutationFn: async (featureId: string) => {
 			if (!projectId) throw new Error('Thiếu project_id');
-			const res = await featureApi.deleteFeature(featureId, projectId);
-			if (!res.success) {
-				throw new Error(res.error || res.message || 'Không thể xóa đặc trưng.');
+			const res = await featureApi.archiveFeature(featureId, projectId);
+			if (!res.success || !res.data) {
+				throw new Error(res.error || res.message || 'Không thể lưu trữ đặc trưng.');
 			}
-			return true;
+			return res.data;
+		},
+		onSuccess: invalidateAll,
+	});
+
+	const unarchiveFeature = useMutation({
+		mutationFn: async (featureId: string) => {
+			if (!projectId) throw new Error('Thiếu project_id');
+			const res = await featureApi.unarchiveFeature(featureId, projectId);
+			if (!res.success || !res.data) {
+				throw new Error(res.error || res.message || 'Không thể khôi phục đặc trưng.');
+			}
+			return res.data;
 		},
 		onSuccess: invalidateAll,
 	});
@@ -236,14 +251,26 @@ export function useFeatureMutations(projectId: string | null | undefined) {
 		onSuccess: invalidateAll,
 	});
 
-	const deleteFeatureSet = useMutation({
+	const archiveFeatureSet = useMutation({
 		mutationFn: async (featureSetId: string) => {
 			if (!projectId) throw new Error('Thiếu project_id');
-			const res = await featureApi.deleteFeatureSet(featureSetId, projectId);
-			if (!res.success) {
-				throw new Error(res.error || res.message || 'Không thể xóa gói đặc trưng.');
+			const res = await featureApi.archiveFeatureSet(featureSetId, projectId);
+			if (!res.success || !res.data) {
+				throw new Error(res.error || res.message || 'Không thể lưu trữ gói đặc trưng.');
 			}
-			return true;
+			return res.data;
+		},
+		onSuccess: invalidateAll,
+	});
+
+	const unarchiveFeatureSet = useMutation({
+		mutationFn: async (featureSetId: string) => {
+			if (!projectId) throw new Error('Thiếu project_id');
+			const res = await featureApi.unarchiveFeatureSet(featureSetId, projectId);
+			if (!res.success || !res.data) {
+				throw new Error(res.error || res.message || 'Không thể khôi phục gói đặc trưng.');
+			}
+			return res.data;
 		},
 		onSuccess: invalidateAll,
 	});
@@ -251,11 +278,13 @@ export function useFeatureMutations(projectId: string | null | undefined) {
 	return {
 		createFeature,
 		updateFeature,
-		deleteFeature,
+		archiveFeature,
+		unarchiveFeature,
 		cloneFeature,
 		previewFeature,
 		createFeatureSet,
 		updateFeatureSet,
-		deleteFeatureSet,
+		archiveFeatureSet,
+		unarchiveFeatureSet,
 	};
 }

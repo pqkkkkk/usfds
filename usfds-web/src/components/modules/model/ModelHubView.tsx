@@ -17,12 +17,16 @@ import {
 	Award,
 	RefreshCw,
 	GitBranch,
+	Archive,
+	ArchiveRestore,
+	ShieldAlert,
 } from 'lucide-react';
 import { useModelHub } from '../../../hooks/useModelHub';
 import { useProject } from '../../../hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
 import { formatModelVersion } from '@/utils/formatters';
 import { OwnerBadge } from '../../common/OwnerBadge';
+import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import type {
 	ModelResponse,
 	ModelVersionResponse,
@@ -45,7 +49,15 @@ export const ModelHubView: React.FC = () => {
 		runs,
 		versionsByModel,
 		isLoading,
+		includeArchived,
+		setIncludeArchived,
+		actionError,
+		setActionError,
 		fetchHubData,
+		archiveModel,
+		unarchiveModel,
+		archiveModelVersion,
+		unarchiveModelVersion,
 		modelMap,
 		versionByIdMap,
 		kpiStats,
@@ -53,6 +65,12 @@ export const ModelHubView: React.FC = () => {
 
 	const [activeTab, setActiveTab] = useState<'runs' | 'registry'>('runs');
 	const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
+	const [archiveTarget, setArchiveTarget] = useState<
+		| { kind: 'model'; model: ModelResponse }
+		| { kind: 'version'; model: ModelResponse; version: ModelVersionResponse }
+		| null
+	>(null);
+	const [isArchiving, setIsArchiving] = useState<boolean>(false);
 
 	// Filters
 	const [searchQuery, setSearchQuery] = useState<string>('');
@@ -143,11 +161,34 @@ export const ModelHubView: React.FC = () => {
 				</span>
 			);
 		}
+		if (status === 'ARCHIVED') {
+			return (
+				<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+					<Archive className="w-3 h-3 text-amber-400" />
+					Đã lưu trữ
+				</span>
+			);
+		}
 		return (
 			<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-brand-500/15 text-brand-400 border border-brand-500/30">
 				{status}
 			</span>
 		);
+	};
+
+	const handleConfirmArchiveTarget = async () => {
+		if (!archiveTarget) return;
+		setIsArchiving(true);
+		try {
+			if (archiveTarget.kind === 'model') {
+				await archiveModel(archiveTarget.model.model_id);
+			} else {
+				await archiveModelVersion(archiveTarget.model.model_id, archiveTarget.version.version_id);
+			}
+			setArchiveTarget(null);
+		} finally {
+			setIsArchiving(false);
+		}
 	};
 
 	return (
@@ -200,6 +241,24 @@ export const ModelHubView: React.FC = () => {
 
 			{/* Main Content */}
 			<div className="flex-1 overflow-y-auto p-6 space-y-5">
+				{actionError && (
+					<div
+						role="alert"
+						className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between gap-3"
+					>
+						<div className="flex items-center gap-2.5">
+							<ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+							<span>{actionError}</span>
+						</div>
+						<button
+							type="button"
+							onClick={() => setActionError(null)}
+							className="text-[11px] text-rose-300 hover:text-slate-100 underline"
+						>
+							Đóng
+						</button>
+					</div>
+				)}
 				{/* KPI Summary Cards */}
 				<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
 					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-center justify-between">
@@ -307,6 +366,18 @@ export const ModelHubView: React.FC = () => {
 								className="pl-8 pr-3 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs text-slate-100 focus:border-brand-500 focus:outline-none w-56"
 							/>
 						</div>
+
+						{activeTab === 'registry' && (
+							<label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-dark-900 border border-dark-700 text-xs text-slate-300 cursor-pointer select-none">
+								<input
+									type="checkbox"
+									checked={includeArchived}
+									onChange={(e) => setIncludeArchived(e.target.checked)}
+									className="rounded border-dark-700 text-amber-500 focus:ring-amber-500"
+								/>
+								<span>Hiển thị đã lưu trữ</span>
+							</label>
+						)}
 
 						{activeTab === 'runs' && (
 							<>
@@ -470,6 +541,7 @@ export const ModelHubView: React.FC = () => {
 															</button>
 															{versionObj &&
 																versionObj.status !== 'APPROVED' &&
+																versionObj.status !== 'ARCHIVED' &&
 																canAccessRecord('deployModel', versionObj.user_id ?? run.user_id) && (
 																<button
 																	type="button"
@@ -545,6 +617,12 @@ export const ModelHubView: React.FC = () => {
 															{approvedCount} APPROVED
 														</span>
 													)}
+													{model.status === 'ARCHIVED' && (
+														<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+															<Archive className="w-3 h-3 text-amber-400" />
+															Đã lưu trữ
+														</span>
+													)}
 												</div>
 												<p className="text-xs text-slate-400 mt-1">
 													{model.description || 'Không có mô tả'}
@@ -557,7 +635,7 @@ export const ModelHubView: React.FC = () => {
 											<span className="text-xs font-mono text-slate-400">
 												{versions.length} versions
 											</span>
-											{canCreateTraining && (
+											{canCreateTraining && model.status !== 'ARCHIVED' && (
 												<button
 													type="button"
 													onClick={() => navigate(`/models/train?modelId=${model.model_id}`)}
@@ -566,6 +644,34 @@ export const ModelHubView: React.FC = () => {
 													<Play className="w-3.5 h-3.5" />
 													<span>Huấn luyện mô hình</span>
 												</button>
+											)}
+											{(model.project_id
+												? canAccessRecord('archiveModel', model.user_id)
+												: features.manageBuiltinModels.allowed) && (
+												model.status === 'ARCHIVED' ? (
+													<button
+														type="button"
+														onClick={() => void unarchiveModel(model.model_id)}
+														title="Khôi phục mô hình"
+														aria-label={`Khôi phục ${model.display_name || model.model_name}`}
+														className="p-1.5 rounded-lg bg-dark-800 hover:bg-emerald-500/20 border border-dark-700 text-slate-400 hover:text-emerald-300 transition"
+													>
+														<ArchiveRestore className="w-3.5 h-3.5" />
+													</button>
+												) : (
+													<button
+														type="button"
+														onClick={() => {
+															setActionError(null);
+															setArchiveTarget({ kind: 'model', model });
+														}}
+														title="Lưu trữ mô hình"
+														aria-label={`Lưu trữ ${model.display_name || model.model_name}`}
+														className="p-1.5 rounded-lg bg-dark-800 hover:bg-amber-500/20 border border-dark-700 text-slate-400 hover:text-amber-300 transition"
+													>
+														<Archive className="w-3.5 h-3.5" />
+													</button>
+												)
 											)}
 										</div>
 									</div>
@@ -636,7 +742,9 @@ export const ModelHubView: React.FC = () => {
 																				<GitBranch className="w-3 h-3" />
 																				<span>Phả hệ</span>
 																			</button>
-																			{canAccessRecord('deployModel', ver.user_id) && (
+																			{ver.status !== 'ARCHIVED' &&
+																				model.status !== 'ARCHIVED' &&
+																				canAccessRecord('deployModel', ver.user_id) && (
 																				<button
 																					type="button"
 																					onClick={() =>
@@ -654,6 +762,37 @@ export const ModelHubView: React.FC = () => {
 																							: 'Activate'}
 																					</span>
 																				</button>
+																			)}
+																			{canAccessRecord('archiveModel', ver.user_id) && (
+																				ver.status === 'ARCHIVED' ? (
+																					<button
+																						type="button"
+																						onClick={() => void unarchiveModelVersion(model.model_id, ver.version_id)}
+																						title="Khôi phục phiên bản"
+																						aria-label={`Khôi phục phiên bản ${formatModelVersion(ver.semver)}`}
+																						className="p-1.5 rounded-lg bg-dark-800 hover:bg-emerald-500/20 border border-dark-700 text-slate-400 hover:text-emerald-300 transition"
+																					>
+																						<ArchiveRestore className="w-3.5 h-3.5" />
+																					</button>
+																				) : (
+																					<button
+																						type="button"
+																						disabled={ver.status === 'APPROVED'}
+																						onClick={() => {
+																							setActionError(null);
+																							setArchiveTarget({ kind: 'version', model, version: ver });
+																						}}
+																						title={
+																							ver.status === 'APPROVED'
+																								? 'Không thể lưu trữ phiên bản đang APPROVED'
+																								: 'Lưu trữ phiên bản'
+																						}
+																						aria-label={`Lưu trữ phiên bản ${formatModelVersion(ver.semver)}`}
+																						className="p-1.5 rounded-lg bg-dark-800 hover:bg-amber-500/20 border border-dark-700 text-slate-400 hover:text-amber-300 transition disabled:opacity-40 disabled:cursor-not-allowed"
+																					>
+																						<Archive className="w-3.5 h-3.5" />
+																					</button>
+																				)
 																			)}
 																		</div>
 																	</td>
@@ -698,6 +837,22 @@ export const ModelHubView: React.FC = () => {
 				isOpen={Boolean(lineageVersion)}
 				version={lineageVersion}
 				onClose={() => setLineageVersion(null)}
+			/>
+
+			{/* Confirm Archive Model / ModelVersion Modal */}
+			<ArchiveConfirmModal
+				isOpen={Boolean(archiveTarget)}
+				title={archiveTarget?.kind === 'model' ? 'Lưu trữ mô hình' : 'Lưu trữ phiên bản mô hình'}
+				description={
+					archiveTarget?.kind === 'model'
+						? `Bạn có chắc muốn lưu trữ mô hình "${archiveTarget.model.display_name || archiveTarget.model.model_name}"? Lịch sử huấn luyện và artifact sẽ được giữ nguyên và có thể khôi phục sau.`
+						: archiveTarget?.kind === 'version'
+							? `Bạn có chắc muốn lưu trữ phiên bản ${formatModelVersion(archiveTarget.version.semver)} của mô hình "${archiveTarget.model.display_name || archiveTarget.model.model_name}"? Phiên bản có thể được khôi phục về trạng thái ban đầu.`
+							: ''
+				}
+				isSubmitting={isArchiving}
+				onConfirm={handleConfirmArchiveTarget}
+				onCancel={() => setArchiveTarget(null)}
 			/>
 		</div>
 	);

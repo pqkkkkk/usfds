@@ -1,12 +1,13 @@
 """Domain entities for Feature Management and Feature Sets (ISS-040)."""
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 from uuid import UUID, uuid4
 
 from usfds_core.domain.entities.enums import (
 	FeatureComputeKind,
 	FeatureMegafamily,
+	FeatureSetStatus,
 	FeatureStatus,
 	LogicalDataType,
 )
@@ -32,6 +33,8 @@ class Feature:
 	required_inputs: List[str] = field(default_factory=list)
 	depends_on_feature_ids: List[UUID] = field(default_factory=list)
 	status: FeatureStatus = FeatureStatus.ACTIVE
+	archived_at: Optional[datetime] = None
+	archived_from_status: Optional[FeatureStatus] = None
 	created_by: Optional[str] = None
 	created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 	updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -108,6 +111,8 @@ class FeatureSet:
 	domain_tag: str = "CUSTOM"
 	default_config: Dict[str, Any] = field(default_factory=dict)
 	feature_ids: List[UUID] = field(default_factory=list)
+	status: Union[FeatureSetStatus, str] = FeatureSetStatus.ACTIVE
+	archived_at: Optional[datetime] = None
 	created_by: Optional[str] = None
 	created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 	updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))

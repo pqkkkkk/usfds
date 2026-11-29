@@ -27,7 +27,8 @@ from usfds_core.domain.schemas.system_metadata import (
 )
 from usfds_core.services.inference.scoring_service import ModelScorer
 from usfds_core.services.inference.workspace import InferenceWorkspace
-from usfds_core.services.rule_engine.executor import JsonLogicEvaluator, RuleExecutor
+from usfds_core.services.rule_engine.executor import JsonLogicEvaluator, RuleExecutor, _to_json_primitive
+from usfds_core.services.training.plugins.register import extract_zip_bytes_to_directory
 from usfds_core.services.training.plugins.runner_template import write_runner_script
 from usfds_core.storage.base_storage import IFileStorage
 
@@ -269,8 +270,11 @@ def execute_plugin_bundle_inference(
     bundle_dir = workspace.artifacts_dir / "plugin_bundle"
     bundle_dir.mkdir(parents=True, exist_ok=True)
 
-    with zipfile.ZipFile(io.BytesIO(bundle_bytes), "r") as zf:
-        zf.extractall(bundle_dir)
+    extract_zip_bytes_to_directory(
+        bundle_bytes,
+        bundle_dir,
+        flatten_single_root=False,
+    )
 
     src_dir = bundle_dir / "src"
     artifact_dir = bundle_dir / "artifacts"
@@ -469,23 +473,8 @@ class BatchInferenceExecutor:
             raw_row = raw_records[idx] if idx < len(raw_records) else {}
             enr_row = enriched_records[idx]
 
-            clean_raw: Dict[str, Any] = {}
-            for k, v in raw_row.items():
-                if isinstance(v, float) and np.isnan(v):
-                    clean_raw[str(k)] = None
-                elif hasattr(v, "item"):
-                    clean_raw[str(k)] = v.item()
-                else:
-                    clean_raw[str(k)] = v
-
-            clean_enr: Dict[str, Any] = {}
-            for k, v in enr_row.items():
-                if isinstance(v, float) and np.isnan(v):
-                    clean_enr[str(k)] = None
-                elif hasattr(v, "item"):
-                    clean_enr[str(k)] = v.item()
-                else:
-                    clean_enr[str(k)] = v
+            clean_raw: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in raw_row.items()}
+            clean_enr: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in enr_row.items()}
 
             merged_features = {**clean_raw, **clean_enr}
             raw_attributes_col.append(json.dumps(clean_raw, default=str, allow_nan=False))

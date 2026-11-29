@@ -56,6 +56,8 @@ export interface RuleResponse {
   name: string;
   description: string;
   status: RuleStatus;
+  archived_at?: string | null;
+  archived_from_status?: RuleStatus | null;
   current_version_id?: string;
   current_version?: RuleVersionResponse;
   created_by?: string;

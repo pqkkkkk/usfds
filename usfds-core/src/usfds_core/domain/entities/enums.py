@@ -233,3 +233,21 @@ class SemanticColumnType(StrEnum):
     MERCH_LONG = "MERCH_LONG"
     BILLING_ZIP = "BILLING_ZIP"
     USER_AGENT = "USER_AGENT"
+
+
+class DatasetStatus(StrEnum):
+    """Lifecycle status of a Dataset (ISS-065)."""
+    ACTIVE = "ACTIVE"
+    ARCHIVED = "ARCHIVED"
+
+
+class FeatureSetStatus(StrEnum):
+    """Lifecycle status of a FeatureSet (ISS-065)."""
+    ACTIVE = "ACTIVE"
+    ARCHIVED = "ARCHIVED"
+
+
+class ModelStatus(StrEnum):
+    """Lifecycle status of a registered Model (ISS-065)."""
+    ACTIVE = "ACTIVE"
+    ARCHIVED = "ARCHIVED"

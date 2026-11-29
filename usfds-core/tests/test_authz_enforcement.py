@@ -46,14 +46,14 @@ def test_actor_context_and_four_access_checks():
 		system_permissions={
 			"project:create": [GrantScope.SYSTEM],
 			# Even if DB had a PROJECT grant on system branch, sanitize drops it
-			"rule:delete": [GrantScope.PROJECT],
+			"rule:archive": [GrantScope.PROJECT],
 		},
 		is_system_admin=False,
 	)
 
 	actor = sanitize_actor_context(raw_actor)
 	assert "user:read" not in actor.projects[0].permissions
-	assert "rule:delete" not in actor.system_permissions
+	assert "rule:archive" not in actor.system_permissions
 
 	# can_read: PROJECT scope allows any owner in Project A, denies Project B
 	assert can_read(actor, "rule:read", AccessTarget(project_id=proj_a, owner_id=other_user_id)) is True

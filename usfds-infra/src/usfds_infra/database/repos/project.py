@@ -46,6 +46,7 @@ class SqliteProjectRepository(IProjectRepository):
             user_id=UUID(model.user_id),
             description=model.description,
             status=status_val,
+            archived_at=model.archived_at,
             base_dataset_id=UUID(model.base_dataset_id) if model.base_dataset_id else None,
             raw_schema=model.raw_schema,
             created_at=model.created_at,
@@ -67,6 +68,7 @@ class SqliteProjectRepository(IProjectRepository):
                 user_id=str(project.user_id),
                 description=project.description,
                 status=status_str,
+                archived_at=project.archived_at,
                 base_dataset_id=str(project.base_dataset_id) if project.base_dataset_id else None,
                 raw_schema=project.raw_schema,
                 created_at=project.created_at or datetime.now(timezone.utc),
@@ -77,6 +79,7 @@ class SqliteProjectRepository(IProjectRepository):
             model.project_name = project.project_name
             model.description = project.description
             model.status = status_str
+            model.archived_at = project.archived_at
             model.base_dataset_id = str(project.base_dataset_id) if project.base_dataset_id else None
             model.raw_schema = project.raw_schema
             model.updated_at = project.updated_at or datetime.now(timezone.utc)
@@ -101,6 +104,7 @@ class SqliteProjectRepository(IProjectRepository):
         user_id: Optional[UUID] = None,
         status: Optional[Union[ProjectStatus, str]] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
     ) -> List[Project]:
         stmt = select(ProjectModel)
         if user_id:
@@ -108,6 +112,8 @@ class SqliteProjectRepository(IProjectRepository):
         if status:
             status_str = status.value if hasattr(status, "value") else str(status)
             stmt = stmt.where(ProjectModel.status == status_str)
+        elif not include_archived:
+            stmt = stmt.where(ProjectModel.status != ProjectStatus.ARCHIVED.value)
         if search:
             search_pattern = f"%{search}%"
             stmt = stmt.where(

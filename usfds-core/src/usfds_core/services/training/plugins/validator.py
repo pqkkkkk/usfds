@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import List, Optional, Set, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 import numpy as np
 import pandas as pd
 
@@ -22,6 +22,34 @@ from usfds_core.services.training.plugins.runner_template import (
 )
 
 logger = logging.getLogger(__name__)
+
+_PACKAGING_IGNORED_DIRS: Set[str] = {
+    "__pycache__",
+    ".git",
+    ".venv",
+    "venv",
+    ".pytest_cache",
+}
+
+
+def is_ignored_archive_path(parts: Sequence[str], *, for_packaging: bool = False) -> bool:
+    """Return True if a relative archive/file path belongs to macOS metadata or build cache junk (ISS-064)."""
+    clean_parts = [p for p in parts if p and p != "."]
+    if not clean_parts:
+        return True
+    for part in clean_parts:
+        if part == "__MACOSX" or part == ".DS_Store" or part.startswith("._"):
+            return True
+        if for_packaging and part in _PACKAGING_IGNORED_DIRS:
+            return True
+    if for_packaging:
+        leaf = clean_parts[-1]
+        if leaf.endswith(".pyc") or leaf == RUNNER_SCRIPT_FILENAME:
+            return True
+    return False
+
+
+_is_ignored_archive_path = is_ignored_archive_path
 
 FORBIDDEN_MODULES: Set[str] = {
     "socket",
@@ -83,7 +111,7 @@ class ModelPluginValidator:
 
         py_files = [
             p for p in plugin_dir.rglob("*.py")
-            if p.name != RUNNER_SCRIPT_FILENAME and "__pycache__" not in p.parts
+            if not is_ignored_archive_path(p.relative_to(plugin_dir).parts, for_packaging=True)
         ]
 
         if not py_files:

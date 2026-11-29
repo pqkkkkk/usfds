@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import io
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -5,8 +6,16 @@ from uuid import UUID
 import pandas as pd
 
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
-from usfds_core.domain.entities.enums import DataClassification, PipelineStage
+from usfds_core.domain.entities.enums import (
+    DataClassification,
+    DatasetStatus,
+    FeatureSetStatus,
+    FeatureStatus,
+    PipelineStage,
+    ProjectStatus,
+)
 from usfds_core.domain.entities.feature import DatasetArtifactFeatureLink, Feature
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.preprocessing_config import (
     DataMappingConfig,
     FeatureEngineeringConfig,
@@ -31,8 +40,8 @@ from usfds_core.services.project_management.project_service import ProjectManage
 from usfds_core.storage.base_storage import IFileStorage
 
 
-class DatasetInUseError(ValueError):
-    """Raised when attempting to delete a dataset currently referenced by active runs or jobs."""
+class DatasetInUseError(ResourceConflictError):
+    """Raised when attempting to archive a dataset currently referenced by active runs or jobs."""
 
 
 class DataManagementService:
@@ -99,13 +108,39 @@ class DataManagementService:
         )
 
 
+    def _require_writable_project(self, project_id: UUID) -> None:
+        if self.project_repo is None:
+            return
+        project = self.project_repo.get_by_id(project_id)
+        if project is None:
+            return
+        proj_status = project.status.value if hasattr(project.status, "value") else str(project.status)
+        if proj_status == ProjectStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể thực hiện thao tác ghi."
+            )
+
+    def _require_active_dataset(self, dataset: Dataset) -> None:
+        ds_status = dataset.status.value if hasattr(dataset.status, "value") else str(dataset.status)
+        if ds_status == DatasetStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Tập dữ liệu '{dataset.dataset_name}' đang ở trạng thái ARCHIVED, không thể chạy biến đổi mới."
+            )
+
     def list_datasets(
         self,
         project_id: Optional[UUID] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
+        status: Optional[Union[DatasetStatus, str]] = None,
     ) -> List[Tuple[Dataset, List[DatasetArtifact]]]:
         """Lists datasets with their associated artifacts."""
-        datasets = self.dataset_repo.list_all(project_id=project_id, search=search)
+        datasets = self.dataset_repo.list_all(
+            project_id=project_id,
+            search=search,
+            include_archived=include_archived,
+            status=status,
+        )
         results: List[Tuple[Dataset, List[DatasetArtifact]]] = []
         for ds in datasets:
             artifacts = self.artifact_repo.list_by_dataset(ds.dataset_id)
@@ -128,69 +163,61 @@ class DataManagementService:
             raise ValueError(f"Artifact '{artifact_id}' không tồn tại trong dataset '{dataset_id}'.")
         return artifact
 
-    def delete_dataset(self, dataset_id: UUID) -> None:
-        """Deletes a dataset, removes its physical storage files/directories, and deletes associated metadata."""
+    def archive_dataset(self, dataset_id: UUID) -> Dataset:
+        """Archives a dataset while preserving all DB lineage and storage artifacts (ISS-065)."""
         dataset = self.dataset_repo.get_by_id(dataset_id)
         if not dataset:
             raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
 
+        self._require_writable_project(dataset.project_id)
+
+        ds_status = dataset.status.value if hasattr(dataset.status, "value") else str(dataset.status)
+        if ds_status == DatasetStatus.ARCHIVED.value:
+            raise ResourceConflictError(f"Tập dữ liệu '{dataset.dataset_name}' đã ở trạng thái ARCHIVED.")
+
         artifacts = self.artifact_repo.list_by_dataset(dataset_id)
         artifact_ids = [a.artifact_id for a in artifacts]
 
-        # Guard against deleting datasets currently in use by active workloads (ISS-003)
+        # Guard against archiving datasets currently in use by active workloads (ISS-003 / ISS-065)
         if artifact_ids:
             if self.training_run_repo is not None:
                 active_runs = self.training_run_repo.list_active_by_artifact_ids(artifact_ids)
                 if active_runs:
                     raise DatasetInUseError(
-                        f"Không thể xóa dataset '{dataset_id}' vì đang được sử dụng bởi "
+                        f"Không thể lưu trữ dataset '{dataset_id}' vì đang được sử dụng bởi "
                         f"{len(active_runs)} tiến trình huấn luyện (TrainingRun) ở trạng thái PENDING/RUNNING."
                     )
             if self.detection_job_repo is not None:
                 active_jobs = self.detection_job_repo.list_active_by_target_artifact_ids(artifact_ids)
                 if active_jobs:
                     raise DatasetInUseError(
-                        f"Không thể xóa dataset '{dataset_id}' vì đang được sử dụng bởi "
+                        f"Không thể lưu trữ dataset '{dataset_id}' vì đang được sử dụng bởi "
                         f"{len(active_jobs)} tác vụ phát hiện (DetectionJob) ở trạng thái PENDING/RUNNING."
                     )
 
-        # 1. Clean up individual artifact files from storage (ISS-017)
-        for artifact in artifacts:
-            paths_to_delete = set()
-            if artifact.storage_path:
-                paths_to_delete.add(artifact.storage_path)
-            if artifact.output_paths:
-                for p in artifact.output_paths.values():
-                    if isinstance(p, str):
-                        paths_to_delete.add(p)
-            for path in paths_to_delete:
-                try:
-                    self.file_storage.delete(path)
-                except FileNotFoundError:
-                    pass
-                except Exception:
-                    pass
+        now = datetime.now(timezone.utc)
+        dataset.status = DatasetStatus.ARCHIVED
+        dataset.archived_at = now
+        dataset.updated_at = now
+        return self.dataset_repo.save(dataset)
 
-        # 2. Also clean up dataset storage directory in storage
-        try:
-            self.file_storage.delete(f"datasets/{dataset_id}")
-        except Exception:
-            pass
+    def unarchive_dataset(self, dataset_id: UUID) -> Dataset:
+        """Restores an ARCHIVED dataset back to ACTIVE."""
+        dataset = self.dataset_repo.get_by_id(dataset_id)
+        if not dataset:
+            raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
 
-        # 3. Delete persisted records
-        self.dataset_repo.delete(dataset_id)
+        self._require_writable_project(dataset.project_id)
 
-        # 4. Auto-unlock Project RAW schema if no dependent resources remain
-        if self.project_service is not None:
-            self.project_service.handle_dataset_deleted(dataset.project_id, dataset_id)
-        elif self.project_repo is not None:
-            temp_proj_svc = ProjectManagementService(
-                project_repo=self.project_repo,
-                dataset_repo=self.dataset_repo,
-                artifact_repo=self.artifact_repo,
-                file_storage=self.file_storage,
-            )
-            temp_proj_svc.handle_dataset_deleted(dataset.project_id, dataset_id)
+        ds_status = dataset.status.value if hasattr(dataset.status, "value") else str(dataset.status)
+        if ds_status != DatasetStatus.ARCHIVED.value:
+            raise ResourceConflictError(f"Tập dữ liệu '{dataset.dataset_name}' không ở trạng thái ARCHIVED.")
+
+        now = datetime.now(timezone.utc)
+        dataset.status = DatasetStatus.ACTIVE
+        dataset.archived_at = None
+        dataset.updated_at = now
+        return self.dataset_repo.save(dataset)
 
 
     def import_dataset(
@@ -232,6 +259,8 @@ class DataManagementService:
         dataset = self.dataset_repo.get_by_id(dataset_id)
         if not dataset:
             raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
+        self._require_writable_project(dataset.project_id)
+        self._require_active_dataset(dataset)
 
         artifacts = self.artifact_repo.list_by_dataset(dataset_id)
         raw_art = next((a for a in artifacts if a.pipeline_stage == PipelineStage.RAW), None)
@@ -256,9 +285,41 @@ class DataManagementService:
         dataset = self.dataset_repo.get_by_id(dataset_id)
         if not dataset:
             raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
+        self._require_writable_project(dataset.project_id)
+        self._require_active_dataset(dataset)
 
-        artifacts = self.artifact_repo.list_by_dataset(dataset_id)
-        mapped_art = next((a for a in artifacts if a.pipeline_stage == PipelineStage.MAPPED), None)
+        requested_mapped_id = config.mapped_artifact_id or config.parent_artifact_id
+        mapped_art: Optional[DatasetArtifact] = None
+        if requested_mapped_id:
+            try:
+                target_uuid = UUID(str(requested_mapped_id))
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"mapped_artifact_id không hợp lệ: '{requested_mapped_id}'.") from exc
+            mapped_art = self.artifact_repo.get_by_id(target_uuid)
+            if mapped_art is None or mapped_art.dataset_id != dataset_id:
+                raise ValueError(
+                    f"Artifact MAPPED '{target_uuid}' không tồn tại trong dataset '{dataset_id}'."
+                )
+            if mapped_art.pipeline_stage != PipelineStage.MAPPED:
+                raise ValueError(
+                    f"Artifact '{target_uuid}' không ở giai đoạn MAPPED (hiện tại: {mapped_art.pipeline_stage})."
+                )
+        else:
+            artifacts = self.artifact_repo.list_by_dataset(dataset_id)
+            mapped_candidates = [a for a in artifacts if a.pipeline_stage == PipelineStage.MAPPED]
+            if mapped_candidates:
+                def _artifact_recency_key(pair: Tuple[int, DatasetArtifact]) -> Tuple[datetime, int]:
+                    idx, art = pair
+                    ts = art.created_at
+                    if ts is None:
+                        norm_ts = datetime.min.replace(tzinfo=timezone.utc)
+                    elif ts.tzinfo is None:
+                        norm_ts = ts.replace(tzinfo=timezone.utc)
+                    else:
+                        norm_ts = ts.astimezone(timezone.utc)
+                    return (norm_ts, idx)
+
+                mapped_art = max(enumerate(mapped_candidates), key=_artifact_recency_key)[1]
         if not mapped_art:
             raise ValueError("Kỹ thuật đặc trưng yêu cầu dataset đã hoàn tất bước Ánh xạ (MAPPED).")
 
@@ -279,6 +340,11 @@ class DataManagementService:
                 for fs in self.feature_set_repo.list_by_ids(resolved_set_ids):
                     if fs.project_id is not None and fs.project_id != dataset.project_id:
                         raise ValueError(f"Gói đặc trưng '{fs.name}' không thuộc dự án hiện tại.")
+                    fs_status = fs.status.value if hasattr(fs.status, "value") else str(fs.status)
+                    if fs_status == FeatureSetStatus.ARCHIVED.value:
+                        raise ResourceConflictError(
+                            f"Gói đặc trưng '{fs.name}' đang ở trạng thái ARCHIVED, không thể sử dụng."
+                        )
                     for fid in (fs.feature_ids or []):
                         if fid not in origin_by_fid:
                             origin_by_fid[fid] = fs.feature_set_id
@@ -297,6 +363,17 @@ class DataManagementService:
                 for fid in selected_fids:
                     feat = catalog_by_id.get(fid)
                     if feat is None:
+                        existing_feat = self.feature_repo.get_by_id(fid)
+                        if existing_feat is not None:
+                            f_st = (
+                                existing_feat.status.value
+                                if hasattr(existing_feat.status, "value")
+                                else str(existing_feat.status)
+                            )
+                            if f_st == FeatureStatus.ARCHIVED.value:
+                                raise ResourceConflictError(
+                                    f"Đặc trưng '{existing_feat.feature_key}' đang ở trạng thái ARCHIVED, không thể sử dụng."
+                                )
                         raise ValueError(f"Đặc trưng '{fid}' không tồn tại trong phạm vi dự án.")
                     selected_feats.append(feat)
 

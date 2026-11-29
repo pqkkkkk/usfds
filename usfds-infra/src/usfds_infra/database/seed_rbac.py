@@ -35,18 +35,19 @@ PERMISSION_CATALOG: List[Tuple[str, str, str, GrantScope, str]] = [
 	("project:list_own", "project", "list_own", GrantScope.OWN, "List projects where user is a member"),
 	("project:read", "project", "read", GrantScope.PROJECT, "View project details"),
 	("project:update", "project", "update", GrantScope.PROJECT, "Update project settings"),
-	("project:delete", "project", "delete", GrantScope.PROJECT, "Delete project"),
+	("project:archive", "project", "archive", GrantScope.PROJECT, "Archive or unarchive project"),
 	("project:reset_schema", "project", "reset_schema", GrantScope.PROJECT, "Reset project RAW schema"),
 	("project_member:read", "project_member", "read", GrantScope.PROJECT, "List project members"),
 	("project_member:manage", "project_member", "manage", GrantScope.PROJECT, "Add/remove project members"),
 	("dataset:create", "dataset", "create", GrantScope.PROJECT, "Create/upload datasets"),
 	("dataset:read", "dataset", "read", GrantScope.PROJECT, "View datasets and profiles"),
 	("dataset:update", "dataset", "update", GrantScope.PROJECT, "Update/preprocess datasets"),
-	("dataset:delete", "dataset", "delete", GrantScope.PROJECT, "Delete datasets"),
+	("dataset:archive", "dataset", "archive", GrantScope.PROJECT, "Archive or unarchive datasets"),
 	("dataset:export", "dataset", "export", GrantScope.PROJECT, "Export/download datasets"),
 	("model:create", "model", "create", GrantScope.PROJECT, "Register models"),
 	("model:read", "model", "read", GrantScope.PROJECT, "View models and versions"),
 	("model:update", "model", "update", GrantScope.PROJECT, "Update models and versions"),
+	("model:archive", "model", "archive", GrantScope.PROJECT, "Archive or unarchive models and model versions"),
 	("training:create", "training", "create", GrantScope.PROJECT, "Start training runs"),
 	("training:read", "training", "read", GrantScope.PROJECT, "View training runs"),
 	("deployment:deploy", "deployment", "deploy", GrantScope.PROJECT, "Deploy model version"),
@@ -54,7 +55,7 @@ PERMISSION_CATALOG: List[Tuple[str, str, str, GrantScope, str]] = [
 	("rule:create", "rule", "create", GrantScope.PROJECT, "Create rules"),
 	("rule:read", "rule", "read", GrantScope.PROJECT, "View rules"),
 	("rule:update", "rule", "update", GrantScope.PROJECT, "Update rules"),
-	("rule:delete", "rule", "delete", GrantScope.PROJECT, "Delete rules"),
+	("rule:archive", "rule", "archive", GrantScope.PROJECT, "Archive or unarchive rules"),
 	("rule:dry_run", "rule", "dry_run", GrantScope.PROJECT, "Dry-run rules"),
 	("rule:deploy", "rule", "deploy", GrantScope.PROJECT, "Deploy/activate rules"),
 	("rule:undeploy", "rule", "undeploy", GrantScope.PROJECT, "Deactivate rules"),
@@ -74,8 +75,15 @@ PERMISSION_CATALOG: List[Tuple[str, str, str, GrantScope, str]] = [
 	("feature:read", "feature", "read", GrantScope.PROJECT, "View built-in and project features and feature sets"),
 	("feature:create", "feature", "create", GrantScope.PROJECT, "Create custom features, clone templates, and create feature sets"),
 	("feature:update", "feature", "update", GrantScope.PROJECT, "Update custom features and feature sets"),
-	("feature:delete", "feature", "delete", GrantScope.PROJECT, "Delete custom features and feature sets"),
+	("feature:archive", "feature", "archive", GrantScope.PROJECT, "Archive or unarchive custom features and feature sets"),
 ]
+
+LEGACY_PERMISSION_MIGRATIONS: Dict[str, str] = {
+	"project:delete": "project:archive",
+	"dataset:delete": "dataset:archive",
+	"rule:delete": "rule:archive",
+	"feature:delete": "feature:archive",
+}
 
 BUILTIN_ROLES: List[Tuple[str, str, RoleScope, str]] = [
 	("system_admin", "System Administrator", RoleScope.SYSTEM, "Full system and project administration"),
@@ -98,22 +106,23 @@ ROLE_GRANTS: Dict[str, List[Tuple[str, GrantScope]]] = {
 	"project_admin": [
 		("project:read", GrantScope.PROJECT),
 		("project:update", GrantScope.PROJECT),
-		("project:delete", GrantScope.PROJECT),
+		("project:archive", GrantScope.PROJECT),
 		("project:reset_schema", GrantScope.PROJECT),
 		("project_member:read", GrantScope.PROJECT),
 		("project_member:manage", GrantScope.PROJECT),
 		("dataset:read", GrantScope.PROJECT),
-		("dataset:delete", GrantScope.PROJECT),
+		("dataset:archive", GrantScope.PROJECT),
 		("dataset:export", GrantScope.PROJECT),
 		("model:read", GrantScope.PROJECT),
 		("model:update", GrantScope.PROJECT),
+		("model:archive", GrantScope.PROJECT),
 		("training:read", GrantScope.PROJECT),
 		("deployment:deploy", GrantScope.PROJECT),
 		("deployment:undeploy", GrantScope.PROJECT),
 		("rule:read", GrantScope.PROJECT),
 		("rule:deploy", GrantScope.PROJECT),
 		("rule:undeploy", GrantScope.PROJECT),
-		("rule:delete", GrantScope.PROJECT),
+		("rule:archive", GrantScope.PROJECT),
 		("detection:create", GrantScope.PROJECT),
 		("detection:read", GrantScope.PROJECT),
 		("detection:export", GrantScope.PROJECT),
@@ -124,18 +133,19 @@ ROLE_GRANTS: Dict[str, List[Tuple[str, GrantScope]]] = {
 		("report:export", GrantScope.PROJECT),
 		("audit:read", GrantScope.PROJECT),
 		("feature:read", GrantScope.PROJECT),
-		("feature:delete", GrantScope.PROJECT),
+		("feature:archive", GrantScope.PROJECT),
 	],
 	"data_scientist": [
 		("project:read", GrantScope.PROJECT),
 		("dataset:create", GrantScope.OWN),
 		("dataset:read", GrantScope.PROJECT),
 		("dataset:update", GrantScope.OWN),
-		("dataset:delete", GrantScope.OWN),
+		("dataset:archive", GrantScope.OWN),
 		("dataset:export", GrantScope.PROJECT),
 		("model:create", GrantScope.OWN),
 		("model:read", GrantScope.PROJECT),
 		("model:update", GrantScope.OWN),
+		("model:archive", GrantScope.OWN),
 		("training:create", GrantScope.OWN),
 		("training:read", GrantScope.PROJECT),
 		("deployment:deploy", GrantScope.OWN),
@@ -143,7 +153,7 @@ ROLE_GRANTS: Dict[str, List[Tuple[str, GrantScope]]] = {
 		("rule:create", GrantScope.OWN),
 		("rule:read", GrantScope.PROJECT),
 		("rule:update", GrantScope.OWN),
-		("rule:delete", GrantScope.OWN),
+		("rule:archive", GrantScope.OWN),
 		("rule:dry_run", GrantScope.PROJECT),
 		("rule:deploy", GrantScope.OWN),
 		("rule:undeploy", GrantScope.OWN),
@@ -154,7 +164,7 @@ ROLE_GRANTS: Dict[str, List[Tuple[str, GrantScope]]] = {
 		("feature:read", GrantScope.PROJECT),
 		("feature:create", GrantScope.OWN),
 		("feature:update", GrantScope.OWN),
-		("feature:delete", GrantScope.OWN),
+		("feature:archive", GrantScope.OWN),
 	],
 	"fraud_analyst": [
 		("project:read", GrantScope.PROJECT),
@@ -191,6 +201,49 @@ def seed_rbac(
 	user_repo = SqlUserRepository(session)
 	member_repo = SqlProjectMemberRepository(session)
 
+	perm_by_code: Dict[str, Permission] = {}
+	for code, resource, action, scope, desc in PERMISSION_CATALOG:
+		existing = perm_repo.get_by_code(code)
+		if existing is None:
+			existing = perm_repo.save(
+				Permission(code=code, resource=resource, action=action, scope=scope, description=desc)
+			)
+		elif existing.description != desc:
+			existing.description = desc
+			existing = perm_repo.save(existing)
+		perm_by_code[code] = existing
+
+	# Migrate legacy *:delete role grants (including custom roles) -> *:archive before removing legacy codes (ISS-065)
+	for old_code, new_code in LEGACY_PERMISSION_MIGRATIONS.items():
+		old_perm = perm_repo.get_by_code(old_code)
+		if old_perm is None:
+			continue
+		new_perm = perm_by_code[new_code]
+		old_rows = (
+			session.execute(
+				select(RolePermissionModel).where(RolePermissionModel.permission_id == str(old_perm.permission_id))
+			)
+			.scalars()
+			.all()
+		)
+		for row in old_rows:
+			existing_new = session.get(RolePermissionModel, (row.role_id, str(new_perm.permission_id)))
+			if existing_new is None:
+				session.add(
+					RolePermissionModel(
+						role_id=row.role_id,
+						permission_id=str(new_perm.permission_id),
+						grant_scope=row.grant_scope,
+					)
+				)
+		session.execute(
+			delete(RolePermissionModel).where(RolePermissionModel.permission_id == str(old_perm.permission_id))
+		)
+		session.execute(
+			delete(PermissionModel).where(PermissionModel.permission_id == str(old_perm.permission_id))
+		)
+		session.flush()
+
 	# Remove obsolete permissions (rule:propose in ISS-037; case:assign/case:claim in ISS-045) idempotently
 	for obsolete_code in ("rule:propose", "case:assign", "case:claim"):
 		obsolete_perm = perm_repo.get_by_code(obsolete_code)
@@ -202,15 +255,6 @@ def seed_rbac(
 				delete(PermissionModel).where(PermissionModel.permission_id == str(obsolete_perm.permission_id))
 			)
 			session.flush()
-
-	perm_by_code: Dict[str, Permission] = {}
-	for code, resource, action, scope, desc in PERMISSION_CATALOG:
-		existing = perm_repo.get_by_code(code)
-		if existing is None:
-			existing = perm_repo.save(
-				Permission(code=code, resource=resource, action=action, scope=scope, description=desc)
-			)
-		perm_by_code[code] = existing
 
 	role_by_name: Dict[str, Role] = {}
 	for name, display_name, scope, desc in BUILTIN_ROLES:

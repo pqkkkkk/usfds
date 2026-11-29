@@ -80,33 +80,63 @@ export function useDatasetPipeline(
   // It must NOT automatically reuse an existing MAPPED artifact unless user created one in this session
   // or explicitly selected a MAPPED artifact in lineage.
   const activeMappedArtifact = useMemo<DatasetArtifactResponse | null>(() => {
+    const paramTarget =
+      artifactIdParam && datasetDetail?.artifacts
+        ? datasetDetail.artifacts.find(a => a.artifact_id === artifactIdParam) || null
+        : null;
+
     if (sessionMappedArtifact) {
-      return sessionMappedArtifact;
+      const matchesSessionBranch =
+        !artifactIdParam ||
+        artifactIdParam === sessionMappedArtifact.artifact_id ||
+        ((paramTarget?.pipeline_stage === 'PRE_PROCESSED' ||
+          paramTarget?.pipeline_stage === 'FEATURE_ENGINEERED') &&
+          paramTarget.parent_artifact_id === sessionMappedArtifact.artifact_id) ||
+        (sessionFeArtifact !== null &&
+          artifactIdParam === sessionFeArtifact.artifact_id &&
+          sessionFeArtifact.parent_artifact_id === sessionMappedArtifact.artifact_id);
+      if (matchesSessionBranch) {
+        return sessionMappedArtifact;
+      }
     }
 
     if (!datasetDetail || !datasetDetail.artifacts) return null;
 
-    if (artifactIdParam) {
-      const target = datasetDetail.artifacts.find(a => a.artifact_id === artifactIdParam);
-      if (target?.pipeline_stage === 'MAPPED') {
-        return target;
+    if (paramTarget) {
+      if (paramTarget.pipeline_stage === 'MAPPED') {
+        return paramTarget;
       }
-      if ((target?.pipeline_stage === 'PRE_PROCESSED' || target?.pipeline_stage === 'FEATURE_ENGINEERED') && target.parent_artifact_id) {
-        return datasetDetail.artifacts.find(a => a.artifact_id === target.parent_artifact_id) || null;
+      if (
+        (paramTarget.pipeline_stage === 'PRE_PROCESSED' ||
+          paramTarget.pipeline_stage === 'FEATURE_ENGINEERED') &&
+        paramTarget.parent_artifact_id
+      ) {
+        return (
+          datasetDetail.artifacts.find(a => a.artifact_id === paramTarget.parent_artifact_id) ||
+          null
+        );
       }
-      if (target?.pipeline_stage === 'RAW') {
+      if (paramTarget.pipeline_stage === 'RAW') {
         // Explicitly started from RAW -> new branch, no mapped artifact yet!
         return null;
       }
     }
 
     return null;
-  }, [sessionMappedArtifact, datasetDetail, artifactIdParam]);
+  }, [sessionMappedArtifact, sessionFeArtifact, datasetDetail, artifactIdParam]);
 
   // 3. Resolve active FEATURE_ENGINEERED artifact
   const activeFeArtifact = useMemo<DatasetArtifactResponse | null>(() => {
     if (sessionFeArtifact) {
-      return sessionFeArtifact;
+      const matchesSessionFe =
+        !artifactIdParam ||
+        artifactIdParam === sessionFeArtifact.artifact_id ||
+        (activeMappedArtifact !== null &&
+          artifactIdParam === activeMappedArtifact.artifact_id &&
+          sessionFeArtifact.parent_artifact_id === activeMappedArtifact.artifact_id);
+      if (matchesSessionFe) {
+        return sessionFeArtifact;
+      }
     }
 
     if (!datasetDetail || !datasetDetail.artifacts) return null;
@@ -119,10 +149,16 @@ export function useDatasetPipeline(
     }
 
     if (activeMappedArtifact) {
-      return datasetDetail.artifacts.find(
+      const matchingFe = datasetDetail.artifacts.filter(
         a => a.parent_artifact_id === activeMappedArtifact.artifact_id &&
           (a.pipeline_stage === 'PRE_PROCESSED' || a.pipeline_stage === 'FEATURE_ENGINEERED')
-      ) || null;
+      );
+      if (matchingFe.length === 0) return null;
+      return matchingFe.reduce((latest, curr) => {
+        const latestTs = Date.parse(latest.created_at) || 0;
+        const currTs = Date.parse(curr.created_at) || 0;
+        return currTs >= latestTs ? curr : latest;
+      });
     }
 
     return null;
@@ -130,11 +166,11 @@ export function useDatasetPipeline(
 
   // Is this a brand new mapping branch from RAW?
   const isNewMappingBranch = useMemo(() => {
-    if (sessionMappedArtifact) return false;
+    if (activeMappedArtifact) return false;
     if (!artifactIdParam) return true;
     const target = datasetDetail?.artifacts.find(a => a.artifact_id === artifactIdParam);
     return target?.pipeline_stage === 'RAW';
-  }, [sessionMappedArtifact, artifactIdParam, datasetDetail]);
+  }, [activeMappedArtifact, artifactIdParam, datasetDetail]);
 
   // 4. Stepper Configuration (4 Steps)
   const pipelineSteps: PipelineStep[] = useMemo(() => {
@@ -276,8 +312,9 @@ export function useDatasetPipeline(
 
     // Update React Query cache
     if (datasetId) {
+      const detailQueryKey = [...DATASET_DETAIL_QUERY_KEY, projectId, datasetId];
       queryClient.setQueryData<DatasetDetailResponse | null>(
-        [...DATASET_DETAIL_QUERY_KEY, datasetId],
+        detailQueryKey,
         (old) => {
           if (!old) return old;
           return {
@@ -290,20 +327,21 @@ export function useDatasetPipeline(
         }
       );
       queryClient.invalidateQueries({ queryKey: DATASETS_QUERY_KEY });
-      queryClient.invalidateQueries({ queryKey: [...DATASET_DETAIL_QUERY_KEY, datasetId] });
+      queryClient.invalidateQueries({ queryKey: detailQueryKey });
     }
 
     // Update URL to point to newly created artifact branch
     setSearchParams({ artifactId: newMappedArtifact.artifact_id });
-  }, [datasetId, queryClient, setSearchParams]);
+  }, [datasetId, projectId, queryClient, setSearchParams]);
 
   // Callback when a Feature Engineering artifact is created
   const handleFESuccess = useCallback((newFeArtifact: DatasetArtifactResponse) => {
     setSessionFeArtifact(newFeArtifact);
 
     if (datasetId) {
+      const detailQueryKey = [...DATASET_DETAIL_QUERY_KEY, projectId, datasetId];
       queryClient.setQueryData<DatasetDetailResponse | null>(
-        [...DATASET_DETAIL_QUERY_KEY, datasetId],
+        detailQueryKey,
         (old) => {
           if (!old) return old;
           return {
@@ -316,11 +354,11 @@ export function useDatasetPipeline(
         }
       );
       queryClient.invalidateQueries({ queryKey: DATASETS_QUERY_KEY });
-      queryClient.invalidateQueries({ queryKey: [...DATASET_DETAIL_QUERY_KEY, datasetId] });
+      queryClient.invalidateQueries({ queryKey: detailQueryKey });
     }
 
     setSearchParams({ artifactId: newFeArtifact.artifact_id });
-  }, [datasetId, queryClient, setSearchParams]);
+  }, [datasetId, projectId, queryClient, setSearchParams]);
 
   // 5. Schema Mapping handler
   const mapSchemaMutation = useMutation({
@@ -341,7 +379,11 @@ export function useDatasetPipeline(
   const feMutation = useMutation({
     mutationFn: async (payload: FeatureEngineeringConfig) => {
       if (!datasetId) throw new Error('Thiếu mã tập dữ liệu');
-      const res = await datasetApi.executeFeatureEngineering(datasetId, payload);
+      const effectivePayload: FeatureEngineeringConfig =
+        !payload.mapped_artifact_id && !payload.parent_artifact_id && activeMappedArtifact?.artifact_id
+          ? { ...payload, mapped_artifact_id: activeMappedArtifact.artifact_id }
+          : payload;
+      const res = await datasetApi.executeFeatureEngineering(datasetId, effectivePayload);
       if (!res.success || !res.data) {
         throw new Error(res.error || 'Thực thi kỹ nghệ đặc trưng thất bại');
       }

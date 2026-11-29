@@ -1,8 +1,9 @@
 from abc import ABC, abstractmethod
 import re
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 from uuid import UUID
 
+from usfds_core.domain.entities.enums import ModelVersionStatus
 from usfds_core.domain.entities.model import ModelVersion
 
 _SIMPLE_VERSION_RE = re.compile(r"^v(\d+)$", re.IGNORECASE)
@@ -66,6 +67,8 @@ class IModelVersionRepository(ABC):
         project_id: Optional[UUID] = None,
         *,
         scope_to_project: bool = False,
+        include_archived: bool = False,
+        status: Optional[Union[ModelVersionStatus, str]] = None,
     ) -> List[ModelVersion]:
-        """List all versions for a given model, optionally scoped to project_id."""
+        """List versions for a given model, optionally scoped to project_id (hides ARCHIVED by default)."""
         pass

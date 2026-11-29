@@ -1,8 +1,9 @@
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import List, Optional, Union
 from uuid import UUID
 
 from usfds_core.domain.entities.dataset import Dataset
+from usfds_core.domain.entities.enums import DatasetStatus
 
 
 class IDatasetRepository(ABC):
@@ -24,8 +25,12 @@ class IDatasetRepository(ABC):
         pass
 
     @abstractmethod
-    def list_by_project(self, project_id: UUID) -> List[Dataset]:
-        """List all datasets belonging to a given project."""
+    def list_by_project(
+        self,
+        project_id: UUID,
+        include_archived: bool = False,
+    ) -> List[Dataset]:
+        """List datasets belonging to a given project."""
         pass
 
     @abstractmethod
@@ -33,8 +38,10 @@ class IDatasetRepository(ABC):
         self,
         project_id: Optional[UUID] = None,
         search: Optional[str] = None,
+        include_archived: bool = False,
+        status: Optional[Union[DatasetStatus, str]] = None,
     ) -> List[Dataset]:
-        """List datasets with optional filtering by project or search query."""
+        """List datasets with optional filtering by project, status, search query, or include_archived."""
         pass
 
     @abstractmethod

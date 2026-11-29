@@ -28,6 +28,8 @@ class Rule:
     rule_id: UUID = field(default_factory=uuid4)
     user_id: UUID = field(default_factory=uuid4)
     status: RuleStatus = RuleStatus.ACTIVE
+    archived_at: Optional[datetime] = None
+    archived_from_status: Optional[RuleStatus] = None
     current_version_id: Optional[UUID] = None
     created_by: Optional[str] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))

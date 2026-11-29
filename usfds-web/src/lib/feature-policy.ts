@@ -54,7 +54,7 @@ export const ACTOR_FEATURE = {
 
 	// Project management actions
 	updateProject: { permission: 'project:update', path: '/settings', scope: 'project' },
-	deleteProject: { permission: 'project:delete', path: '/projects', scope: 'project' },
+	archiveProject: { permission: 'project:archive', path: '/projects', scope: 'project' },
 	resetProjectSchema: { permission: 'project:reset_schema', path: '/settings', scope: 'project' },
 	viewProjectMembers: { permission: ['project_member:read', 'project_member:manage'], path: '/settings', scope: 'project' },
 	manageProjectMembers: { permission: 'project_member:manage', path: '/settings', scope: 'project' },
@@ -62,16 +62,17 @@ export const ACTOR_FEATURE = {
 	// Feature Management actions
 	createFeature: { permission: 'feature:create', path: '/features', scope: 'project' },
 	updateFeature: { permission: 'feature:update', path: '/features', scope: 'project' },
-	deleteFeature: { permission: 'feature:delete', path: '/features', scope: 'project' },
+	archiveFeature: { permission: 'feature:archive', path: '/features', scope: 'project' },
 
 	// Data management actions
 	createDataset: { permission: 'dataset:create', path: '/datasets', scope: 'project' },
 	updateDataset: { permission: 'dataset:update', path: '/datasets', scope: 'project' },
-	deleteDataset: { permission: 'dataset:delete', path: '/datasets', scope: 'project' },
+	archiveDataset: { permission: 'dataset:archive', path: '/datasets', scope: 'project' },
 	exportDataset: { permission: 'dataset:export', path: '/datasets', scope: 'project' },
 
 	// Model & training actions
 	createModel: { permission: 'model:create', path: '/models', scope: 'project' },
+	archiveModel: { permission: 'model:archive', path: '/models', scope: 'project' },
 	createTraining: { permission: 'training:create', path: '/models/train', scope: 'project' },
 	deployModel: { permission: 'deployment:deploy', path: '/models', scope: 'project' },
 	undeployModel: { permission: 'deployment:undeploy', path: '/models', scope: 'project' },
@@ -79,7 +80,7 @@ export const ACTOR_FEATURE = {
 	// Rule engine actions (PA-A: exact action keys, no rule:propose)
 	createRule: { permission: 'rule:create', path: '/rules/new', scope: 'project' },
 	updateRule: { permission: 'rule:update', path: '/rules', scope: 'project' },
-	deleteRule: { permission: 'rule:delete', path: '/rules', scope: 'project' },
+	archiveRule: { permission: 'rule:archive', path: '/rules', scope: 'project' },
 	dryRunRule: { permission: 'rule:dry_run', path: '/rules', scope: 'project' },
 	deployRule: { permission: 'rule:deploy', path: '/rules', scope: 'project' },
 	undeployRule: { permission: 'rule:undeploy', path: '/rules', scope: 'project' },

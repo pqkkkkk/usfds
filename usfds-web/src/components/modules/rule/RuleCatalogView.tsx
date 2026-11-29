@@ -5,6 +5,7 @@ import {
 	Plus,
 	Edit,
 	Archive,
+	ArchiveRestore,
 	History,
 	RefreshCw,
 	Play,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
+import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import type { RuleResponse, RuleStatus } from '../../../types/rule';
 import { useProject } from '../../../hooks/useProjects';
 import { useRuleCatalog } from '../../../hooks/useRuleCatalog';
@@ -38,15 +40,20 @@ export const RuleCatalogView: React.FC = () => {
 		setErrorMsg,
 		statusFilter,
 		setStatusFilter,
+		includeArchived,
+		setIncludeArchived,
 		fetchRules,
 		handleLoadMore,
 		toggleRuleStatus,
 		archiveRule,
+		unarchiveRule,
 	} = useRuleCatalog({
 		projectId: effectiveProjectId,
 		onMutated: refetchProjects,
 	});
 	const [searchTerm, setSearchTerm] = useState('');
+	const [archivingRule, setArchivingRule] = useState<RuleResponse | null>(null);
+	const [isArchiving, setIsArchiving] = useState(false);
 
 	// Modal version
 	const [inspectingRule, setInspectingRule] = useState<RuleResponse | null>(null);
@@ -55,19 +62,24 @@ export const RuleCatalogView: React.FC = () => {
 	const handleToggleStatus = (ruleId: string, currentStatus: RuleStatus) =>
 		toggleRuleStatus(ruleId, currentStatus);
 
-	const handleArchiveRule = async (rule: RuleResponse) => {
+	const handleRequestArchiveRule = (rule: RuleResponse) => {
 		if (rule.status === 'ACTIVE') {
 			setErrorMsg('Cần chuyển quy tắc sang INACTIVE hoặc DRAFT trước khi lưu trữ.');
 			return;
 		}
-		if (
-			!window.confirm(
-				'Bạn có chắc chắn muốn lưu trữ quy tắc nghiệp vụ này? Quy tắc đã lưu trữ sẽ chuyển sang chế độ chỉ đọc.'
-			)
-		) {
-			return;
+		setErrorMsg(null);
+		setArchivingRule(rule);
+	};
+
+	const handleConfirmArchiveRule = async () => {
+		if (!archivingRule) return;
+		setIsArchiving(true);
+		try {
+			await archiveRule(archivingRule.rule_id);
+			setArchivingRule(null);
+		} finally {
+			setIsArchiving(false);
 		}
-		await archiveRule(rule.rule_id);
 	};
 
 	const handleOpenVersions = (rule: RuleResponse) => {
@@ -186,63 +198,81 @@ export const RuleCatalogView: React.FC = () => {
 						<Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
 					</div>
 
-					{/* Filter Pills */}
-					<div className="flex items-center gap-1.5 bg-dark-900 p-1 rounded-lg border border-slate-800">
-						<button
-							type="button"
-							onClick={() => setStatusFilter('ALL')}
-							className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
-								statusFilter === 'ALL'
-									? 'bg-brand-600 text-white shadow-sm'
-									: 'text-slate-400 hover:text-slate-200'
-							}`}
-						>
-							ALL ({rules.length})
-						</button>
-						<button
-							type="button"
-							onClick={() => setStatusFilter('ACTIVE')}
-							className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
-								statusFilter === 'ACTIVE'
-									? 'bg-emerald-600 text-white shadow-sm'
-									: 'text-slate-400 hover:text-slate-200'
-							}`}
-						>
-							ACTIVE ({activeCount})
-						</button>
-						<button
-							type="button"
-							onClick={() => setStatusFilter('DRAFT')}
-							className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
-								statusFilter === 'DRAFT'
-									? 'bg-dark-700 text-slate-100 shadow-sm'
-									: 'text-slate-400 hover:text-slate-200'
-							}`}
-						>
-							DRAFT ({draftCount})
-						</button>
-						<button
-							type="button"
-							onClick={() => setStatusFilter('INACTIVE')}
-							className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
-								statusFilter === 'INACTIVE'
-									? 'bg-red-800 text-white shadow-sm'
-									: 'text-slate-400 hover:text-slate-200'
-							}`}
-						>
-							INACTIVE ({inactiveCount})
-						</button>
-						<button
-							type="button"
-							onClick={() => setStatusFilter('ARCHIVED')}
-							className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
-								statusFilter === 'ARCHIVED'
-									? 'bg-slate-700 text-slate-100 shadow-sm'
-									: 'text-slate-400 hover:text-slate-200'
-							}`}
-						>
-							ARCHIVED{statusFilter === 'ARCHIVED' ? ` (${archivedCount})` : ''}
-						</button>
+					{/* Filter Pills & Toggle */}
+					<div className="flex flex-wrap items-center gap-2.5">
+						<label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-dark-900 border border-slate-800 text-xs text-slate-300 cursor-pointer select-none">
+							<input
+								type="checkbox"
+								checked={includeArchived}
+								onChange={(e) => {
+									const checked = e.target.checked;
+									setIncludeArchived(checked);
+									if (!checked && statusFilter === 'ARCHIVED') {
+										setStatusFilter('ALL');
+									}
+								}}
+								className="rounded border-dark-700 text-amber-500 focus:ring-amber-500"
+							/>
+							<span>Hiển thị đã lưu trữ</span>
+						</label>
+
+						<div className="flex items-center gap-1.5 bg-dark-900 p-1 rounded-lg border border-slate-800">
+							<button
+								type="button"
+								onClick={() => setStatusFilter('ALL')}
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+									statusFilter === 'ALL'
+										? 'bg-brand-600 text-white shadow-sm'
+										: 'text-slate-400 hover:text-slate-200'
+								}`}
+							>
+								ALL ({rules.length})
+							</button>
+							<button
+								type="button"
+								onClick={() => setStatusFilter('ACTIVE')}
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+									statusFilter === 'ACTIVE'
+										? 'bg-emerald-600 text-white shadow-sm'
+										: 'text-slate-400 hover:text-slate-200'
+								}`}
+							>
+								ACTIVE ({activeCount})
+							</button>
+							<button
+								type="button"
+								onClick={() => setStatusFilter('DRAFT')}
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+									statusFilter === 'DRAFT'
+										? 'bg-dark-700 text-slate-100 shadow-sm'
+										: 'text-slate-400 hover:text-slate-200'
+								}`}
+							>
+								DRAFT ({draftCount})
+							</button>
+							<button
+								type="button"
+								onClick={() => setStatusFilter('INACTIVE')}
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+									statusFilter === 'INACTIVE'
+										? 'bg-red-800 text-white shadow-sm'
+										: 'text-slate-400 hover:text-slate-200'
+								}`}
+							>
+								INACTIVE ({inactiveCount})
+							</button>
+							<button
+								type="button"
+								onClick={() => setStatusFilter('ARCHIVED')}
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+									statusFilter === 'ARCHIVED'
+										? 'bg-amber-600 text-white shadow-sm'
+										: 'text-slate-400 hover:text-slate-200'
+								}`}
+							>
+								Đã lưu trữ{statusFilter === 'ARCHIVED' ? ` (${archivedCount})` : ''}
+							</button>
+						</div>
 					</div>
 				</div>
 
@@ -282,7 +312,7 @@ export const RuleCatalogView: React.FC = () => {
 										const versionNum = rule.current_version?.version_number || 1;
 										const canDryRunRule = canAccessRecord('dryRunRule', rule.user_id);
 										const canUpdateRule = canAccessRecord('updateRule', rule.user_id);
-										const canDeleteRule = canAccessRecord('deleteRule', rule.user_id);
+										const canArchiveRule = canAccessRecord('archiveRule', rule.user_id);
 										const canDeployRule = canAccessRecord('deployRule', rule.user_id);
 										const canUndeployRule = canAccessRecord('undeployRule', rule.user_id);
 
@@ -355,8 +385,9 @@ export const RuleCatalogView: React.FC = () => {
 												{/* Status Toggle Switch */}
 												<td className="py-3.5 px-4 text-center">
 													{rule.status === 'ARCHIVED' ? (
-														<span className="inline-block px-2.5 py-1 rounded-full text-[10px] font-bold font-mono border bg-slate-800/70 text-slate-400 border-slate-700">
-															ARCHIVED
+														<span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold font-mono border bg-amber-500/15 text-amber-300 border-amber-500/30">
+															<Archive className="w-3 h-3 text-amber-400" />
+															Đã lưu trữ
 														</span>
 													) : (rule.status === 'ACTIVE' ? canUndeployRule : canDeployRule) ? (
 														<button
@@ -411,11 +442,11 @@ export const RuleCatalogView: React.FC = () => {
 																<Edit className="w-3.5 h-3.5" />
 															</button>
 														)}
-														{canDeleteRule && rule.status !== 'ARCHIVED' && (
+														{canArchiveRule && rule.status !== 'ARCHIVED' && (
 															<button
 																type="button"
 																disabled={rule.status === 'ACTIVE'}
-																onClick={() => void handleArchiveRule(rule)}
+																onClick={() => handleRequestArchiveRule(rule)}
 																className="p-1.5 rounded hover:bg-amber-950/30 text-slate-500 hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
 																title={
 																	rule.status === 'ACTIVE'
@@ -424,6 +455,16 @@ export const RuleCatalogView: React.FC = () => {
 																}
 															>
 																<Archive className="w-3.5 h-3.5" />
+															</button>
+														)}
+														{canArchiveRule && rule.status === 'ARCHIVED' && (
+															<button
+																type="button"
+																onClick={() => void unarchiveRule(rule.rule_id)}
+																className="p-1.5 rounded hover:bg-emerald-950/30 text-slate-400 hover:text-emerald-300 transition-colors cursor-pointer"
+																title="Khôi phục quy tắc"
+															>
+																<ArchiveRestore className="w-3.5 h-3.5" />
 															</button>
 														)}
 													</div>
@@ -460,6 +501,20 @@ export const RuleCatalogView: React.FC = () => {
 						navigate(`/rules/${inspectingRule.rule_id}`);
 					}
 				}}
+			/>
+
+			{/* Confirm Archive Rule Modal */}
+			<ArchiveConfirmModal
+				isOpen={Boolean(archivingRule)}
+				title="Lưu trữ quy tắc nghiệp vụ"
+				description={
+					archivingRule
+						? `Bạn có chắc chắn muốn lưu trữ quy tắc "${archivingRule.name}" (${archivingRule.rule_code})? Quy tắc sẽ chuyển sang chế độ chỉ đọc và có thể khôi phục về trạng thái trước đó.`
+						: ''
+				}
+				isSubmitting={isArchiving}
+				onConfirm={handleConfirmArchiveRule}
+				onCancel={() => setArchivingRule(null)}
 			/>
 		</div>
 	);

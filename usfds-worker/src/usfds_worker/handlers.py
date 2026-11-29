@@ -125,6 +125,9 @@ def handle_training_run(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 			model_version_repo=SqliteModelVersionRepository(session),
 			model_repo=SqliteModelRepository(session),
 			dataset_artifact_repo=SqliteDatasetArtifactRepository(session),
+			dataset_repo=SqliteDatasetRepository(session),
+			project_repo=SqliteProjectRepository(session),
+			detection_job_repo=SqliteDetectionJobRepository(session),
 			file_storage=ctx.storage,
 		)
 		executor = TrainingRunExecutor(
@@ -300,6 +303,9 @@ def handle_plugin_dry_run(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str,
 			model_version_repo=SqliteModelVersionRepository(session),
 			model_repo=model_repo,
 			dataset_artifact_repo=SqliteDatasetArtifactRepository(session),
+			dataset_repo=SqliteDatasetRepository(session),
+			project_repo=SqliteProjectRepository(session),
+			detection_job_repo=SqliteDetectionJobRepository(session),
 			file_storage=ctx.storage,
 			plugin_registry=plugin_registry,
 		)

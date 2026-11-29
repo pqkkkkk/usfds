@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 from usfds_core.domain.entities.enums import DetectionJobStatus, FeatureStatus, ProjectStatus, RuleAction, RuleStatus
 from usfds_core.domain.entities.rule import Rule, RuleVersion
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.repositories.base_detection_job_repo import IDetectionJobRepository
 from usfds_core.repositories.base_feature_repo import IFeatureRepository
 from usfds_core.repositories.base_project_repo import IProjectRepository
@@ -12,8 +13,8 @@ from usfds_core.repositories.in_memory_repos import InMemoryRuleRepository, InMe
 from usfds_core.services.project_management.schema_validator import ProjectSchemaValidator
 
 
-class RuleInUseError(ValueError):
-    """Raised when attempting to delete or archive a Rule that is ACTIVE or in use by a running DetectionJob."""
+class RuleInUseError(ResourceConflictError):
+    """Raised when attempting to archive a Rule that is ACTIVE or in use by a running DetectionJob."""
 
 
 class RuleManager:
@@ -37,6 +38,22 @@ class RuleManager:
         self._feature_repo = feature_repo
         self._detection_job_repo = detection_job_repo
 
+    def _require_writable_project(self, project_id: UUID) -> None:
+        if self._project_repo is None:
+            return
+        project = self._project_repo.get_by_id(project_id)
+        if project is None:
+            return
+        proj_status = (
+            project.status.value
+            if hasattr(project.status, "value")
+            else str(project.status)
+        )
+        if proj_status == ProjectStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Không thể chỉnh sửa Rule trong dự án '{project.project_name}' vì dự án đang ở trạng thái ARCHIVED."
+            )
+
     def _validate_against_project_schema(
         self,
         project_id: UUID,
@@ -50,15 +67,7 @@ class RuleManager:
         if project is None:
             return
 
-        proj_status = (
-            project.status.value
-            if hasattr(project.status, "value")
-            else str(project.status)
-        )
-        if proj_status == ProjectStatus.ARCHIVED.value:
-            raise ValueError(
-                f"Không thể chỉnh sửa Rule trong dự án '{project.project_name}' vì dự án đang ở trạng thái ARCHIVED."
-            )
+        self._require_writable_project(project_id)
 
         status_val = (
             target_status.value
@@ -185,8 +194,9 @@ class RuleManager:
         rule = self._rule_repo.get_by_id(r_uuid)
         if not rule:
             raise ValueError(f"Rule not found with ID {r_uuid}")
+        self._require_writable_project(rule.project_id)
         if rule.status == RuleStatus.ARCHIVED:
-            raise ValueError(f"Rule '{rule.rule_code}' đã ở trạng thái ARCHIVED và chỉ được phép đọc.")
+            raise ResourceConflictError(f"Rule '{rule.rule_code}' đã ở trạng thái ARCHIVED và chỉ được phép đọc.")
 
         new_version: Optional[RuleVersion] = None
         now = datetime.now(timezone.utc)
@@ -224,12 +234,15 @@ class RuleManager:
         return saved_rule, new_version
 
     def _archive_rule(self, rule: Rule) -> Rule:
-        """Validates archive preconditions (not ACTIVE and no PENDING/RUNNING DetectionJob using rules) and transitions to ARCHIVED."""
+        """Validates archive preconditions (not ARCHIVED, not ACTIVE, and no PENDING/RUNNING DetectionJob using rules) and transitions to ARCHIVED."""
+        self._require_writable_project(rule.project_id)
         if rule.status == RuleStatus.ARCHIVED:
-            return rule
+            raise ResourceConflictError(
+                f"Rule '{rule.rule_code}' đã ở trạng thái ARCHIVED."
+            )
         if rule.status == RuleStatus.ACTIVE:
             raise RuleInUseError(
-                f"Không thể xóa hoặc lưu trữ Rule '{rule.rule_code}' khi đang ở trạng thái ACTIVE. "
+                f"Không thể lưu trữ Rule '{rule.rule_code}' khi đang ở trạng thái ACTIVE. "
                 "Vui lòng chuyển trạng thái sang INACTIVE trước."
             )
         if self._detection_job_repo is not None:
@@ -242,10 +255,49 @@ class RuleManager:
             ]
             if active_jobs:
                 raise RuleInUseError(
-                    f"Không thể xóa hoặc lưu trữ Rule '{rule.rule_code}' khi dự án đang có {len(active_jobs)} "
+                    f"Không thể lưu trữ Rule '{rule.rule_code}' khi dự án đang có {len(active_jobs)} "
                     "tác vụ dò tìm sử dụng Rule ở trạng thái RUNNING/PENDING."
                 )
+        now = datetime.now(timezone.utc)
+        rule.archived_from_status = (
+            rule.status
+            if isinstance(rule.status, RuleStatus)
+            else RuleStatus(str(rule.status))
+        )
         rule.status = RuleStatus.ARCHIVED
+        rule.archived_at = now
+        rule.updated_at = now
+        return self._rule_repo.save(rule)
+
+    def archive_rule(self, rule_id: Union[UUID, str]) -> Rule:
+        """Archive a Rule while persisting its previous status for exact restoration."""
+        r_uuid = UUID(str(rule_id))
+        rule = self._rule_repo.get_by_id(r_uuid)
+        if not rule:
+            raise LookupError(f"Rule not found with ID {r_uuid}")
+        return self._archive_rule(rule)
+
+    def unarchive_rule(self, rule_id: Union[UUID, str]) -> Rule:
+        """Restore an ARCHIVED Rule to its exact archived_from_status (fallback: INACTIVE)."""
+        r_uuid = UUID(str(rule_id))
+        rule = self._rule_repo.get_by_id(r_uuid)
+        if not rule:
+            raise LookupError(f"Rule not found with ID {r_uuid}")
+        self._require_writable_project(rule.project_id)
+        if rule.status != RuleStatus.ARCHIVED:
+            raise ResourceConflictError(
+                f"Rule '{rule.rule_code}' không ở trạng thái ARCHIVED."
+            )
+        prev = rule.archived_from_status
+        if prev is not None:
+            restored = prev if isinstance(prev, RuleStatus) else RuleStatus(str(prev))
+            if restored == RuleStatus.ARCHIVED:
+                restored = RuleStatus.INACTIVE
+        else:
+            restored = RuleStatus.INACTIVE
+        rule.status = restored
+        rule.archived_from_status = None
+        rule.archived_at = None
         rule.updated_at = datetime.now(timezone.utc)
         return self._rule_repo.save(rule)
 
@@ -261,8 +313,9 @@ class RuleManager:
         rule = self._rule_repo.get_by_id(r_uuid)
         if not rule:
             raise ValueError(f"Rule not found with ID {r_uuid}")
+        self._require_writable_project(rule.project_id)
         if rule.status == RuleStatus.ARCHIVED:
-            raise ValueError(f"Rule '{rule.rule_code}' đã ở trạng thái ARCHIVED và chỉ được phép đọc.")
+            raise ResourceConflictError(f"Rule '{rule.rule_code}' đã ở trạng thái ARCHIVED và chỉ được phép đọc.")
         if status == RuleStatus.ARCHIVED:
             return self._archive_rule(rule)
 
@@ -297,15 +350,20 @@ class RuleManager:
         self,
         project_id: Union[UUID, str],
         status: Optional[RuleStatus] = None,
+        include_archived: bool = False,
     ) -> List[Rule]:
         """
-        List all rules within a project, optionally filtered by status.
-        By default hides ARCHIVED rules unless status=RuleStatus.ARCHIVED is explicitly requested.
+        List rules within a project, optionally filtered by status.
+        By default hides ARCHIVED rules unless include_archived=True or status=RuleStatus.ARCHIVED.
         """
-        rules = self._rule_repo.list_by_project(UUID(str(project_id)))
+        fetch_archived = include_archived or status == RuleStatus.ARCHIVED
+        rules = self._rule_repo.list_by_project(
+            UUID(str(project_id)),
+            include_archived=fetch_archived,
+        )
         if status is not None:
             rules = [r for r in rules if r.status == status]
-        else:
+        elif not include_archived:
             rules = [r for r in rules if r.status != RuleStatus.ARCHIVED]
         return rules
 
@@ -335,14 +393,3 @@ class RuleManager:
         Retrieve complete version history for a given rule.
         """
         return self._version_repo.list_by_rule(UUID(str(rule_id)))
-
-    def delete_rule(self, rule_id: Union[UUID, str]) -> bool:
-        """
-        Soft-archive a rule while enforcing active-status and running-job guards.
-        """
-        r_uuid = UUID(str(rule_id))
-        rule = self._rule_repo.get_by_id(r_uuid)
-        if not rule:
-            return False
-        self._archive_rule(rule)
-        return True

@@ -1,5 +1,5 @@
 # Module 3 — Model Training, Registry & Remote Compute
-<!-- [26-11-27] Created. [26-11-28] English rewrite; P-02 / P-03 reference module; bug details moved to issues. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; P-02 / P-03 reference module; bug details moved to issues. [26-11-29] Updated Model and ModelVersion archive-only lifecycle (ISS-065). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
@@ -48,8 +48,9 @@ sequenceDiagram
     end
 ```
 
-- **`TrainingRunStatus`:** `PENDING → RUNNING → COMPLETED | FAILED | CANCELLED` (terminal immutable, idempotent on redelivery).
-- **`ModelVersionStatus`:** `DRAFT | CANDIDATE → APPROVED → DEPRECATED → ARCHIVED` (`APPROVED` verifies file exists + SHA-256).
+- **`ModelStatus`:** `ACTIVE ↔ ARCHIVED` via `POST /v1/training/models/{id}/{archive,unarchive}` (`model:archive`, or `model_builtin:manage` for global built-ins); blocked `409` for active training runs, active detection jobs, or models with any `APPROVED` version; hidden from default list (`include_archived=false`). <!-- [26-11-29] -->
+- **`TrainingRunStatus`:** `PENDING → RUNNING → COMPLETED | FAILED | CANCELLED` (immutable execution/audit history; terminal immutable, idempotent on redelivery). <!-- [26-11-29] -->
+- **`ModelVersionStatus`:** `DRAFT | CANDIDATE → APPROVED → DEPRECATED`; non-`APPROVED` `↔ ARCHIVED` via `POST /v1/training/models/{mid}/versions/{vid}/{archive,unarchive}` (`model:archive`) saving/restoring `archived_from_status` (`APPROVED` verifies file exists + SHA-256 and blocks archiving `409` until deprecated; preserves S3 artifacts; archived versions/models/datasets/projects blocked from training/activation). <!-- [26-11-29] -->
 
 ## 5. Known traps & code / spec map
 - Remote runs can upload only the pre-signed file names; any extra plugin file must live inside `model_bundle.zip`.
