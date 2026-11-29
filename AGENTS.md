@@ -1,6 +1,8 @@
 @README.md
 
 > Read this `README.md` to understand overall context and purpose of the project.
+>
+> **Scope Exception (`usfds-experiments` / `thesis-exp`):** Tasks strictly inside `usfds-experiments/` or invoked with `thesis-exp iss-NNN` follow `.claude/skills/thesis-exp/SKILL.md` and `usfds-experiments/AGENTS.md` (Notion `Experiment Board`, `Open -> Planned -> Run -> Done`), **not** `usfds-plan` / `usfds-task-workflow` / `usfds-review`.
 
 ---
 
