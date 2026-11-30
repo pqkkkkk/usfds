@@ -214,6 +214,8 @@ PANDAS_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/project_management/schema_validator.py",
 	"usfds-core/src/usfds_core/services/rule_engine/executor.py",
 	"usfds-core/src/usfds_core/services/training/models/builtin_trainer.py",
+	# ISS-068 exception (user-approved 26-11-30): sole pandas module of deep built-ins; tracked in ISS-055.
+	"usfds-core/src/usfds_core/services/training/models/deep/frame_features.py",
 	"usfds-core/src/usfds_core/services/training/models/script_trainer.py",
 	"usfds-core/src/usfds_core/services/training/plugins/validator.py",
 	"usfds-core/src/usfds_core/services/warehouse/normalization.py",

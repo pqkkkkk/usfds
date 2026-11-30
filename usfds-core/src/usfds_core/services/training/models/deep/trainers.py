@@ -1,0 +1,130 @@
+"""Deep-learning built-in trainers ported from usfds-experiments (ISS-068).
+
+Template: load train/test FEATURE_ENGINEERED frames -> fit a `FrameScoringModel` on train only ->
+score the test split (train passed as history) -> write `model.joblib` + shared metrics.
+There is no validation split: the dataset artifact is already split into train/test, so networks
+train for a fixed number of epochs.
+"""
+from abc import abstractmethod
+import logging
+from typing import Any, Dict, List, Set
+
+import joblib
+import numpy as np
+
+from usfds_core.services.training.models.base_trainer import BaseTrainer
+from usfds_core.services.training.models.builtin_trainer import BuiltinModelTrainer
+from usfds_core.services.training.models.deep import frame_features as ff
+from usfds_core.services.training.models.deep.frame_models import (
+	FRAME_MODEL_ARTIFACT_FORMAT,
+	FFNNFrameModel,
+	FrameScoringModel,
+	validate_probabilities,
+)
+from usfds_core.services.training.workspace import TrainingRunWorkspace
+
+logger = logging.getLogger(__name__)
+
+
+def resolve_pos_weight(raw: Any, y_train: np.ndarray) -> float:
+	"""'auto' -> n_neg / n_pos when the imbalance ratio exceeds 2 (else 1.0); otherwise a positive float."""
+	if raw is None or str(raw).strip().lower() == "auto":
+		n_pos = int(np.sum(y_train == 1))
+		ratio = (int(np.sum(y_train == 0)) / n_pos) if n_pos > 0 else 1.0
+		return float(ratio) if ratio > 2.0 else 1.0
+	value = float(raw)
+	if not np.isfinite(value) or value <= 0:
+		raise ValueError(f"pos_weight must be 'auto' or a positive number, got {raw!r}.")
+	return value
+
+
+def parse_int_list(raw: Any, default: List[int]) -> List[int]:
+	if raw is None or raw == "":
+		return list(default)
+	items = raw.split(",") if isinstance(raw, str) else list(raw)
+	values = [int(str(v).strip()) for v in items if str(v).strip()]
+	if not values or any(v < 1 for v in values):
+		raise ValueError(f"Expected a comma-separated list of positive integers, got {raw!r}.")
+	return values
+
+
+class DeepFrameTrainer(BaseTrainer):
+	"""Base trainer for built-ins persisted as `frame_model_joblib`."""
+
+	framework: str = "pytorch"
+	artifact_format: str = FRAME_MODEL_ARTIFACT_FORMAT
+	primary_artifact_filename: str = "model.joblib"
+	export_artifacts: List = []
+
+	def train(
+		self,
+		workspace: TrainingRunWorkspace,
+		target_column: str,
+		hyperparameters: Dict[str, Any],
+		**kwargs,
+	) -> Dict[str, Any]:
+		hp = dict(hyperparameters or {})
+		train_df, eval_df, target_col, eval_is_train = ff.load_train_test(workspace, target_column)
+		y_train = ff.binary_labels(train_df[target_col])
+		y_eval = y_train if eval_is_train else ff.binary_labels(eval_df[target_col])
+		if len(np.unique(y_train)) < 2:
+			raise ValueError("Tập train cần có cả nhãn 0 và 1 để huấn luyện mô hình.")
+
+		excluded = ff.feature_exclusions(kwargs.get("non_ml_columns"), target_col)
+		train_x = ff.drop_label_columns(train_df, target_col)
+		eval_x = train_x if eval_is_train else ff.drop_label_columns(eval_df, target_col)
+
+		logger.info(f"Training {self.__class__.__name__} on {len(train_x)} rows...")
+		model = self.fit_frame_model(train_x, y_train, hp, excluded)
+		y_prob = validate_probabilities(
+			model.predict_proba_frame(eval_x, history=None if eval_is_train else train_x),
+			len(eval_x),
+		)
+
+		workspace.model_dir.mkdir(parents=True, exist_ok=True)
+		joblib.dump(model, workspace.model_dir / self.primary_artifact_filename)
+
+		card_ids, card_col = BuiltinModelTrainer._extract_eval_card_ids(eval_x)
+		return BuiltinModelTrainer.write_evaluation(
+			workspace,
+			y_eval,
+			(y_prob >= 0.5).astype(int),
+			y_prob,
+			card_ids=card_ids,
+			timestamps=BuiltinModelTrainer._extract_eval_timestamps(eval_x),
+			card_column=card_col,
+		)
+
+	@abstractmethod
+	def fit_frame_model(
+		self,
+		train_x: Any,
+		y_train: np.ndarray,
+		hp: Dict[str, Any],
+		excluded: Set[str],
+	) -> FrameScoringModel:
+		"""Fit on the train frame only and return a picklable frame model."""
+
+
+class FFNNTrainer(DeepFrameTrainer):
+	"""Feed-forward network on tabular features (ported from usfds-experiments `ffnn`)."""
+
+	def fit_frame_model(self, train_x: Any, y_train: np.ndarray, hp: Dict[str, Any], excluded: Set[str]) -> FrameScoringModel:
+		from usfds_core.services.training.models.deep import networks
+
+		encoder = ff.TabularEncoder(excluded, max_categories=int(hp.get("max_categories", ff.DEFAULT_MAX_CATEGORIES)))
+		x_train = encoder.fit_transform(train_x)
+		hidden_dims = parse_int_list(hp.get("hidden_dims"), [128, 64, 32])
+		dropout = float(hp.get("dropout", 0.2))
+		net = networks.fit_classifier(
+			networks.TabularFFNN(encoder.feature_dim, hidden_dims, dropout),
+			[x_train],
+			y_train,
+			epochs=int(hp.get("epochs", 15)),
+			batch_size=int(hp.get("batch_size", 1024)),
+			learning_rate=float(hp.get("learning_rate", 0.001)),
+			weight_decay=float(hp.get("weight_decay", 1e-4)),
+			pos_weight=resolve_pos_weight(hp.get("pos_weight", "auto"), y_train),
+			seed=int(hp.get("random_state", 42)),
+		)
+		return FFNNFrameModel(encoder, networks.cpu_state_dict(net), hidden_dims, dropout)

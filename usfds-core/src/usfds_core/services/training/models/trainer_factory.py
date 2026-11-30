@@ -2,7 +2,7 @@ from typing import Optional, Union
 
 from usfds_core.domain.entities.enums import ExecutionType
 from usfds_core.services.training.models.base_trainer import BaseTrainer
-from usfds_core.services.training.models.builtin_trainer import RandomForestTrainer, XGBoostTrainer
+from usfds_core.services.training.models.builtin_catalog import get_builtin_spec, supported_builtin_names
 from usfds_core.services.training.models.script_trainer import ScriptPluginTrainer
 
 
@@ -20,15 +20,12 @@ class ModelTrainerFactory:
         exec_type_str = str(execution_type).upper()
 
         if exec_type_str == ExecutionType.BUILTIN.value:
-            name_normalized = model_name.lower().strip()
-            if name_normalized in ["random_forest", "rf", "randomforest"]:
-                return RandomForestTrainer()
-            elif name_normalized in ["xgboost", "xgb"]:
-                return XGBoostTrainer()
-            else:
+            spec = get_builtin_spec(model_name)
+            if spec is None:
                 raise ValueError(
-                    f"Unsupported builtin model: '{model_name}'. Supported algorithms: 'random_forest', 'xgboost'."
+                    f"Unsupported builtin model: '{model_name}'. Supported algorithms: {list(supported_builtin_names())}."
                 )
+            return spec.load_trainer_class()()
 
         elif exec_type_str == ExecutionType.SCRIPT.value:
             if not entrypoint_uri:

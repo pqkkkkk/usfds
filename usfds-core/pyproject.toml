@@ -22,6 +22,11 @@ dependencies = [
     "ladybug>=0.22.0; python_version < '3.15'",
 ]
 
+[project.optional-dependencies]
+# Deep-learning built-in models (ISS-068); imported lazily so the base install stays torch-free.
+dl = ["torch>=2.2.0"]
+gnn = ["torch>=2.2.0", "torch-geometric>=2.5.0"]
+
 [tool.poetry]
 packages = [{include = "usfds_core", from = "src"}]
 
@@ -41,6 +46,8 @@ ladybug = {version = ">=0.22.0", python = ">=3.12,<3.15"}
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0.0"
+torch = ">=2.2.0"
+torch-geometric = ">=2.5.0"
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

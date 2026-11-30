@@ -295,6 +295,27 @@ class BuiltinModelTrainer(BaseTrainer, ABC):
             except Exception as e:
                 logger.warning(f"Could not compute prediction probabilities: {e}")
 
+        return self.write_evaluation(
+            workspace,
+            y_eval,
+            y_pred,
+            y_prob,
+            card_ids=card_ids,
+            timestamps=timestamps,
+            card_column=card_column,
+        )
+
+    @staticmethod
+    def write_evaluation(
+        workspace: TrainingRunWorkspace,
+        y_eval: Any,
+        y_pred: Any,
+        y_prob: Optional[Any],
+        card_ids: Optional[List[Any]] = None,
+        timestamps: Optional[List[Any]] = None,
+        card_column: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Compute shared MetricEvaluator metrics and write metrics.json + eval_predictions.parquet."""
         metrics = MetricEvaluator.evaluate(
             y_eval,
             y_pred,

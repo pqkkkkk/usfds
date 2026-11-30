@@ -28,6 +28,7 @@ from usfds_core.domain.schemas.system_metadata import (
 from usfds_core.services.inference.scoring_service import ModelScorer
 from usfds_core.services.inference.workspace import InferenceWorkspace
 from usfds_core.services.rule_engine.executor import JsonLogicEvaluator, RuleExecutor, _to_json_primitive
+from usfds_core.services.training.models.deep.frame_models import FRAME_MODEL_ARTIFACT_FORMAT, validate_probabilities
 from usfds_core.services.training.plugins.register import extract_zip_bytes_to_directory
 from usfds_core.services.training.plugins.runner_template import write_runner_script
 from usfds_core.storage.base_storage import IFileStorage
@@ -757,6 +758,23 @@ class BatchInferenceExecutor:
                         workspace=workspace,
                         threshold=threshold,
                     )
+                elif artifact_format == FRAME_MODEL_ARTIFACT_FORMAT:
+                    # Built-in frame model (ISS-068): owns its preprocessing and scores the whole
+                    # FEATURE_ENGINEERED batch with identifiers kept; the label never reaches it.
+                    with open(workspace.model_path, "wb") as f:
+                        f.write(model_bytes)
+                    frame_model = joblib.load(workspace.model_path)
+                    frame_df = (
+                        apply_dataset_pipeline(model_fe_df, dataset_pipeline)
+                        if dataset_pipeline is not None
+                        else model_fe_df
+                    )
+                    label_cols = {SystemColumn.LABEL.value} | {
+                        alias.lower() for alias in DEFAULT_SYSTEM_COLUMN_ALIASES.get(SystemColumn.LABEL.value, [])
+                    }
+                    frame_df = frame_df.drop(columns=[c for c in frame_df.columns if str(c).lower() in label_cols])
+                    fraud_probs = validate_probabilities(frame_model.predict_proba_frame(frame_df), len(frame_df))
+                    preds = (fraud_probs >= threshold).astype(int)
                 else:
                     local_model_path = (
                         workspace.artifacts_dir / Path(payload.model_artifact_uri).name

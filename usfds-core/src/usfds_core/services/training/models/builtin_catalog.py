@@ -1,0 +1,115 @@
+"""Single source of truth for system built-in models (P-02, ISS-068).
+
+Seeding, `ModelTrainerFactory`, `register_builtin_model` and compute routing all read this catalog.
+Trainer classes are referenced as "module:Class" strings and imported lazily so that importing the
+catalog never pulls in heavy optional frameworks (torch, torch_geometric).
+"""
+from dataclasses import dataclass, field
+import importlib
+from typing import Any, Dict, Optional, Tuple
+from uuid import UUID
+
+
+@dataclass(frozen=True, eq=False)
+class BuiltinModelSpec:
+	model_id: UUID
+	model_name: str
+	trainer_ref: str
+	display_name: str
+	description: str
+	framework: str
+	aliases: Tuple[str, ...] = ()
+	required_roles: Tuple[str, ...] = ()
+	default_hyperparameters: Dict[str, Any] = field(default_factory=dict)
+	hyperparameter_schema: Dict[str, Any] = field(default_factory=dict)
+
+	def load_trainer_class(self) -> type:
+		module_name, _, class_name = self.trainer_ref.partition(":")
+		return getattr(importlib.import_module(module_name), class_name)
+
+
+def _schema(**properties: Dict[str, Any]) -> Dict[str, Any]:
+	return {"type": "object", "properties": properties}
+
+
+_INT = "integer"
+_NUM = "number"
+_DEEP_TRAINERS = "usfds_core.services.training.models.deep.trainers"
+_DEEP_COMMON_DEFAULTS: Dict[str, Any] = {"pos_weight": "auto", "max_categories": 32, "random_state": 42}
+_DEEP_COMMON_SCHEMA: Dict[str, Dict[str, Any]] = {
+	"pos_weight": {"type": "string", "default": "auto", "description": "'auto' = n_neg/n_pos khi lệch lớp > 2, hoặc một số dương."},
+	"max_categories": {"type": _INT, "default": 32, "minimum": 2},
+	"random_state": {"type": _INT, "default": 42},
+}
+
+BUILTIN_MODEL_CATALOG: Tuple[BuiltinModelSpec, ...] = (
+	BuiltinModelSpec(
+		model_id=UUID("00000000-0000-0000-0000-000000000001"),
+		model_name="random_forest",
+		aliases=("rf", "randomforest"),
+		trainer_ref="usfds_core.services.training.models.builtin_trainer:RandomForestTrainer",
+		display_name="Random Forest Classifier",
+		description="Built-in Random Forest classifier with automated tabular preprocessing.",
+		framework="scikit-learn",
+		default_hyperparameters={"n_estimators": 100, "max_depth": 10, "random_state": 42},
+		hyperparameter_schema=_schema(
+			n_estimators={"type": _INT, "default": 100, "minimum": 1},
+			max_depth={"type": _INT, "default": 10, "minimum": 1},
+			random_state={"type": _INT, "default": 42},
+		),
+	),
+	BuiltinModelSpec(
+		model_id=UUID("00000000-0000-0000-0000-000000000002"),
+		model_name="xgboost",
+		aliases=("xgb",),
+		trainer_ref="usfds_core.services.training.models.builtin_trainer:XGBoostTrainer",
+		display_name="XGBoost Classifier",
+		description="Built-in XGBoost gradient boosting classifier with automated tabular preprocessing.",
+		framework="xgboost",
+		default_hyperparameters={"n_estimators": 100, "max_depth": 6, "learning_rate": 0.1, "random_state": 42},
+		hyperparameter_schema=_schema(
+			n_estimators={"type": _INT, "default": 100, "minimum": 1},
+			max_depth={"type": _INT, "default": 6, "minimum": 1},
+			learning_rate={"type": _NUM, "default": 0.1, "minimum": 0.0001},
+			random_state={"type": _INT, "default": 42},
+		),
+	),
+	BuiltinModelSpec(
+		model_id=UUID("00000000-0000-0000-0000-000000000003"),
+		model_name="ffnn",
+		trainer_ref=f"{_DEEP_TRAINERS}:FFNNTrainer",
+		display_name="Feed-Forward Neural Network (FFNN)",
+		description="Built-in PyTorch MLP on tabular features (median impute, scaling, one-hot). Requires torch.",
+		framework="pytorch",
+		default_hyperparameters={
+			"hidden_dims": "128,64,32", "epochs": 15, "batch_size": 1024, "learning_rate": 0.001,
+			"weight_decay": 0.0001, "dropout": 0.2, **_DEEP_COMMON_DEFAULTS,
+		},
+		hyperparameter_schema=_schema(
+			hidden_dims={"type": "string", "default": "128,64,32", "description": "Số neuron mỗi lớp ẩn, cách nhau bởi dấu phẩy."},
+			epochs={"type": _INT, "default": 15, "minimum": 1},
+			batch_size={"type": _INT, "default": 1024, "minimum": 1},
+			learning_rate={"type": _NUM, "default": 0.001, "minimum": 0.000001},
+			weight_decay={"type": _NUM, "default": 0.0001, "minimum": 0.0},
+			dropout={"type": _NUM, "default": 0.2, "minimum": 0.0, "maximum": 0.9},
+			**_DEEP_COMMON_SCHEMA,
+		),
+	),
+)
+
+_LOOKUP: Dict[str, BuiltinModelSpec] = {
+	name: spec
+	for spec in BUILTIN_MODEL_CATALOG
+	for name in (spec.model_name, *spec.aliases)
+}
+
+
+def get_builtin_spec(name: Optional[str]) -> Optional[BuiltinModelSpec]:
+	"""Look up a built-in spec by model name or alias (case/whitespace-insensitive)."""
+	if not name:
+		return None
+	return _LOOKUP.get(str(name).strip().lower())
+
+
+def supported_builtin_names() -> Tuple[str, ...]:
+	return tuple(sorted(_LOOKUP))
