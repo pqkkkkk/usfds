@@ -251,3 +251,11 @@ class ModelStatus(StrEnum):
     """Lifecycle status of a registered Model (ISS-065)."""
     ACTIVE = "ACTIVE"
     ARCHIVED = "ARCHIVED"
+
+
+class GraphSyncStatus(StrEnum):
+    """Synchronization status of a DetectionJob into an external Graph Engine (ISS-066)."""
+    PENDING = "PENDING"
+    SYNCING = "SYNCING"
+    SYNCED = "SYNCED"
+    FAILED = "FAILED"

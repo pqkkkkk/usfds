@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from uuid import UUID, uuid4
 import joblib
 import pandas as pd
@@ -94,6 +94,7 @@ class InferenceService:
         rule_manager: Optional[RuleManager] = None,
         case_repo: Optional[ICaseRepository] = None,
         feature_repo: Optional[IFeatureRepository] = None,
+        on_graph_sync: Optional[Callable[[DetectionJob], None]] = None,
     ):
         self.pipeline_repo = pipeline_repo
         self.file_storage = file_storage
@@ -108,6 +109,7 @@ class InferenceService:
         self.rule_manager = rule_manager
         self.case_repo = case_repo
         self.feature_repo = feature_repo
+        self.on_graph_sync = on_graph_sync
         self.schema_validator = ProjectSchemaValidator()
 
     def _read_bytes(self, file_path_or_storage: Union[str, Path]) -> bytes:
@@ -476,6 +478,13 @@ class InferenceService:
                 ProjectWarehouse(self.file_storage).write_job_facts(job)
             except Exception as warehouse_error:
                 logger.warning(f"Warehouse facts not written for job {job.job_id}: {warehouse_error}")
+
+        if result.is_success and self.on_graph_sync is not None:
+            # Graph sync trigger must never fail the DetectionJob (ISS-066 / INV-008).
+            try:
+                self.on_graph_sync(job)
+            except Exception as graph_sync_error:
+                logger.warning(f"Graph sync trigger failed for job {job.job_id}: {graph_sync_error}")
 
         return job
 
