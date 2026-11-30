@@ -642,3 +642,109 @@ def test_detection_completion_triggers_non_blocking_olap_sync_in_queue_mode(clie
 		assert "network outage" in (rec_fail.error_message or "")
 
 
+def test_olap_sync_setup_failure_marks_failed_and_cross_project_job_returns_404(
+	client, server_settings, server_session_factory, monkeypatch
+):
+	"""Regression for BLOCKER 5 & INV-002: ensure_schema/purge_project failures transition SYNCING->FAILED (never stuck), and cross-project job_id returns 404."""
+	from contextlib import nullcontext
+	import pytest
+	from usfds_core.domain.entities.enums import OlapSyncStatus
+	from usfds_core.services.insight_report.olap_ports import IAnalyticEngineProvider
+	from usfds_infra.database import SqlOlapSyncRepository, SqlUserRepository
+	from usfds_server import dependencies
+	from usfds_server.providers import insight as insight_providers
+	from usfds_worker.handlers import WorkerContext, handle_olap_sync
+
+	class _FailingSetupClickHouse(IAnalyticEngineProvider):
+		def __init__(self):
+			self.fail_ensure_schema = False
+			self.fail_purge = False
+
+		@property
+		def engine_id(self) -> str:
+			return "clickhouse"
+
+		@property
+		def display_name(self) -> str:
+			return "ClickHouse (Failing Setup)"
+
+		@property
+		def requires_sync(self) -> bool:
+			return True
+
+		def is_available(self):
+			return True, None
+
+		def ensure_schema(self) -> None:
+			if self.fail_ensure_schema:
+				raise ConnectionError("ClickHouse ensure_schema failed")
+
+		def sync_job_facts(self, job, file_storage) -> int:
+			return 5
+
+		def purge_project(self, project_id) -> None:
+			if self.fail_purge:
+				raise ConnectionError("ClickHouse purge_project failed")
+
+		def open_query_session(self, project_id, jobs, cases, label_source="VERIFIED_WITH_DATASET_FALLBACK", date_from=None, date_to=None):
+			return nullcontext(None)
+
+	fake_engine = _FailingSetupClickHouse()
+	monkeypatch.setattr(server_settings, "olap_engine", "clickhouse")
+	monkeypatch.setattr(insight_providers, "get_active_analytic_engine", lambda storage=None: fake_engine)
+
+	proj_a, proj_b = uuid4(), uuid4()
+	job_a, job_b = uuid4(), uuid4()
+	with server_session_factory() as session:
+		actor_id = SqlUserRepository(session).get_by_username("admin").user_id
+		SqliteProjectRepository(session).save(Project(project_id=proj_a, user_id=actor_id, project_name="Proj A"))
+		SqliteProjectRepository(session).save(Project(project_id=proj_b, user_id=actor_id, project_name="Proj B"))
+		SqliteDetectionJobRepository(session).save(DetectionJob(
+			job_id=job_a, project_id=proj_a, user_id=actor_id, job_name="Job A",
+			output_path=f"datasets/{proj_a}/inferences/{job_a}/predictions.parquet",
+			status=DetectionJobStatus.COMPLETED, total_records=5,
+		))
+		SqliteDetectionJobRepository(session).save(DetectionJob(
+			job_id=job_b, project_id=proj_b, user_id=actor_id, job_name="Job B",
+			output_path=f"datasets/{proj_b}/inferences/{job_b}/predictions.parquet",
+			status=DetectionJobStatus.COMPLETED, total_records=5,
+		))
+		session.commit()
+
+	ctx = WorkerContext(
+		session_factory=server_session_factory,
+		storage=dependencies.get_storage(),
+		analytic_engine=fake_engine,
+	)
+
+	# 1. ensure_schema() failure transitions targeted job from SYNCING -> FAILED (never stuck in SYNCING)
+	fake_engine.fail_ensure_schema = True
+	with pytest.raises(RuntimeError, match="ensure_schema failed"):
+		handle_olap_sync(ctx, {"project_id": str(proj_a), "mode": "incremental", "job_id": str(job_a), "raise_on_failure": True})
+	with server_session_factory() as session:
+		rec = SqlOlapSyncRepository(session).get_by_project_engine_job(proj_a, "clickhouse", job_a)
+		assert rec is not None
+		assert rec.status == OlapSyncStatus.FAILED
+		assert "ensure_schema failed" in (rec.error_message or "")
+
+	# 2. purge_project() failure on full_rebuild marks FAILED instead of leaving SYNCING or wiping records
+	fake_engine.fail_ensure_schema = False
+	fake_engine.fail_purge = True
+	res_purge_fail = handle_olap_sync(ctx, {"project_id": str(proj_a), "mode": "full_rebuild"})
+	assert res_purge_fail["jobs_failed"] == 1
+	assert res_purge_fail["jobs_synced"] == 0
+	with server_session_factory() as session:
+		rec = SqlOlapSyncRepository(session).get_by_project_engine_job(proj_a, "clickhouse", job_a)
+		assert rec is not None
+		assert rec.status == OlapSyncStatus.FAILED
+		assert "purge_project failed" in (rec.error_message or "")
+
+	# 3. Cross-project job_id rejected with 404 on POST /api/v1/reports/sync (INV-002)
+	fake_engine.fail_purge = False
+	cross_resp = client.post(
+		"/api/v1/reports/sync",
+		json={"project_id": str(proj_a), "mode": "incremental", "job_id": str(job_b)},
+	)
+	assert cross_resp.status_code == 404, cross_resp.text
+
+

@@ -69,6 +69,14 @@ class OlapSyncService:
 				reason or f"OLAP analytic engine '{self.analytic_engine.engine_id}' is not available."
 			)
 
+	def validate_sync_preconditions(self, project_id: UUID, mode: str = "incremental") -> None:
+		"""Public precondition check for manual or queued sync: active project, valid mode, available engine."""
+		self._validate_project(project_id, allow_archived=False)
+		norm_mode = (mode or "incremental").strip().lower()
+		if norm_mode not in ("incremental", "full_rebuild"):
+			raise ValueError(f"Unsupported OLAP sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
+		self._require_available()
+
 	def get_engine_status(self, project_id: UUID) -> OlapEngineStatus:
 		"""Return safe engine readiness and per-project sync counters (never includes secrets)."""
 		self._validate_project(project_id, allow_archived=True)

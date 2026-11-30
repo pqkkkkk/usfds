@@ -109,13 +109,13 @@ def test_clickhouse_analytic_engine_dialect_ddl_scoping_and_unavailable(local_st
 	assert ok_drv is False
 	assert reason_drv is not None and "clickhouse-connect" in reason_drv
 
-	# 3. Dialect primitives produce native ClickHouse SQL
+	# 3. Dialect primitives produce native ClickHouse SQL (null-safe toString for cast_str)
 	dialect = ClickHouseSqlDialect()
 	assert dialect.format_date_day("tx_timestamp") == "formatDateTime(tx_timestamp, '%Y-%m-%d')"
 	assert dialect.cast_float("x") == "CAST(x AS Float64)"
-	assert dialect.cast_str("x") == "CAST(x AS String)"
+	assert dialect.cast_str("x") == "toString(x)"
 	assert dialect.cast_int("x") == "CAST(x AS Int64)"
-	assert "parseDateTime64BestEffortOrNull" in dialect.safe_cast_timestamp("job_created_at")
+	assert "parseDateTime64BestEffortOrNull(toString(" in dialect.safe_cast_timestamp("job_created_at")
 	assert dialect.array_length("rule_codes") == "length(rule_codes)"
 	assert dialect.array_first("rule_codes") == "arrayElement(rule_codes, 1)"
 	unnested = dialect.unnest_rule_codes_subquery("v_transactions", ("amount",), where="is_flagged = 1")
@@ -188,7 +188,10 @@ def test_clickhouse_analytic_engine_dialect_ddl_scoping_and_unavailable(local_st
 		assert sess_client.session_id is not None and sess_client.session_id.startswith("usfds_")
 		all_cmds = "\n".join(sql for sql, _ in sess_client.commands)
 		assert "CREATE TEMPORARY TABLE v_cases" in all_cmds
+		assert "CREATE TEMPORARY TABLE v_facts" in all_cmds
 		assert "CREATE TEMPORARY TABLE v_transactions" in all_cmds
+		assert "WITH facts AS" not in all_cmds
+		assert "coalesce(c.event_id, '') != ''" in all_cmds
 		assert "project_id = {project_id:String}" in all_cmds
 		assert "ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY scanned_at DESC, job_id DESC)" in all_cmds
 		# v_cases populated via insert
@@ -217,3 +220,38 @@ def test_clickhouse_analytic_engine_dialect_ddl_scoping_and_unavailable(local_st
 	purge_sql, purge_params = created_clients[-1].commands[-1]
 	assert "DELETE WHERE project_id = {project_id:String}" in purge_sql
 	assert purge_params == {"project_id": str(project_id)}
+
+
+def test_clickhouse_get_client_passes_top_level_session_id_and_omits_database_on_ensure_schema(monkeypatch):
+	"""Regression for BLOCKER 3: clickhouse_connect.get_client receives top-level session_id and omits target db during ensure_schema()."""
+	from types import SimpleNamespace
+	from usfds_infra.analytics.clickhouse_engine import ClickHouseAnalyticEngine, ClickHouseConfig
+
+	captured_calls: list[dict] = []
+
+	def _fake_get_client(**kwargs):
+		captured_calls.append(dict(kwargs))
+		return _FakeClickHouseClient(session_id=kwargs.get("session_id"))
+
+	fake_module = SimpleNamespace(get_client=_fake_get_client)
+	monkeypatch.setattr("importlib.util.find_spec", lambda name: object() if name == "clickhouse_connect" else None)
+	monkeypatch.setattr("importlib.import_module", lambda name: fake_module if name == "clickhouse_connect" else None)
+
+	engine = ClickHouseAnalyticEngine(
+		config=ClickHouseConfig(host="ch.local", port=8123, database="fresh_usfds_db")
+	)
+
+	# 1. ensure_schema() must connect without pre-binding to fresh_usfds_db
+	engine.ensure_schema()
+	assert len(captured_calls) == 1
+	assert "database" not in captured_calls[0]
+	assert "session_id" not in captured_calls[0]
+
+	# 2. open_query_session() must pass session_id as a top-level kwarg (NOT nested in settings) and bind database
+	with engine.open_query_session(project_id=uuid4(), jobs=[], cases=[]):
+		pass
+	assert len(captured_calls) == 2
+	sess_kwargs = captured_calls[1]
+	assert sess_kwargs.get("database") == "fresh_usfds_db"
+	assert isinstance(sess_kwargs.get("session_id"), str) and sess_kwargs["session_id"].startswith("usfds_")
+	assert "settings" not in sess_kwargs or "session_id" not in (sess_kwargs.get("settings") or {})

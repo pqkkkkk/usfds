@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from usfds_core.domain.entities.enums import DetectionJobStatus, TrainingRunStatus
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_infra.analytics import ClickHouseConfig, build_analytic_engine_registry
 from usfds_infra.database import (
 	SqliteDetectionJobRepository,
@@ -90,7 +91,7 @@ def selected_queue_names(settings: WorkerSettings) -> list[str]:
 	return [_QUEUE_NAME_BY_KEY[key] for key in settings.enabled_queues]
 
 
-NON_RETRYABLE_ERRORS = (ValueError, LookupError, FileNotFoundError, TypeError, MemoryError)
+NON_RETRYABLE_ERRORS = (ValueError, LookupError, FileNotFoundError, TypeError, MemoryError, ResourceConflictError)
 
 
 def _make_processor(

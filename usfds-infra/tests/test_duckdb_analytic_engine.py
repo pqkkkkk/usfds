@@ -266,3 +266,46 @@ def test_duckdb_analytic_engine_preserves_fds_metric_invariants_without_pandas(l
 	assert ov_ver["kpis"]["missed_fraud_amount"] is None
 	assert ov_ver["kpis"]["value_detection_rate"] is None
 	assert ov_ver["kpis"]["confirmed_fraud_loss_prevented"] == 2277.0  # EV-RESCAN ($1500) + EV-INTAKE ($777)
+
+
+def test_duckdb_analytic_engine_returns_none_ks_for_single_class_labels(local_storage):
+	"""Regression for BLOCKER 4 / INV-013: KS statistic returns None (never 0.0) when only one label class is present."""
+	from usfds_infra.analytics.duckdb_engine import DuckDBAnalyticEngine
+
+	for only_label in (0, 1):
+		project_repo = InMemoryProjectRepository()
+		job_repo = InMemoryDetectionJobRepository()
+		project_id = uuid4()
+		job_id = uuid4()
+		mv_id = uuid4()
+		project_repo.save(Project(project_id=project_id, user_id=uuid4(), project_name=f"SingleClass-{only_label}"))
+
+		rows = [
+			{
+				"event_id": f"SC-{only_label}-{i}", "user_id": f"U-{i}", "timestamp": "2026-11-01T10:00:00Z",
+				"amount": 100.0, "model_score": 0.1 + 0.1 * i, "rule_action": "ALLOW",
+				"final_action": "REVIEW" if i >= 4 else "ALLOW", "triggered_rules": "[]", "label": only_label,
+			}
+			for i in range(6)
+		]
+		key = f"datasets/{project_id}/inferences/{job_id}/predictions.parquet"
+		_write_parquet_no_pandas(local_storage, key, rows)
+		job_repo.save(DetectionJob(
+			job_id=job_id, project_id=project_id, model_version_id=mv_id,
+			job_name="Single Class Scan", output_path=key, score_threshold=0.5,
+			status=DetectionJobStatus.COMPLETED, total_records=6,
+		))
+
+		service = InsightReportService(
+			project_repo=project_repo,
+			detection_job_repo=job_repo,
+			case_repo=_MemoryCaseRepo([], []),
+			blacklist_repo=_MemoryBlacklistRepo([]),
+			audit_repo=_MemoryCaseRepo([], []),
+			file_storage=local_storage,
+			analytic_engine=DuckDBAnalyticEngine(file_storage=local_storage),
+		)
+		eff = service.get_effectiveness_analysis(project_id, label_source="VERIFIED_WITH_DATASET_FALLBACK")
+		assert eff["model_health"]["ks_statistic"] is None
+		assert len(eff["model_comparison"]) == 1
+		assert eff["model_comparison"][0]["ks_statistic"] is None

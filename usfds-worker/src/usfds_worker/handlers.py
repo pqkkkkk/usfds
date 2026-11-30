@@ -564,20 +564,30 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 		session.commit()
 
 	# Phase 2: NO DB session open — stream S3/storage facts & push to external OLAP engine
-	engine.ensure_schema()
-	if mode == "full_rebuild" and job_id is None:
-		engine.purge_project(project_id)
-
 	outcomes: List[tuple[DetectionJob, int, Optional[int], Optional[str]]] = []
-	for j, attempts in targeted:
-		try:
-			rows_synced = int(engine.sync_job_facts(j, ctx.storage))
-			outcomes.append((j, attempts, rows_synced, None))
-		except Exception as exc:
-			logger.warning(f"Worker OLAP sync failed for job {j.job_id} (engine={engine.engine_id}): {exc}")
-			outcomes.append((j, attempts, None, str(exc)))
+	purged_ok = False
+	setup_error: Optional[str] = None
+	try:
+		engine.ensure_schema()
+		if mode == "full_rebuild" and job_id is None:
+			engine.purge_project(project_id)
+			purged_ok = True
+	except Exception as exc:
+		setup_error = str(exc)
+		logger.warning(f"Worker OLAP sync setup failed for project {project_id} (engine={engine.engine_id}): {exc}")
+		for j, attempts in targeted:
+			outcomes.append((j, attempts, None, setup_error))
 
-	# Phase 3: short DB session — persist final SYNCED / FAILED state
+	if setup_error is None:
+		for j, attempts in targeted:
+			try:
+				rows_synced = int(engine.sync_job_facts(j, ctx.storage))
+				outcomes.append((j, attempts, rows_synced, None))
+			except Exception as exc:
+				logger.warning(f"Worker OLAP sync failed for job {j.job_id} (engine={engine.engine_id}): {exc}")
+				outcomes.append((j, attempts, None, str(exc)))
+
+	# Phase 3: short DB session — persist final SYNCED / FAILED state (never leave rows stuck in SYNCING)
 	result = OlapSyncResult(
 		project_id=str(project_id),
 		engine_id=engine.engine_id,
@@ -585,9 +595,11 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 		requires_sync=True,
 		jobs_targeted=len(targeted),
 	)
+	if setup_error is not None and not targeted:
+		result.errors.append(setup_error)
 	with ctx.session_factory() as session:
 		sync_repo = SqlOlapSyncRepository(session)
-		if mode == "full_rebuild" and job_id is None:
+		if mode == "full_rebuild" and job_id is None and purged_ok:
 			sync_repo.delete_by_project(project_id, engine_id=engine.engine_id)
 		for j, attempts, rows_synced, err_msg in outcomes:
 			done_at = datetime.now(timezone.utc)
@@ -622,6 +634,6 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 				result.errors.append(f"{j.job_id}: {err_msg}")
 		session.commit()
 
-	if raise_on_failure and result.jobs_failed > 0:
-		raise RuntimeError(result.errors[0] if result.errors else "OLAP sync failed")
+	if raise_on_failure and (result.jobs_failed > 0 or setup_error is not None):
+		raise RuntimeError(result.errors[0] if result.errors else (setup_error or "OLAP sync failed"))
 	return result.to_dict()

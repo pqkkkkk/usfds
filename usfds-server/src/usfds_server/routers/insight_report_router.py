@@ -129,8 +129,7 @@ def sync_olap_engine(
 ) -> ApiResponse[dict[str, Any]]:
 	authz.require_project_permission(actor, "report:create", payload.project_id, action="create")
 	try:
-		sync_service._validate_project(payload.project_id, allow_archived=False)
-		sync_service._require_available()
+		sync_service.validate_sync_preconditions(payload.project_id, mode=payload.mode)
 		if settings.dispatch_backend == "queue":
 			data = get_job_queue().enqueue_and_wait(
 				QUEUE_ANALYTICS,

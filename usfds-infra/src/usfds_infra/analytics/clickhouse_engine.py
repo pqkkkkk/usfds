@@ -27,6 +27,7 @@ from usfds_infra.analytics.fact_normalizer import (
 )
 
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_UNSET: Any = object()
 
 _V_CASES_COLUMNS: tuple[str, ...] = (
 	"event_id",
@@ -108,13 +109,13 @@ class ClickHouseSqlDialect(ISqlDialect):
 		return f"CAST({expr} AS Float64)"
 
 	def cast_str(self, expr: str) -> str:
-		return f"CAST({expr} AS String)"
+		return f"toString({expr})"
 
 	def cast_int(self, expr: str) -> str:
 		return f"CAST({expr} AS Int64)"
 
 	def safe_cast_timestamp(self, expr: str) -> str:
-		return f"parseDateTime64BestEffortOrNull(CAST({expr} AS String), 3, 'UTC')"
+		return f"parseDateTime64BestEffortOrNull(toString({expr}), 3, 'UTC')"
 
 	def array_length(self, col: str) -> str:
 		return f"length({col})"
@@ -212,7 +213,7 @@ class ClickHouseAnalyticEngine(IAnalyticEngineProvider):
 			return False, "Chưa cài đặt driver 'clickhouse-connect'."
 		return True, None
 
-	def _create_client(self, session_id: Optional[str] = None) -> Any:
+	def _create_client(self, session_id: Optional[str] = None, *, database: Any = _UNSET) -> Any:
 		ok, reason = self.is_available()
 		if not ok:
 			raise AnalyticEngineUnavailableError(reason or "ClickHouse engine is unavailable.")
@@ -224,13 +225,16 @@ class ClickHouseAnalyticEngine(IAnalyticEngineProvider):
 			"port": int(self.config.port),
 			"username": self.config.username,
 			"password": self.config.password,
-			"database": self._database_name(),
 			"secure": bool(self.config.secure),
 			"connect_timeout": int(self.config.connect_timeout),
 			"send_receive_timeout": int(self.config.send_receive_timeout),
 		}
+		if database is _UNSET:
+			kwargs["database"] = self._database_name()
+		elif database is not None:
+			kwargs["database"] = database
 		if session_id:
-			kwargs["settings"] = {"session_id": session_id}
+			kwargs["session_id"] = session_id
 		try:
 			return clickhouse_connect.get_client(**kwargs)
 		except Exception as exc:
@@ -254,7 +258,8 @@ class ClickHouseAnalyticEngine(IAnalyticEngineProvider):
 	def ensure_schema(self) -> None:
 		db = self._database_name()
 		table = self._fact_table_fqn()
-		client = self._create_client()
+		# Connect without binding to `{db}` yet so fresh ClickHouse instances don't fail with UNKNOWN_DATABASE (Code 81).
+		client = self._create_client(database=None)
 		try:
 			client.command(f"CREATE DATABASE IF NOT EXISTS {db}")
 			client.command(f"""
@@ -471,26 +476,37 @@ class ClickHouseAnalyticEngine(IAnalyticEngineProvider):
 			lbl_rows = getattr(lbl_res, "result_rows", None) or []
 			has_dataset_labels = bool(lbl_rows and lbl_rows[0] and lbl_rows[0][0])
 
-			# 4. Materialize temporary table v_transactions with deterministic latest-scan dedup + real-time v_cases join
+			# 4. Materialize session-scoped `v_facts` first (ClickHouse WITH CTEs only scope to the first UNION ALL branch)
+			client.command(
+				f"""
+				CREATE TEMPORARY TABLE v_facts ENGINE = Memory AS
+				SELECT
+					job_id, job_name, job_created_at, scanned_at, model_version_id, score_threshold,
+					event_id, user_id, tx_timestamp, hour_utc, amount, model_score,
+					rule_action, final_action, is_flagged, has_rule_hit, has_ai_hit,
+					rule_codes, dataset_label, has_label_col,
+					device_id, ip_address, card_id, merchant_id, merchant_category
+				FROM (
+					SELECT
+						job_id, job_name, job_created_at, scanned_at, model_version_id, score_threshold,
+						event_id, user_id, tx_timestamp, hour_utc, amount, model_score,
+						rule_action, final_action, is_flagged, has_rule_hit, has_ai_hit,
+						rule_codes, dataset_label, has_label_col,
+						device_id, ip_address, card_id, merchant_id, merchant_category,
+						ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY scanned_at DESC, job_id DESC) AS _dedup_rn
+					FROM {table}
+					WHERE {where_sql}
+				) AS deduped
+				WHERE _dedup_rn = 1
+				""",
+				parameters=params,
+			)
+
+			# 5. Materialize `v_transactions` joining `v_facts` with real-time `v_cases` (safe for join_use_nulls = 0 or 1)
 			fallback_int = 1 if str(label_source).upper() != "VERIFIED_ONLY" else 0
 			client.command(
 				f"""
 				CREATE TEMPORARY TABLE v_transactions ENGINE = Memory AS
-				WITH facts AS (
-					SELECT *
-					FROM (
-						SELECT
-							job_id, job_name, job_created_at, scanned_at, model_version_id, score_threshold,
-							event_id, user_id, tx_timestamp, hour_utc, amount, model_score,
-							rule_action, final_action, is_flagged, has_rule_hit, has_ai_hit,
-							rule_codes, dataset_label, has_label_col,
-							device_id, ip_address, card_id, merchant_id, merchant_category,
-							ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY scanned_at DESC, job_id DESC) AS _dedup_rn
-						FROM {table}
-						WHERE {where_sql}
-					) AS deduped
-					WHERE _dedup_rn = 1
-				)
 				SELECT
 					f.job_id AS job_id,
 					f.job_name AS job_name,
@@ -498,22 +514,22 @@ class ClickHouseAnalyticEngine(IAnalyticEngineProvider):
 					f.model_version_id AS model_version_id,
 					f.score_threshold AS score_threshold,
 					f.event_id AS event_id,
-					if(c.event_id != '', c.c_user_id, f.user_id) AS user_id,
+					if(coalesce(c.event_id, '') != '', coalesce(c.c_user_id, f.user_id), f.user_id) AS user_id,
 					coalesce(c.c_tx_timestamp, f.tx_timestamp) AS tx_timestamp,
-					if(c.event_id != '', c.c_hour, f.hour_utc) AS hour_utc,
-					if(c.event_id != '', c.c_amount, f.amount) AS amount,
+					if(coalesce(c.event_id, '') != '', coalesce(c.c_hour, f.hour_utc), f.hour_utc) AS hour_utc,
+					if(coalesce(c.event_id, '') != '', coalesce(c.c_amount, f.amount), f.amount) AS amount,
 					coalesce(c.c_model_score, f.model_score) AS model_score,
 					f.rule_action AS rule_action,
-					if(c.event_id != '', c.c_final_action, f.final_action) AS final_action,
-					if(c.event_id != '', toUInt8(1), f.is_flagged) AS is_flagged,
-					if(length(c.c_rule_codes) > 0, toUInt8(1), f.has_rule_hit) AS has_rule_hit,
+					if(coalesce(c.event_id, '') != '', coalesce(c.c_final_action, f.final_action), f.final_action) AS final_action,
+					if(coalesce(c.event_id, '') != '', toUInt8(1), f.is_flagged) AS is_flagged,
+					if(length(coalesce(c.c_rule_codes, emptyArrayString())) > 0, toUInt8(1), f.has_rule_hit) AS has_rule_hit,
 					f.has_ai_hit AS has_ai_hit,
-					arraySort(arrayDistinct(arrayConcat(f.rule_codes, c.c_rule_codes))) AS rule_codes,
-					if(c.event_id != '', toUInt8(1), toUInt8(0)) AS has_case,
-					c.case_id AS case_id,
-					c.case_status AS case_status,
-					c.case_priority AS case_priority,
-					c.resolution_reason AS resolution_reason,
+					arraySort(arrayDistinct(arrayConcat(f.rule_codes, coalesce(c.c_rule_codes, emptyArrayString())))) AS rule_codes,
+					if(coalesce(c.event_id, '') != '', toUInt8(1), toUInt8(0)) AS has_case,
+					coalesce(c.case_id, '') AS case_id,
+					coalesce(c.case_status, '') AS case_status,
+					coalesce(c.case_priority, '') AS case_priority,
+					coalesce(c.resolution_reason, '') AS resolution_reason,
 					coalesce(c.verified_label, toInt8(-1)) AS verified_label,
 					f.dataset_label AS dataset_label,
 					CASE
@@ -531,7 +547,7 @@ class ClickHouseAnalyticEngine(IAnalyticEngineProvider):
 					nullIf(trimBoth(coalesce(f.card_id, c.c_card_id, '')), '') AS card_id,
 					nullIf(trimBoth(coalesce(f.merchant_id, c.c_merchant_id, '')), '') AS merchant_id,
 					nullIf(trimBoth(coalesce(f.merchant_category, c.c_merchant_category, '')), '') AS merchant_category
-				FROM facts f
+				FROM v_facts f
 				LEFT JOIN v_cases c ON c.event_id = f.event_id
 				UNION ALL
 				SELECT
@@ -547,9 +563,8 @@ class ClickHouseAnalyticEngine(IAnalyticEngineProvider):
 					nullIf(trimBoth(coalesce(c.c_merchant_id, '')), ''),
 					nullIf(trimBoth(coalesce(c.c_merchant_category, '')), '')
 				FROM v_cases c
-				WHERE c.event_id NOT IN (SELECT event_id FROM facts)
-				""",
-				parameters=params,
+				WHERE c.event_id NOT IN (SELECT event_id FROM v_facts)
+				"""
 			)
 			yield ClickHouseAnalyticQuerySession(client, has_dataset_labels)
 		finally:

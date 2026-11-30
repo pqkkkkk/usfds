@@ -100,3 +100,22 @@ def test_olap_sync_state_migration_pg_compat_and_upsert(db_engine, db_session):
 	deleted = repo.delete_by_project(project.project_id, engine_id="clickhouse")
 	assert deleted == 2
 	assert repo.list_by_project(project.project_id) == []
+
+	# 5. ON DELETE CASCADE when parent DetectionJob is deleted
+	from usfds_infra.database.models import DetectionJobModel
+
+	repo.upsert(OlapSyncRecord(
+		project_id=project.project_id,
+		engine_id="clickhouse",
+		detection_job_id=job1.job_id,
+		status=OlapSyncStatus.SYNCED,
+		records_synced=100,
+	))
+	db_session.commit()
+	assert repo.get_by_project_engine_job(project.project_id, "clickhouse", job1.job_id) is not None
+
+	parent_job_row = db_session.get(DetectionJobModel, str(job1.job_id))
+	assert parent_job_row is not None
+	db_session.delete(parent_job_row)
+	db_session.commit()
+	assert repo.get_by_project_engine_job(project.project_id, "clickhouse", job1.job_id) is None

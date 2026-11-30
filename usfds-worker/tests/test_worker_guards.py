@@ -59,11 +59,13 @@ def test_non_retryable_errors_cover_deterministic_failures():
 
 def test_worker_guards_include_olap_sync_job():
 	"""ISS-067 / INV-008: JOB_OLAP_SYNC stays 1:1 synchronized across infra, worker main, and InlineJobQueue."""
+	from usfds_core.domain.exceptions import ResourceConflictError
 	from usfds_infra.job_queue import JOB_OLAP_SYNC, QUEUE_ANALYTICS
 
 	assert JOB_OLAP_SYNC == "olap_sync"
 	assert JOB_OLAP_SYNC in ANALYTICS_QUEUE_HANDLERS
 	assert JOB_OLAP_SYNC in _QUEUE_HANDLERS[QUEUE_ANALYTICS]
+	assert ResourceConflictError in NON_RETRYABLE_ERRORS
 
 
 def test_worker_failed_listener_syncs_terminal_stalled_run_and_ignores_retry(

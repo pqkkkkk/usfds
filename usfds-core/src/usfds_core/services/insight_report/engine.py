@@ -691,7 +691,10 @@ class SqlInsightEngine(IInsightEngine):
 					SUM(neg_cnt) OVER (ORDER BY model_score ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum_neg
 				FROM per_score
 			)
-			SELECT MAX(ABS({d.cast_float('c.cum_pos')} / t.n_pos - {d.cast_float('c.cum_neg')} / t.n_neg))
+			SELECT CASE
+				WHEN COUNT(*) > 0 THEN MAX(ABS({d.cast_float('c.cum_pos')} / t.n_pos - {d.cast_float('c.cum_neg')} / t.n_neg))
+				ELSE NULL
+			END
 			FROM cdfs c CROSS JOIN totals t
 			WHERE t.n_pos > 0 AND t.n_neg > 0
 		""")
@@ -1065,7 +1068,10 @@ class SqlInsightEngine(IInsightEngine):
 						SUM(neg_cnt) OVER (ORDER BY model_score ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum_neg
 					FROM per_score
 				)
-				SELECT MAX(ABS({d.cast_float('c.cum_pos')} / t.n_pos - {d.cast_float('c.cum_neg')} / t.n_neg))
+				SELECT CASE
+					WHEN COUNT(*) > 0 THEN MAX(ABS({d.cast_float('c.cum_pos')} / t.n_pos - {d.cast_float('c.cum_neg')} / t.n_neg))
+					ELSE NULL
+				END
 				FROM cdfs c CROSS JOIN totals t
 				WHERE t.n_pos > 0 AND t.n_neg > 0
 			""", {"mv_key": mv_key})
