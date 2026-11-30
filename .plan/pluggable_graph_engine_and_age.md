@@ -1,7 +1,7 @@
 # Plan: Pluggable Graph Engine, Graph Sync Pipeline & Apache AGE Adapter
 
 > **Task ID:** `pluggable_graph_engine_and_age` · **Issues:** `ISS-066` (mới, đề xuất tách từ epic; giải quyết phần Graph của `ISS-057`) · **Spec:** `docs/arch/modules/investigation-and-graph.md`, `docs/features/investigation/suc-spec.md` (`SUC-19`)
-> **Conflict verdict:** PARALLEL-SAFE · **Status:** Approved (26-11-30)
+> **Conflict verdict:** PARALLEL-SAFE · **Status:** Done (26-11-30)
 
 ## 1. Context (facts)
 - `INetworkGraphService` đã tồn tại tại `usfds-core/src/usfds_core/services/investigation/network_graph.py:130-190`, nhưng implementation cụ thể `LadybugNetworkGraphService` nằm ngay trong `usfds-core` (`network_graph.py:193-1396`), import trực tiếp `duckdb`, `ladybug`, `pandas` (`network_graph.py:13-15`) và đang bị khóa trong cả `CORE_ENGINE_IMPORT_ALLOWLIST` lẫn `PANDAS_IMPORT_ALLOWLIST` (`usfds-core/tests/test_architecture_guards.py:199,239`).

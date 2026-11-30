@@ -177,8 +177,8 @@ Phần này đặc tả chi tiết các Use Case thuộc phân hệ **Investigat
 - **Mã Use Case:** SUC-19
 - **Tên Use Case:** Investigate network (Điều tra đồ thị mạng lưới liên kết)
 - **Tác nhân chính (Primary Actor):** Fraud Analyst
-- **Tác nhân phụ (Secondary Actor):** Graph Query / Link Analysis Service (`INetworkGraphService` / `LadybugNetworkGraphService` dùng **LadybugDB `:memory:` openCypher** nạp on-demand từ `ProjectWarehouse` qua DuckDB có LRU cache) <!-- [26-11-24] -->
-- **Mô tả:** Cung cấp công cụ trực quan hóa và khám phá đồ thị liên kết đa thực thể (Entity Link Graph) trên nền **LadybugDB (`:memory:`)** chạy đồng nhất cả Desktop (SQLite) lẫn Client-Server (PostgreSQL) xoay quanh chủ thể hoặc giao dịch đang điều tra, giúp Fraud Analyst phát hiện các đường dây gian lận có tổ chức như chia sẻ thiết bị/IP/thẻ (*Device/IP/Card Hub*) hoặc điểm chấp nhận thanh toán thông đồng (*Merchant Ring*). <!-- [26-11-24] -->
+- **Tác nhân phụ (Secondary Actor):** Graph Query / Link Analysis Service (`INetworkGraphService` / `NetworkGraphService` + `IGraphEngineProvider`: mặc định **LadybugDB `:memory:` openCypher** nạp on-demand từ `ProjectWarehouse`, hoặc external **PostgreSQL Apache AGE** đồng bộ qua `graph_sync_state` / `JOB_GRAPH_SYNC`) <!-- [26-11-30] -->
+- **Mô tả:** Cung cấp công cụ trực quan hóa và khám phá đồ thị liên kết đa thực thể (Entity Link Graph) trên nền pluggable Graph Engine (**LadybugDB `:memory:`** mặc định hoặc **Apache AGE** khi self-hosted cấu hình `USFDS_GRAPH_ENGINE=apache_age`) chạy đồng nhất cả Desktop (SQLite) lẫn Client-Server (PostgreSQL) xoay quanh chủ thể hoặc giao dịch đang điều tra, giúp Fraud Analyst phát hiện các đường dây gian lận có tổ chức như chia sẻ thiết bị/IP/thẻ (*Device/IP/Card Hub*) hoặc điểm chấp nhận thanh toán thông đồng (*Merchant Ring*). <!-- [26-11-30] -->
 - **Tiền điều kiện:**
     1. Người dùng đang mở một hồ sơ điều tra (`SUC-18`) hoặc truy cập trực tiếp công cụ **Khám phá mạng lưới** (`/investigation/network`) trong phân hệ Điều tra.
     2. Dự án có dữ liệu `ProjectWarehouse` (`fact_transactions/*.parquet` từ `DetectionJob` `COMPLETED`) hoặc `DatasetArtifact` dự phòng có ánh xạ ít nhất một trường thực thể liên kết (`device_id`, `ip_address`, `card_id`, `merchant_id`). <!-- [26-11-24] -->
@@ -190,7 +190,7 @@ Phần này đặc tả chi tiết các Use Case thuộc phân hệ **Investigat
 ### Luồng sự kiện chính (Basic Flow)
 
 1. Fraud Analyst mở công cụ **Khám phá mạng lưới** từ một hồ sơ đang điều tra (hạt giống mặc định `USER_ID = case.user_id`) hoặc nhập định danh hạt giống `seed_entity_id` (`USER_ID`, `DEVICE_ID`, `IP_ADDRESS`, `CARD_ID`, `MERCHANT_ID`) hay chọn từ danh sách **Cụm rủi ro nổi bật** (`GET /api/v1/network/hubs`).
-2. Hệ thống nạp đồ thị lưỡng phân 5 loại đỉnh (`User`, `Device`, `IpAddress`, `Card`, `Merchant`) và 4 loại cạnh tổng hợp có hướng (`USED_DEVICE`, `USED_IP`, `USED_CARD`, `TRANSACTED_AT`) vào **LadybugDB (`:memory:`)**, phủ trạng thái sống từ `fraud_cases` / `entity_blacklist` và truy vấn đồ thị con (`GET /api/v1/network/subgraph`) với độ sâu **1-hop** hoặc **2-hop** (mặc định cửa sổ 90 ngày).
+2. Hệ thống nạp/truy vấn đồ thị lưỡng phân 5 loại đỉnh (`User`, `Device`, `IpAddress`, `Card`, `Merchant`) và 4 loại cạnh tổng hợp có hướng (`USED_DEVICE`, `USED_IP`, `USED_CARD`, `TRANSACTED_AT`) từ Graph Engine đang cấu hình (**LadybugDB `:memory:`** hoặc **Apache AGE**), phủ trạng thái sống từ `fraud_cases` / `entity_blacklist` và truy vấn đồ thị con (`GET /api/v1/network/subgraph`) với độ sâu **1-hop** hoặc **2-hop** (mặc định cửa sổ 90 ngày). <!-- [26-11-30] -->
 3. Hệ thống hiển thị **Khung Đồ thị Tương tác (`cytoscape`)** cùng thống kê cụm & cảnh báo mẫu hình:
     - **Mã màu trạng thái Nút:**
         - *Màu Đỏ (`CRITICAL`):* Thực thể đang bị chặn (`ACTIVE` trong `entity_blacklist`) hoặc `User` có hồ sơ `RESOLVED_FRAUD`.
