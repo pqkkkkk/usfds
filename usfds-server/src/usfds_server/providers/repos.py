@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from usfds_infra.database import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
+	SqlOlapSyncRepository,
 	SqlSystemColumnMetadataRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
@@ -81,3 +82,7 @@ def get_feature_repo(session: Session = Depends(get_db)) -> SqlFeatureRepository
 
 def get_feature_set_repo(session: Session = Depends(get_db)) -> SqlFeatureSetRepository:
 	return SqlFeatureSetRepository(session)
+
+
+def get_olap_sync_repo(session: Session = Depends(get_db)) -> SqlOlapSyncRepository:
+	return SqlOlapSyncRepository(session)

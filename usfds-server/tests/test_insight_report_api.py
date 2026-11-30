@@ -357,3 +357,288 @@ def test_api_reports_return_upgraded_payload_and_model_labels(tmp_path):
 	finally:
 		settings.db_path, settings.storage_dir = old_db, old_storage
 
+
+def test_insight_engine_status_and_sync_api_rbac_and_503(client, server_settings, server_session_factory, monkeypatch):
+	"""ISS-067 / INV-001..004,011: RBAC (401/403), ARCHIVED 409, ClickHouse unavailable 503 (SAR still 200), zero secret leaks."""
+	from usfds_core.domain.entities.case import Case, CaseStatus
+	from usfds_core.domain.entities.enums import ProjectStatus, RiskLevel, RuleAction
+	from usfds_core.domain.entities.system import Project, User
+	from usfds_infra.database import (
+		SqlProjectMemberRepository,
+		SqlRoleRepository,
+		SqlUserRepository,
+		SqliteProjectRepository,
+	)
+	from usfds_infra.database.case_repositories import SqliteCaseRepository
+	from usfds_infra.security import PasswordHasher
+
+	secret_host = "secret-ch-internal.corp.local"
+	secret_pass = "super-secret-ch-password-999"
+
+	with server_session_factory() as session:
+		admin = SqlUserRepository(session).get_by_username("admin")
+		viewer_id = uuid4()
+		viewer = User(
+			user_id=viewer_id,
+			username="report_viewer",
+			email="viewer@usfds.local",
+			full_name="Report Viewer",
+			password_hash=PasswordHasher().hash("viewerpass123"),
+		)
+		SqlUserRepository(session).save(viewer)
+
+		active_pid = uuid4()
+		archived_pid = uuid4()
+		SqliteProjectRepository(session).save(
+			Project(project_id=active_pid, user_id=admin.user_id, project_name="Active OLAP Proj", status=ProjectStatus.ACTIVE)
+		)
+		SqliteProjectRepository(session).save(
+			Project(project_id=archived_pid, user_id=admin.user_id, project_name="Archived OLAP Proj", status=ProjectStatus.ARCHIVED)
+		)
+
+		ds_role = SqlRoleRepository(session).get_by_scope_and_name("PROJECT", "data_scientist")
+		assert ds_role is not None
+		SqlProjectMemberRepository(session).add_member(active_pid, viewer_id, ds_role.role_id)
+
+		case = Case(
+			project_id=active_pid,
+			event_id="EV-SAR-ONLY",
+			user_id="U-SAR",
+			tx_timestamp=datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc),
+			amount=420.0,
+			final_action=RuleAction.REJECT,
+			dataset_artifact_id=None,
+			case_code="CASE-CH-503",
+			model_score=0.91,
+			status=CaseStatus.RESOLVED_FRAUD,
+			priority=RiskLevel.HIGH,
+			resolution_reason="ACCOUNT_TAKEOVER",
+			resolution_summary="Verified fraud",
+			resolved_at=datetime(2026, 11, 2, 11, 0, tzinfo=timezone.utc),
+			resolved_by="admin",
+		)
+		SqliteCaseRepository(session).save(case)
+		session.commit()
+
+	# 1. Switch to auth_mode=required to test 401 and 403 RBAC
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	assert client.get("/api/v1/reports/engine-status", params={"project_id": str(active_pid)}).status_code == 401
+	assert client.post("/api/v1/reports/sync", json={"project_id": str(active_pid), "mode": "incremental"}).status_code == 401
+
+	# Login as viewer (has report:read, lacks report:create)
+	v_login = client.post("/api/v1/auth/login", json={"username": "report_viewer", "password": "viewerpass123"})
+	assert v_login.status_code == 200, v_login.text
+	v_headers = {"Authorization": f"Bearer {v_login.json()['data']['access_token']}"}
+
+	# Viewer can read engine-status on active project, but cannot trigger sync (403)
+	st_viewer = client.get("/api/v1/reports/engine-status", params={"project_id": str(active_pid)}, headers=v_headers)
+	assert st_viewer.status_code == 200, st_viewer.text
+	assert st_viewer.json()["data"]["engine_id"] == "duckdb"
+	assert st_viewer.json()["data"]["requires_sync"] is False
+
+	sync_viewer = client.post(
+		"/api/v1/reports/sync",
+		json={"project_id": str(active_pid), "mode": "incremental"},
+		headers=v_headers,
+	)
+	assert sync_viewer.status_code == 403
+
+	# Login as admin
+	a_login = client.post(
+		"/api/v1/auth/login",
+		json={"username": server_settings.bootstrap_admin_username, "password": server_settings.bootstrap_admin_password},
+	)
+	assert a_login.status_code == 200, a_login.text
+	a_headers = {"Authorization": f"Bearer {a_login.json()['data']['access_token']}"}
+
+	# 2. ARCHIVED project is blocked with 409 Conflict on /sync
+	arch_sync = client.post(
+		"/api/v1/reports/sync",
+		json={"project_id": str(archived_pid), "mode": "incremental"},
+		headers=a_headers,
+	)
+	assert arch_sync.status_code == 409, arch_sync.text
+
+	# 3. Configure ClickHouse unavailable (missing driver) with secret host/password -> 503 on analytics & sync, 200 on SAR, zero secret leak
+	monkeypatch.setattr(server_settings, "olap_engine", "clickhouse")
+	monkeypatch.setattr(server_settings, "clickhouse_host", secret_host)
+	monkeypatch.setattr(server_settings, "clickhouse_password", secret_pass)
+	monkeypatch.setattr("importlib.util.find_spec", lambda name: None if name == "clickhouse_connect" else object())
+
+	st_ch = client.get("/api/v1/reports/engine-status", params={"project_id": str(active_pid)}, headers=a_headers)
+	assert st_ch.status_code == 200, st_ch.text
+	st_text = st_ch.text
+	assert secret_host not in st_text and secret_pass not in st_text
+	st_data = st_ch.json()["data"]
+	assert st_data["engine_id"] == "clickhouse"
+	assert st_data["available"] is False
+	assert st_data["requires_sync"] is True
+	assert st_data["unavailable_reason"]
+
+	ov_503 = client.get("/api/v1/reports/overview", params={"project_id": str(active_pid)}, headers=a_headers)
+	assert ov_503.status_code == 503, ov_503.text
+	assert secret_host not in ov_503.text and secret_pass not in ov_503.text
+
+	sync_503 = client.post(
+		"/api/v1/reports/sync",
+		json={"project_id": str(active_pid), "mode": "incremental"},
+		headers=a_headers,
+	)
+	assert sync_503.status_code == 503, sync_503.text
+	assert secret_host not in sync_503.text and secret_pass not in sync_503.text
+
+	# SAR dossier reads OLTP only -> MUST still return 200 even when ClickHouse is unavailable
+	sar_200 = client.get(
+		f"/api/v1/reports/sar/{case.case_id}",
+		params={"project_id": str(active_pid)},
+		headers=a_headers,
+	)
+	assert sar_200.status_code == 200, sar_200.text
+	assert sar_200.json()["data"]["section_1_identification"]["case_code"] == "CASE-CH-503"
+
+
+def test_detection_completion_triggers_non_blocking_olap_sync_in_queue_mode(client_queue_mode, server_settings, monkeypatch):
+	"""ISS-067 / INV-008: Completing a DetectionJob enqueues JOB_OLAP_SYNC on QUEUE_ANALYTICS; sync failure never fails DetectionJob."""
+	from contextlib import nullcontext
+	from usfds_core.domain.entities.enums import OlapSyncStatus
+	from usfds_core.domain.schemas.inference_payload import BatchInferenceResult
+	from usfds_core.services.insight_report.olap_ports import IAnalyticEngineProvider
+	from usfds_infra.database import SqlOlapSyncRepository, SqlUserRepository
+	from usfds_infra.job_queue import JOB_OLAP_SYNC, QUEUE_ANALYTICS
+	from usfds_server import dependencies
+	from usfds_server.providers import insight as insight_providers
+	from usfds_server.providers.detection import get_inference_service
+
+	class _FakePushClickHouse(IAnalyticEngineProvider):
+		def __init__(self):
+			self.should_fail = False
+			self.synced_jobs: list = []
+
+		@property
+		def engine_id(self) -> str:
+			return "clickhouse"
+
+		@property
+		def display_name(self) -> str:
+			return "ClickHouse (Fake)"
+
+		@property
+		def requires_sync(self) -> bool:
+			return True
+
+		def is_available(self):
+			return True, None
+
+		def ensure_schema(self) -> None:
+			pass
+
+		def sync_job_facts(self, job, file_storage) -> int:
+			if self.should_fail:
+				raise ConnectionError("Simulated ClickHouse network outage")
+			self.synced_jobs.append(job.job_id)
+			return int(job.total_records or 5)
+
+		def purge_project(self, project_id) -> None:
+			pass
+
+		def open_query_session(self, project_id, jobs, cases, label_source="VERIFIED_WITH_DATASET_FALLBACK", date_from=None, date_to=None):
+			return nullcontext(None)
+
+	fake_ch = _FakePushClickHouse()
+	monkeypatch.setattr(server_settings, "olap_engine", "clickhouse")
+	monkeypatch.setattr(server_settings, "olap_sync_auto", True)
+	monkeypatch.setattr(insight_providers, "get_active_analytic_engine", lambda storage=None: fake_ch)
+
+	# Rebind InlineJobQueue's WorkerContext factory to use our fake ClickHouse engine
+	from usfds_worker.handlers import WorkerContext
+	client_queue_mode.job_queue._context_factory = lambda: WorkerContext(
+		session_factory=dependencies._session_factory,
+		storage=dependencies.get_storage(),
+		analytic_engine=fake_ch,
+		job_queue=client_queue_mode.job_queue,
+		olap_sync_auto=True,
+	)
+
+	project_id = uuid4()
+	job_ok_id = uuid4()
+	job_fail_id = uuid4()
+	with dependencies._session_factory() as session:
+		actor_id = SqlUserRepository(session).get_by_username("admin").user_id
+		SqliteProjectRepository(session).save(
+			Project(project_id=project_id, user_id=actor_id, project_name="Queue Auto-Sync")
+		)
+		for jid, name in ((job_ok_id, "Job OK"), (job_fail_id, "Job CH Fail")):
+			out_rel = f"datasets/{project_id}/inferences/{jid}/predictions.parquet"
+			df = pd.DataFrame([
+				{
+					"event_id": f"E-{jid}-1", "user_id": "U-1", "timestamp": "2026-11-02T01:00:00Z",
+					"amount": 100.0, "model_score": 0.9, "rule_action": "ALLOW", "final_action": "REVIEW",
+					"triggered_rules": "[]", "label": 1,
+				}
+			])
+			dependencies.get_storage().save_bytes(out_rel, df.to_parquet(index=False))
+			SqliteDetectionJobRepository(session).save(DetectionJob(
+				job_id=jid, project_id=project_id, user_id=actor_id, job_name=name,
+				output_path=out_rel, score_threshold=0.5, status=DetectionJobStatus.RUNNING,
+			))
+		session.commit()
+
+	# 1. Success path: handle_job_completion enqueues JOB_OLAP_SYNC -> olap_sync_state = SYNCED
+	with dependencies._session_factory() as session:
+		inf_svc = get_inference_service(
+			project_repo=SqliteProjectRepository(session),
+			detection_job_repo=SqliteDetectionJobRepository(session),
+			storage=dependencies.get_storage(),
+			olap_sync_repo=SqlOlapSyncRepository(session),
+		)
+		done_ok = inf_svc.handle_job_completion(BatchInferenceResult(
+			job_id=job_ok_id,
+			is_success=True,
+			output_path=f"datasets/{project_id}/inferences/{job_ok_id}/predictions.parquet",
+			total_records=1,
+			fraud_records=1,
+			fraud_rate=1.0,
+		))
+		session.commit()
+		assert done_ok.status == DetectionJobStatus.COMPLETED
+
+	olap_jobs = [j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_OLAP_SYNC]
+	assert len(olap_jobs) == 1
+	assert olap_jobs[0]["queue"] == QUEUE_ANALYTICS
+	assert olap_jobs[0]["state"] == "completed"
+
+	with dependencies._session_factory() as session:
+		rec_ok = SqlOlapSyncRepository(session).get_by_project_engine_job(project_id, "clickhouse", job_ok_id)
+		assert rec_ok is not None
+		assert rec_ok.status == OlapSyncStatus.SYNCED
+		assert rec_ok.records_synced == 1
+
+	# 2. ClickHouse outage path: sync marks FAILED, DetectionJob MUST stay COMPLETED (non-blocking)
+	fake_ch.should_fail = True
+	with dependencies._session_factory() as session:
+		inf_svc = get_inference_service(
+			project_repo=SqliteProjectRepository(session),
+			detection_job_repo=SqliteDetectionJobRepository(session),
+			storage=dependencies.get_storage(),
+			olap_sync_repo=SqlOlapSyncRepository(session),
+		)
+		done_fail = inf_svc.handle_job_completion(BatchInferenceResult(
+			job_id=job_fail_id,
+			is_success=True,
+			output_path=f"datasets/{project_id}/inferences/{job_fail_id}/predictions.parquet",
+			total_records=1,
+			fraud_records=1,
+			fraud_rate=1.0,
+		))
+		session.commit()
+		assert done_fail.status == DetectionJobStatus.COMPLETED
+
+	with dependencies._session_factory() as session:
+		det = SqliteDetectionJobRepository(session).get_by_id(job_fail_id)
+		assert det is not None and det.status == DetectionJobStatus.COMPLETED
+		rec_fail = SqlOlapSyncRepository(session).get_by_project_engine_job(project_id, "clickhouse", job_fail_id)
+		assert rec_fail is not None
+		assert rec_fail.status == OlapSyncStatus.FAILED
+		assert "network outage" in (rec_fail.error_message or "")
+
+

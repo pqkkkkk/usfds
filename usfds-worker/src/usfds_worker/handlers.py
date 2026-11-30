@@ -12,12 +12,17 @@ from uuid import UUID
 import pandas as pd
 from sqlalchemy.orm import Session, sessionmaker
 
+from usfds_core.domain.entities.detection import DetectionJob
 from usfds_core.domain.entities.enums import (
 	DataClassification,
 	DetectionJobStatus,
+	OlapSyncStatus,
+	ProjectStatus,
 	RuleAction,
 	TrainingRunStatus,
 )
+from usfds_core.domain.entities.olap_sync import OlapSyncRecord
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.inference_payload import BatchInferencePayload
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest
 from usfds_core.domain.schemas.preprocessing_config import (
@@ -28,6 +33,12 @@ from usfds_core.domain.schemas.training_payload import TrainingRunPayload
 from usfds_core.services.data_management.service import DataManagementService
 from usfds_core.services.inference.executor import BatchInferenceExecutor
 from usfds_core.services.inference.inference_service import InferenceService
+from usfds_core.services.insight_report.olap_ports import (
+	AnalyticEngineUnavailableError,
+	IAnalyticEngineProvider,
+	OlapSyncResult,
+)
+from usfds_core.services.insight_report.olap_sync_service import OlapSyncService
 from usfds_core.services.insight_report.service import InsightReportService
 from usfds_core.services.project_management.project_service import ProjectManagementService
 from usfds_core.services.rule_engine.executor import RuleExecutor
@@ -37,9 +48,11 @@ from usfds_core.services.training.notifiers.base_notifier import CallbackResultN
 from usfds_core.services.training.plugins.register import ModelPluginRegistrationService
 from usfds_core.services.training.training_service import TrainingOrchestrationService
 from usfds_core.storage.base_storage import IFileStorage
+from usfds_infra.analytics import DuckDBAnalyticEngine
 from usfds_infra.database import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
+	SqlOlapSyncRepository,
 	SqlSystemColumnMetadataRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
@@ -52,6 +65,7 @@ from usfds_infra.database import (
 	SqliteTrainingRunRepository,
 )
 from usfds_infra.database.case_repositories import SqliteAuditRepository, SqliteBlacklistRepository, SqliteCaseRepository
+from usfds_infra.job_queue import JOB_OLAP_SYNC, QUEUE_ANALYTICS
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +74,15 @@ logger = logging.getLogger(__name__)
 class WorkerContext:
 	session_factory: sessionmaker[Session]
 	storage: IFileStorage
+	analytic_engine: Optional[IAnalyticEngineProvider] = None
+	job_queue: Optional[Any] = None
+	olap_sync_auto: bool = True
+
+
+def _resolve_worker_analytic_engine(ctx: WorkerContext) -> IAnalyticEngineProvider:
+	if ctx.analytic_engine is not None:
+		return ctx.analytic_engine
+	return DuckDBAnalyticEngine(file_storage=ctx.storage)
 
 
 def _build_data_management_service(session: Session, storage: IFileStorage) -> DataManagementService:
@@ -153,6 +176,10 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 	"""Execute a batch detection job and persist the result (DetectionJob status + summary)."""
 	payload = BatchInferencePayload.model_validate(data)
 	logger.info(f"Executing batch inference job {payload.job_id}")
+	completed_jobs_to_sync: List[DetectionJob] = []
+	engine = _resolve_worker_analytic_engine(ctx)
+	should_olap_sync = bool(ctx.olap_sync_auto and engine.requires_sync)
+
 	with ctx.session_factory() as session:
 		job_repo = SqliteDetectionJobRepository(session)
 		existing_job = job_repo.get_by_id(payload.job_id)
@@ -182,6 +209,7 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 			),
 			case_repo=SqliteCaseRepository(session),
 			feature_repo=SqlFeatureRepository(session),
+			on_olap_sync=completed_jobs_to_sync.append if should_olap_sync else None,
 		)
 		executor = BatchInferenceExecutor(
 			file_storage=ctx.storage,
@@ -200,6 +228,43 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 				job_repo.save(failed_job)
 				session.commit()
 			raise
+
+	# Post-commit non-blocking OLAP sync trigger (never fails completed DetectionJob, INV-008 / ISS-067)
+	for completed_job in completed_jobs_to_sync:
+		try:
+			with ctx.session_factory() as sync_session:
+				OlapSyncService(
+					analytic_engine=engine,
+					olap_sync_repo=SqlOlapSyncRepository(sync_session),
+					detection_job_repo=SqliteDetectionJobRepository(sync_session),
+					project_repo=SqliteProjectRepository(sync_session),
+					file_storage=ctx.storage,
+				).mark_job_pending(completed_job)
+				sync_session.commit()
+			if ctx.job_queue is not None:
+				ctx.job_queue.enqueue(
+					QUEUE_ANALYTICS,
+					JOB_OLAP_SYNC,
+					{
+						"project_id": str(completed_job.project_id),
+						"mode": "incremental",
+						"job_id": str(completed_job.job_id),
+						"raise_on_failure": True,
+					},
+					job_id=f"olap-sync-{completed_job.job_id}",
+					attempts=3,
+				)
+			else:
+				handle_olap_sync(
+					ctx,
+					{
+						"project_id": str(completed_job.project_id),
+						"mode": "incremental",
+						"job_id": str(completed_job.job_id),
+					},
+				)
+		except Exception as olap_err:
+			logger.warning(f"Post-inference OLAP sync trigger failed for job {completed_job.job_id}: {olap_err}")
 
 
 def handle_dataset_ingestion(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -406,9 +471,157 @@ def handle_insight_report(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str,
 			file_storage=ctx.storage,
 			model_version_repo=SqliteModelVersionRepository(session),
 			model_repo=SqliteModelRepository(session),
+			analytic_engine=_resolve_worker_analytic_engine(ctx),
 		)
 		result = getattr(service, _INSIGHT_OPERATIONS[operation])(**params)
 	if operation == "export":
 		file_bytes, filename, media_type = result
 		return {"content_base64": base64.b64encode(file_bytes).decode("ascii"), "filename": filename, "media_type": media_type}
 	return result
+
+
+def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
+	"""Synchronize DetectionJob facts into the configured external OLAP engine with 3-phase DB hygiene (INV-008, ISS-067)."""
+	project_id = UUID(str(data["project_id"]))
+	mode = str(data.get("mode") or "incremental").strip().lower()
+	if mode not in ("incremental", "full_rebuild"):
+		raise ValueError(f"Unsupported OLAP sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
+	job_id = UUID(str(data["job_id"])) if data.get("job_id") else None
+	raise_on_failure = bool(data.get("raise_on_failure", False))
+
+	engine = _resolve_worker_analytic_engine(ctx)
+	ok, reason = engine.is_available()
+	if not ok:
+		raise AnalyticEngineUnavailableError(reason or f"OLAP analytic engine '{engine.engine_id}' is not available.")
+
+	if not engine.requires_sync:
+		return OlapSyncResult(
+			project_id=str(project_id),
+			engine_id=engine.engine_id,
+			mode=mode,
+			requires_sync=False,
+		).to_dict()
+
+	# Phase 1: short DB session — validate project, pick target jobs, mark SYNCING, then CLOSE session before I/O
+	targeted: List[tuple[DetectionJob, int]] = []
+	with ctx.session_factory() as session:
+		project = SqliteProjectRepository(session).get_by_id(project_id)
+		if not project:
+			raise LookupError(f"Project '{project_id}' not found.")
+		proj_status = project.status.value if hasattr(project.status, "value") else str(project.status)
+		if proj_status == ProjectStatus.ARCHIVED.value:
+			raise ResourceConflictError(
+				f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể đồng bộ OLAP."
+			)
+
+		all_jobs = SqliteDetectionJobRepository(session).list_by_project(project_id)
+		completed_jobs = [
+			j for j in all_jobs
+			if (j.status.value if hasattr(j.status, "value") else str(j.status)) == DetectionJobStatus.COMPLETED.value
+			and bool(j.output_path)
+		]
+		sync_repo = SqlOlapSyncRepository(session)
+		existing_by_job = {
+			r.detection_job_id: r
+			for r in sync_repo.list_by_project(project_id, engine_id=engine.engine_id)
+		}
+
+		if job_id is not None:
+			matched = [j for j in completed_jobs if j.job_id == job_id]
+			if not matched:
+				raise LookupError(f"Completed DetectionJob '{job_id}' not found in project '{project_id}'.")
+			target_jobs = matched
+		elif mode == "full_rebuild":
+			target_jobs = completed_jobs
+		else:
+			target_jobs = []
+			for j in completed_jobs:
+				rec = existing_by_job.get(j.job_id)
+				if rec is None:
+					target_jobs.append(j)
+					continue
+				st = rec.status.value if hasattr(rec.status, "value") else str(rec.status)
+				if st != OlapSyncStatus.SYNCED.value or (rec.source_fingerprint and rec.source_fingerprint != str(j.output_path)):
+					target_jobs.append(j)
+
+		now = datetime.now(timezone.utc)
+		for j in target_jobs:
+			prev = existing_by_job.get(j.job_id)
+			attempts = 1 if (mode == "full_rebuild" and job_id is None) else ((prev.attempt_count if prev else 0) + 1)
+			sync_repo.upsert(OlapSyncRecord(
+				project_id=project_id,
+				engine_id=engine.engine_id,
+				detection_job_id=j.job_id,
+				status=OlapSyncStatus.SYNCING,
+				records_synced=prev.records_synced if prev else 0,
+				source_fingerprint=str(j.output_path or ""),
+				error_message=None,
+				attempt_count=attempts,
+				synced_at=prev.synced_at if prev else None,
+				updated_at=now,
+			))
+			targeted.append((j, attempts))
+		session.commit()
+
+	# Phase 2: NO DB session open — stream S3/storage facts & push to external OLAP engine
+	engine.ensure_schema()
+	if mode == "full_rebuild" and job_id is None:
+		engine.purge_project(project_id)
+
+	outcomes: List[tuple[DetectionJob, int, Optional[int], Optional[str]]] = []
+	for j, attempts in targeted:
+		try:
+			rows_synced = int(engine.sync_job_facts(j, ctx.storage))
+			outcomes.append((j, attempts, rows_synced, None))
+		except Exception as exc:
+			logger.warning(f"Worker OLAP sync failed for job {j.job_id} (engine={engine.engine_id}): {exc}")
+			outcomes.append((j, attempts, None, str(exc)))
+
+	# Phase 3: short DB session — persist final SYNCED / FAILED state
+	result = OlapSyncResult(
+		project_id=str(project_id),
+		engine_id=engine.engine_id,
+		mode=mode,
+		requires_sync=True,
+		jobs_targeted=len(targeted),
+	)
+	with ctx.session_factory() as session:
+		sync_repo = SqlOlapSyncRepository(session)
+		if mode == "full_rebuild" and job_id is None:
+			sync_repo.delete_by_project(project_id, engine_id=engine.engine_id)
+		for j, attempts, rows_synced, err_msg in outcomes:
+			done_at = datetime.now(timezone.utc)
+			if err_msg is None:
+				sync_repo.upsert(OlapSyncRecord(
+					project_id=project_id,
+					engine_id=engine.engine_id,
+					detection_job_id=j.job_id,
+					status=OlapSyncStatus.SYNCED,
+					records_synced=rows_synced or 0,
+					source_fingerprint=str(j.output_path or ""),
+					error_message=None,
+					attempt_count=attempts,
+					synced_at=done_at,
+					updated_at=done_at,
+				))
+				result.jobs_synced += 1
+				result.records_synced += rows_synced or 0
+			else:
+				sync_repo.upsert(OlapSyncRecord(
+					project_id=project_id,
+					engine_id=engine.engine_id,
+					detection_job_id=j.job_id,
+					status=OlapSyncStatus.FAILED,
+					records_synced=0,
+					source_fingerprint=str(j.output_path or ""),
+					error_message=err_msg,
+					attempt_count=attempts,
+					updated_at=done_at,
+				))
+				result.jobs_failed += 1
+				result.errors.append(f"{j.job_id}: {err_msg}")
+		session.commit()
+
+	if raise_on_failure and result.jobs_failed > 0:
+		raise RuntimeError(result.errors[0] if result.errors else "OLAP sync failed")
+	return result.to_dict()

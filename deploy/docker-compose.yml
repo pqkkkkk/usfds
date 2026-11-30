@@ -23,6 +23,15 @@ x-app-env: &app-env
   USFDS_BOOTSTRAP_ADMIN_USERNAME: ${USFDS_BOOTSTRAP_ADMIN_USERNAME:-admin}
   USFDS_BOOTSTRAP_ADMIN_PASSWORD: ${USFDS_BOOTSTRAP_ADMIN_PASSWORD:-change-me-admin-password}
   USFDS_CORS_ORIGINS: ${USFDS_CORS_ORIGINS:-http://localhost:5173}
+  USFDS_OLAP_ENGINE: ${USFDS_OLAP_ENGINE:-duckdb}
+  USFDS_CLICKHOUSE_HOST: ${USFDS_CLICKHOUSE_HOST:-}
+  USFDS_CLICKHOUSE_PORT: ${USFDS_CLICKHOUSE_PORT:-8123}
+  USFDS_CLICKHOUSE_USER: ${USFDS_CLICKHOUSE_USER:-default}
+  USFDS_CLICKHOUSE_PASSWORD: ${USFDS_CLICKHOUSE_PASSWORD:-}
+  USFDS_CLICKHOUSE_DATABASE: ${USFDS_CLICKHOUSE_DATABASE:-usfds}
+  USFDS_CLICKHOUSE_SECURE: ${USFDS_CLICKHOUSE_SECURE:-false}
+  USFDS_OLAP_SYNC_BATCH_SIZE: ${USFDS_OLAP_SYNC_BATCH_SIZE:-20000}
+  USFDS_OLAP_SYNC_AUTO: ${USFDS_OLAP_SYNC_AUTO:-true}
 
 services:
   postgres:
@@ -112,6 +121,28 @@ services:
     depends_on:
       - usfds-server
 
+  clickhouse:
+    # Optional external OLAP analytic engine (enable with: docker compose --profile clickhouse up -d)
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: usfds-clickhouse
+    profiles: ["clickhouse"]
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ${USFDS_CLICKHOUSE_DATABASE:-usfds}
+      CLICKHOUSE_USER: ${USFDS_CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${USFDS_CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "${USFDS_CLICKHOUSE_PORT:-8123}:8123"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   postgres_data:
   rustfs_data:
+  clickhouse_data:

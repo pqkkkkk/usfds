@@ -197,5 +197,43 @@ class Settings(BaseModel):
         description="Polling interval in seconds for in-server remote training poller",
     )
 
+    # Pluggable OLAP Analytic Engine (ISS-067)
+    olap_engine: str = Field(
+        default_factory=lambda: os.getenv("USFDS_OLAP_ENGINE", "duckdb").strip().lower(),
+        description="Active OLAP analytic engine ('duckdb' | 'clickhouse')",
+    )
+    clickhouse_host: str = Field(
+        default_factory=lambda: os.getenv("USFDS_CLICKHOUSE_HOST", "").strip(),
+        description="ClickHouse server hostname",
+    )
+    clickhouse_port: int = Field(
+        default_factory=lambda: int(os.getenv("USFDS_CLICKHOUSE_PORT", "8123")),
+        description="ClickHouse HTTP(S) port",
+    )
+    clickhouse_user: str = Field(
+        default_factory=lambda: os.getenv("USFDS_CLICKHOUSE_USER", "default"),
+        description="ClickHouse username",
+    )
+    clickhouse_password: str = Field(
+        default_factory=lambda: os.getenv("USFDS_CLICKHOUSE_PASSWORD", ""),
+        description="ClickHouse password",
+    )
+    clickhouse_database: str = Field(
+        default_factory=lambda: os.getenv("USFDS_CLICKHOUSE_DATABASE", "usfds"),
+        description="ClickHouse database name",
+    )
+    clickhouse_secure: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_CLICKHOUSE_SECURE", "false").lower() == "true",
+        description="Enable HTTPS/TLS when connecting to ClickHouse",
+    )
+    olap_sync_batch_size: int = Field(
+        default_factory=lambda: int(os.getenv("USFDS_OLAP_SYNC_BATCH_SIZE", "20000")),
+        description="Row batch size for streaming fact sync into external OLAP engines",
+    )
+    olap_sync_auto: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_OLAP_SYNC_AUTO", "true").lower() == "true",
+        description="Automatically trigger OLAP sync after DetectionJob completion when engine requires_sync",
+    )
+
 
 settings = Settings()

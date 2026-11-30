@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from usfds_core.domain.entities.enums import DetectionJobStatus, TrainingRunStatus
+from usfds_infra.analytics import ClickHouseConfig, build_analytic_engine_registry
 from usfds_infra.database import (
 	SqliteDetectionJobRepository,
 	SqliteTrainingRunRepository,
@@ -23,6 +24,7 @@ from usfds_infra.job_queue import (
 	JOB_DATASET_INGESTION,
 	JOB_FEATURE_ENGINEERING,
 	JOB_INSIGHT_REPORT,
+	JOB_OLAP_SYNC,
 	JOB_PLUGIN_DRY_RUN,
 	JOB_RULE_BACKTEST,
 	JOB_SCHEMA_MAPPING,
@@ -31,6 +33,7 @@ from usfds_infra.job_queue import (
 	QUEUE_BATCH_INFERENCE,
 	QUEUE_DATA_PIPELINE,
 	QUEUE_TRAINING,
+	BullMQJobQueue,
 	build_bullmq_opts,
 )
 from usfds_infra.storage.s3_storage import S3FileStorage
@@ -42,6 +45,7 @@ from usfds_worker.handlers import (
 	handle_dataset_ingestion,
 	handle_feature_engineering,
 	handle_insight_report,
+	handle_olap_sync,
 	handle_plugin_dry_run,
 	handle_rule_backtest,
 	handle_schema_mapping,
@@ -70,6 +74,7 @@ DATA_PIPELINE_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
 
 ANALYTICS_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
 	JOB_INSIGHT_REPORT: handle_insight_report,
+	JOB_OLAP_SYNC: handle_olap_sync,
 }
 
 _QUEUE_NAME_BY_KEY = {
@@ -228,15 +233,31 @@ async def _serve(settings: WorkerSettings) -> None:
 	from bullmq import Worker
 
 	engine = create_postgres_engine(settings.db_url)
+	storage = S3FileStorage(
+		bucket=settings.s3_bucket,
+		endpoint_url=settings.s3_endpoint_url,
+		access_key=settings.s3_access_key,
+		secret_key=settings.s3_secret_key,
+		region=settings.s3_region,
+	)
+	olap_registry = build_analytic_engine_registry(
+		file_storage=storage,
+		clickhouse_config=ClickHouseConfig(
+			host=settings.clickhouse_host,
+			port=settings.clickhouse_port,
+			username=settings.clickhouse_user,
+			password=settings.clickhouse_password,
+			database=settings.clickhouse_database,
+			secure=settings.clickhouse_secure,
+			batch_size=settings.olap_sync_batch_size,
+		),
+	)
 	ctx = WorkerContext(
 		session_factory=create_session_factory(engine),
-		storage=S3FileStorage(
-			bucket=settings.s3_bucket,
-			endpoint_url=settings.s3_endpoint_url,
-			access_key=settings.s3_access_key,
-			secret_key=settings.s3_secret_key,
-			region=settings.s3_region,
-		),
+		storage=storage,
+		analytic_engine=olap_registry.resolve(settings.olap_engine),
+		job_queue=BullMQJobQueue(settings.db_url, schema=settings.bullmq_schema),
+		olap_sync_auto=settings.olap_sync_auto,
 	)
 	opts = {
 		**build_bullmq_opts(settings.db_url, settings.bullmq_schema),

@@ -28,6 +28,10 @@ def server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 		"storage_backend": "local",
 		"dispatch_backend": "sync",
 		"auth_mode": "local_auto",
+		"olap_engine": "duckdb",
+		"clickhouse_host": "",
+		"clickhouse_password": "",
+		"olap_sync_auto": True,
 	}
 	for name, value in overrides.items():
 		monkeypatch.setattr(settings, name, value)
@@ -51,8 +55,16 @@ def client_queue_mode(server_settings, monkeypatch: pytest.MonkeyPatch):
 
 	monkeypatch.setattr(server_settings, "dispatch_backend", "queue")
 	with TestClient(app) as test_client:
+		from usfds_server.providers.insight import get_active_analytic_engine
+
 		queue = InlineJobQueue(
-			lambda: WorkerContext(session_factory=dependencies._session_factory, storage=dependencies.get_storage())
+			lambda: WorkerContext(
+				session_factory=dependencies._session_factory,
+				storage=dependencies.get_storage(),
+				analytic_engine=get_active_analytic_engine(storage=dependencies.get_storage()),
+				job_queue=queue,
+				olap_sync_auto=server_settings.olap_sync_auto,
+			)
 		)
 		dependencies._job_queue = queue
 		test_client.job_queue = queue

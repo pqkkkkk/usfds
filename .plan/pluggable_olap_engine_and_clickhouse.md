@@ -223,11 +223,11 @@ The agent ticks items as it works. This is the task's only to-do list.
   - [x] [infra] Tạo `usfds_infra/analytics/{fact_normalizer,duckdb_engine,clickhouse_engine,factory}.py` (0 pandas; lazy import `clickhouse_connect`) và thêm `JOB_OLAP_SYNC` vào `bullmq_queue.py`.
   - [x] [docs] Cập nhật `docs/arch/04-data-model-erd.md` (§6 thêm `olap_sync_state`) để pass `INV-015` ERD parity.
   - [x] [verify] `./scripts/test.sh core infra`
-- [ ] **M3 — Server DI, Router Endpoints, Worker Handler & Config** (`usfds-server`, `usfds-worker`, `deploy`): cấu hình `.env`, auto-sync sau inference và API `/engine-status` + `/sync`.
-  - [ ] [tests] Viết test M3 trong §5 (`test_insight_report_api.py`, `test_worker_guards.py`).
-  - [ ] [server] Cập nhật `config.py`, `providers/repos.py`, `providers/insight.py`, `providers/detection.py`, `routers/insight_report_router.py`, `schemas/insight_report_api_schemas.py`.
-  - [ ] [worker] Cập nhật `usfds-worker/config.py`, `handlers.py` (`handle_insight_report`, `handle_olap_sync`, `handle_batch_inference`), `main.py` (đăng ký `JOB_OLAP_SYNC`), và `deploy/.env.example`.
-  - [ ] [verify] `./scripts/test.sh core infra server worker`
+- [x] **M3 — Server DI, Router Endpoints, Worker Handler & Config** (`usfds-server`, `usfds-worker`, `deploy`): cấu hình `.env`, auto-sync sau inference và API `/engine-status` + `/sync`.
+  - [x] [tests] Viết test M3 trong §5 (`test_insight_report_api.py`, `test_worker_guards.py`).
+  - [x] [server] Cập nhật `config.py`, `providers/repos.py`, `providers/insight.py`, `providers/detection.py`, `routers/insight_report_router.py`, `schemas/insight_report_api_schemas.py`.
+  - [x] [worker] Cập nhật `usfds-worker/config.py`, `handlers.py` (`handle_insight_report`, `handle_olap_sync`, `handle_batch_inference`), `main.py` (đăng ký `JOB_OLAP_SYNC`), và `deploy/.env.example`.
+  - [x] [verify] `./scripts/test.sh core infra server worker`
 - [ ] **M4 — Web UI Engine Status & Sync Trigger + Arch Doc Sync** (`usfds-web`, `docs/arch/`): hiển thị badge OLAP engine & nút đồng bộ trên `InsightReportModule`.
   - [ ] [tests] Viết test M4 trong §5 (`InsightReportTabs.test.tsx`).
   - [ ] [web] Cập nhật `types/insightReport.ts`, `api/insightReportApi.ts`, tạo hook `hooks/useInsightEngineStatus.ts` (`INV-014`), cập nhật `components/modules/InsightReportModule.tsx`.
@@ -237,6 +237,7 @@ The agent ticks items as it works. This is the task's only to-do list.
 Checkpoint log:
 - 26-11-30 M1: `./scripts/test.sh core` — `250 passed, 15 skipped in 32.35s` (PASS). No deviations.
 - 26-11-30 M2: `./scripts/test.sh core infra` — `core: 250 passed, 15 skipped in 21.05s`; `infra: 66 passed in 7.85s` (PASS). Alembic revision `1d0502372a8c` (down_revision `b536d6069bc6`). Fixed `test_migrations.py` downgrade target to explicit `f56bffce222f` instead of `-1`.
+- 26-11-30 M3: `./scripts/test.sh core infra server worker` — `core: 250 passed, 15 skipped`; `infra: 66 passed`; `server: 80 passed`; `worker: 15 passed` (PASS). Added optional `clickhouse` profile service in `deploy/docker-compose.yml`.
 
 ## 7. Review hotspots (filled in after implementation)
 - (sẽ điền sau khi triển khai)

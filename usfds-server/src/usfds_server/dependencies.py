@@ -188,6 +188,7 @@ from usfds_server.providers.repos import (  # noqa: E402
 	get_feature_set_repo,
 	get_model_repo,
 	get_model_version_repo,
+	get_olap_sync_repo,
 	get_project_repo,
 	get_rule_repo,
 	get_rule_version_repo,
@@ -200,7 +201,12 @@ from usfds_server.providers.data import get_data_management_service, get_system_
 from usfds_server.providers.rule import get_rule_executor, get_rule_manager  # noqa: E402
 from usfds_server.providers.training import get_training_service  # noqa: E402
 from usfds_server.providers.detection import get_inference_service  # noqa: E402
-from usfds_server.providers.insight import get_insight_report_service  # noqa: E402
+from usfds_server.providers.insight import (  # noqa: E402
+	get_active_analytic_engine,
+	get_analytic_engine_registry,
+	get_insight_report_service,
+	get_olap_sync_service,
+)
 from usfds_server.providers.auth import (  # noqa: E402
 	get_actor_context,
 	get_auth_service,
@@ -232,6 +238,10 @@ __all__ = [
 	"get_training_service",
 	"get_inference_service",
 	"get_insight_report_service",
+	"get_olap_sync_repo",
+	"get_olap_sync_service",
+	"get_active_analytic_engine",
+	"get_analytic_engine_registry",
 	"get_system_metadata_repo",
 	"get_system_metadata_service",
 ]
