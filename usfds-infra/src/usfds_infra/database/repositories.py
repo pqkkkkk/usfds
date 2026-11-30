@@ -20,6 +20,7 @@ from usfds_infra.database.repos.auth import (
 )
 from usfds_infra.database.repos.system_metadata import SqlSystemColumnMetadataRepository
 from usfds_infra.database.repos.feature import SqlFeatureRepository, SqlFeatureSetRepository
+from usfds_infra.database.repos.custom_report import SqlCustomReportRepository
 
 __all__ = [
 	"SqliteProjectRepository",
@@ -39,4 +40,5 @@ __all__ = [
 	"SqlSystemColumnMetadataRepository",
 	"SqlFeatureRepository",
 	"SqlFeatureSetRepository",
+	"SqlCustomReportRepository",
 ]

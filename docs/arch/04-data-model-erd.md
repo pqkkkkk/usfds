@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). -->
+<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added `custom_reports` (module 6, ISS-069). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -225,4 +225,17 @@ erDiagram
 
 ## 6. Insight & warehouse — [module 6](modules/insight-and-warehouse.md)
 
-No OLTP tables. The warehouse is Parquet files (`C5`) read by DuckDB; it joins `fraud_cases` (module 5) for ground truth.
+The warehouse itself is Parquet files (`C5`) read by DuckDB; it joins `fraud_cases` (module 5) for ground truth. The only OLTP table of this module is `custom_reports`: saved user-built report configurations (JSON spec over the governed measure / dimension catalog). <!-- [26-11-30] ISS-069 -->
+
+```mermaid
+erDiagram
+    projects ||--o{ custom_reports : "project_id (CASCADE)"
+    users ||--o{ custom_reports : "owner_id (RESTRICT)"
+
+    custom_reports {
+        string custom_report_id PK
+        string project_id FK "UQ(project_id, name)"
+        string owner_id FK
+        json spec "validated against the catalog, spec_version"
+    }
+```

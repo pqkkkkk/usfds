@@ -3,6 +3,7 @@ from usfds_infra.database.case_models import AuditLogModel, CaseModel, EntityBla
 from usfds_infra.database.case_repositories import SqliteAuditRepository, SqliteBlacklistRepository, SqliteCaseRepository
 from usfds_infra.database.engine import create_postgres_engine, create_sqlite_engine, to_psycopg_conninfo
 from usfds_infra.database.models import (
+	CustomReportModel,
 	DatasetArtifactFeatureModel,
 	DatasetArtifactFeatureSetModel,
 	DatasetArtifactModel,
@@ -29,6 +30,7 @@ from usfds_infra.database.models import (
 	UserSessionModel,
 )
 from usfds_infra.database.repositories import (
+	SqlCustomReportRepository,
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
 	SqlPermissionRepository,
@@ -107,4 +109,6 @@ __all__ = [
 	"DatasetArtifactFeatureModel",
 	"SqlFeatureRepository",
 	"SqlFeatureSetRepository",
+	"CustomReportModel",
+	"SqlCustomReportRepository",
 ]

@@ -466,6 +466,19 @@ class DuckDBInsightEngine:
 #
 # 		return pd.DataFrame(rows)
 
+	def execute_custom_query(self, sql: str, params: list[str]) -> tuple[list[str], list[tuple[Any, ...]]]:
+		"""Runs a query compiled by the custom report semantic layer (ISS-069); returns column names and raw rows.
+
+		Floats that are not finite become `None` (no NaN / Infinity in JSON payloads, INV-013).
+		"""
+		cursor = self.conn.execute(sql, params)
+		names = [col[0] for col in cursor.description]
+		rows = [
+			tuple(None if isinstance(v, float) and not math.isfinite(v) else v for v in row)
+			for row in cursor.fetchall()
+		]
+		return names, rows
+
 	def _has_full_ground_truth(self, gross_count: int, flagged_count: int, unflagged_known_count: int) -> bool:
 		if self.label_source == "VERIFIED_ONLY":
 			return False
