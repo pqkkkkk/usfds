@@ -221,11 +221,11 @@ The agent ticks items as it works. This is the task's only to-do list.
   - [x] [infra] Tạo `usfds_infra/graph/{fact_source,ladybug_engine,apache_age_engine,factory}.py` (0 pandas) và thêm `JOB_GRAPH_SYNC` vào `bullmq_queue.py`.
   - [x] [docs] Cập nhật `docs/arch/04-data-model-erd.md` (bảng `graph_sync_state`) để đạt `INV-015` ERD parity.
   - [x] [verify] `./scripts/test.sh core infra`
-- [ ] **M3 — Server DI, Router Endpoints, Worker Handler & Config** (`usfds-server`, `usfds-worker`, `deploy`): đấu nối chọn engine qua `.env`, auto-sync sau inference và API `/engine-status` + `/sync`.
-  - [ ] [tests] Viết các test M3 trong §5 (`test_network_graph_api.py`, `test_worker_guards.py`).
-  - [ ] [server] Cập nhật `config.py`, `providers/repos.py`, tạo `providers/graph.py`, gắn hook vào `providers/detection.py`, cập nhật `network_graph_router.py` & `network_graph_schemas.py`.
-  - [ ] [worker] Cập nhật `usfds-worker/config.py`, thêm `handle_graph_sync` (3-phase DB hygiene) vào `handlers.py`, đăng ký `JOB_GRAPH_SYNC` trong `main.py`, cập nhật `deploy/.env.example`.
-  - [ ] [verify] `./scripts/test.sh core infra server worker`
+- [x] **M3 — Server DI, Router Endpoints, Worker Handler & Config** (`usfds-server`, `usfds-worker`, `deploy`): đấu nối chọn engine qua `.env`, auto-sync sau inference và API `/engine-status` + `/sync`.
+  - [x] [tests] Viết các test M3 trong §5 (`test_network_graph_api.py`, `test_worker_guards.py`).
+  - [x] [server] Cập nhật `config.py`, `providers/repos.py`, tạo `providers/graph.py`, gắn hook vào `providers/detection.py`, cập nhật `network_graph_router.py` & `network_graph_schemas.py`.
+  - [x] [worker] Cập nhật `usfds-worker/config.py`, thêm `handle_graph_sync` (3-phase DB hygiene) vào `handlers.py`, đăng ký `JOB_GRAPH_SYNC` trong `main.py`, cập nhật `deploy/.env.example`.
+  - [x] [verify] `./scripts/test.sh core infra server worker`
 - [ ] **M4 — Web UI Engine Status & Sync Trigger + Arch Doc Sync** (`usfds-web`, `docs/arch/`): hiển thị engine & trạng thái sync trên `NetworkGraphExplorer`, đồng bộ tài liệu kiến trúc.
   - [ ] [tests] Viết test M4 trong §5 (`NetworkGraphExplorer.test.tsx`).
   - [ ] [web] Cập nhật `types/investigation.ts`, `api/investigationApi.ts`, `hooks/useNetworkGraph.ts`, `components/modules/investigation/NetworkGraphExplorer.tsx`.
@@ -235,6 +235,7 @@ The agent ticks items as it works. This is the task's only to-do list.
 Checkpoint log:
 - [26-11-30] M1: PASS core (`247 passed, 15 skipped`), removed `network_graph.py` from `CORE_ENGINE_IMPORT_ALLOWLIST` & `PANDAS_IMPORT_ALLOWLIST`; deviations: none.
 - [26-11-30] M2: PASS core (`247 passed, 15 skipped`) + infra (`67 passed`), Alembic revision `d43ede460388` (down_revision `b536d6069bc6`), updated `docs/arch/04-data-model-erd.md` (`graph_sync_state`); deviations: adjusted `test_alembic_archive_columns_upgrade_downgrade_and_pg_sql` downgrade target from `-1` to `f56bffce222f`.
+- [26-11-30] M3: PASS core (`247 passed, 15 skipped`) + infra (`67 passed`) + server (`80 passed`) + worker (`15 passed`), wired `GET /api/v1/network/engine-status`, `POST /api/v1/network/sync`, `JOB_GRAPH_SYNC` 3-phase worker handler, and non-blocking post-inference sync trigger; deviations: none.
 
 ## 7. Review hotspots (filled in after implementation)
 - (sẽ điền sau khi triển khai)

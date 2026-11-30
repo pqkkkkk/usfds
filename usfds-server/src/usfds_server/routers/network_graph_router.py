@@ -1,5 +1,4 @@
-"""Read-only REST API for Fraud Network Graph Link Analysis (ISS-041 / SUC-19)."""
-import threading
+"""REST API for Fraud Network Graph Link Analysis & Pluggable Graph Sync (ISS-041 / ISS-066 / SUC-19)."""
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -7,13 +6,17 @@ from sqlalchemy.orm import Session
 
 from usfds_core.domain.entities.auth import ActorContext
 from usfds_core.domain.entities.case import OPEN_STATUSES, BlacklistEntityType, CaseStatus
+from usfds_core.domain.entities.enums import ProjectStatus
 from usfds_core.services.auth.authz_service import AuthzService
-from usfds_core.services.investigation.network_graph import (
-	LadybugNetworkGraphService,
-	LiveRiskOverlay,
+from usfds_core.services.investigation.graph_ports import (
+	GraphEngineUnavailableError,
+	IGraphFactSource,
 )
-from usfds_core.services.warehouse.project_warehouse import ProjectWarehouse
-from usfds_core.storage.base_storage import IFileStorage
+from usfds_core.services.investigation.graph_sync_service import GraphSyncService, filter_completed_jobs
+from usfds_core.services.investigation.network_graph import (
+	LiveRiskOverlay,
+	NetworkGraphService,
+)
 from usfds_infra.database import (
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
@@ -23,41 +26,19 @@ from usfds_infra.database.case_repositories import (
 	SqliteBlacklistRepository,
 	SqliteCaseRepository,
 )
+from usfds_infra.job_queue import JOB_GRAPH_SYNC, QUEUE_ANALYTICS
 from usfds_server.config import settings
-from usfds_server.dependencies import get_actor_context, get_authz_service, get_db, get_storage
+from usfds_server.dependencies import get_actor_context, get_authz_service, get_db, get_job_queue
+from usfds_server.providers.graph import (
+	get_graph_fact_source,
+	get_graph_sync_service,
+	get_network_graph_service,
+)
 from usfds_server.routers.investigation_router import _project
 from usfds_server.schemas.base_response import ApiResponse
-from usfds_server.schemas.network_graph_schemas import ExpandNodeRequest
+from usfds_server.schemas.network_graph_schemas import ExpandNodeRequest, SyncNetworkGraphRequest
 
 router = APIRouter(prefix="/api/v1/network", tags=["Network Graph"])
-
-_GRAPH_SERVICE_LOCK = threading.Lock()
-_GRAPH_SERVICE: LadybugNetworkGraphService | None = None
-_GRAPH_SERVICE_KEY: tuple[str, str, int, int, int, int] | None = None
-
-
-def _get_graph_service(storage: IFileStorage) -> LadybugNetworkGraphService:
-	global _GRAPH_SERVICE, _GRAPH_SERVICE_KEY
-	storage_loc = str(getattr(storage, "base_dir", getattr(storage, "bucket", id(storage))))
-	key = (
-		type(storage).__name__,
-		storage_loc,
-		settings.graph_cache_max_entries,
-		settings.graph_cache_ttl_seconds,
-		settings.graph_buffer_pool_mb,
-		settings.graph_super_node_degree,
-	)
-	with _GRAPH_SERVICE_LOCK:
-		if _GRAPH_SERVICE is None or _GRAPH_SERVICE_KEY != key:
-			_GRAPH_SERVICE = LadybugNetworkGraphService(
-				file_storage=storage,
-				cache_max_entries=settings.graph_cache_max_entries,
-				cache_ttl_seconds=settings.graph_cache_ttl_seconds,
-				buffer_pool_mb=settings.graph_buffer_pool_mb,
-				super_node_degree_threshold=settings.graph_super_node_degree,
-			)
-			_GRAPH_SERVICE_KEY = key
-		return _GRAPH_SERVICE
 
 
 def _load_overlay(session: Session, project_id: UUID) -> LiveRiskOverlay:
@@ -90,14 +71,16 @@ def _load_overlay(session: Session, project_id: UUID) -> LiveRiskOverlay:
 	)
 
 
-def _resolve_sources(session: Session, storage: IFileStorage, project_id: UUID, case_id: UUID | None) -> tuple[list, str | None]:
+def _resolve_sources(
+	session: Session,
+	fact_source: IGraphFactSource,
+	project_id: UUID,
+	case_id: UUID | None,
+) -> tuple[list, str | None]:
 	jobs = SqliteDetectionJobRepository(session).list_by_project(project_id)
-	completed_jobs = [
-		job for job in jobs
-		if (job.status.value if hasattr(job.status, "value") else str(job.status)) == "COMPLETED" and job.output_path
-	]
+	completed_jobs = filter_completed_jobs(jobs)
 	if completed_jobs:
-		ProjectWarehouse(storage).sync_missing_jobs(completed_jobs)
+		fact_source.sync_missing_jobs(completed_jobs)
 		return completed_jobs, None
 
 	if case_id is not None:
@@ -113,6 +96,108 @@ def _resolve_sources(session: Session, storage: IFileStorage, project_id: UUID, 
 	return [], None
 
 
+@router.get("/engine-status", response_model=ApiResponse[dict])
+def get_network_engine_status(
+	project_id: UUID,
+	session: Session = Depends(get_db),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	sync_service: GraphSyncService = Depends(get_graph_sync_service),
+):
+	authz.require_project_permission(actor, "case:read", project_id)
+	_project(session, project_id)
+	jobs = SqliteDetectionJobRepository(session).list_by_project(project_id)
+	return ApiResponse.ok(sync_service.get_engine_status(project_id, jobs))
+
+
+@router.post("/sync", response_model=ApiResponse[dict])
+def sync_network_graph(
+	request: SyncNetworkGraphRequest,
+	session: Session = Depends(get_db),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	sync_service: GraphSyncService = Depends(get_graph_sync_service),
+):
+	authz.require_project_permission(actor, "case:create", request.project_id)
+	project = _project(session, request.project_id)
+	project_status = project.status.value if hasattr(project.status, "value") else str(project.status)
+	if project_status == ProjectStatus.ARCHIVED.value:
+		raise HTTPException(409, "Dự án đã lưu trữ (ARCHIVED), không thể đồng bộ đồ thị.")
+
+	ok, reason = sync_service.engine.is_available()
+	if not ok:
+		raise HTTPException(503, reason or f"Graph engine '{sync_service.engine.engine_id}' is unavailable.")
+
+	jobs = SqliteDetectionJobRepository(session).list_by_project(request.project_id)
+	if not sync_service.engine.requires_sync:
+		return ApiResponse.ok(
+			sync_service.sync_project(
+				request.project_id,
+				jobs,
+				mode=request.mode,
+				job_id=request.job_id,
+			)
+		)
+
+	if settings.dispatch_backend == "queue":
+		completed = filter_completed_jobs(jobs)
+		try:
+			targets = sync_service.select_target_jobs(
+				request.project_id,
+				completed,
+				mode=request.mode,
+				job_id=request.job_id,
+			)
+		except LookupError as error:
+			raise HTTPException(404, str(error)) from error
+		except ValueError as error:
+			raise HTTPException(400, str(error)) from error
+
+		for target in targets:
+			sync_service.mark_pending(request.project_id, target.job_id)
+		session.commit()
+
+		queue = get_job_queue()
+		job_key = str(request.job_id) if request.job_id else "all"
+		queue.enqueue(
+			QUEUE_ANALYTICS,
+			JOB_GRAPH_SYNC,
+			{
+				"project_id": str(request.project_id),
+				"mode": request.mode,
+				"job_id": str(request.job_id) if request.job_id else None,
+				"engine_id": sync_service.engine.engine_id,
+			},
+			job_id=f"graph-sync:{request.project_id}:{sync_service.engine.engine_id}:{request.mode}:{job_key}",
+			attempts=3,
+		)
+		return ApiResponse.ok({
+			"engine_id": sync_service.engine.engine_id,
+			"mode": request.mode,
+			"queued": True,
+			"skipped": False,
+			"synced_jobs": 0,
+			"nodes_synced": 0,
+			"edges_synced": 0,
+			"message": "Đã đưa tác vụ đồng bộ đồ thị vào hàng đợi xử lý nền.",
+		})
+
+	try:
+		result = sync_service.sync_project(
+			request.project_id,
+			jobs,
+			mode=request.mode,
+			job_id=request.job_id,
+		)
+		return ApiResponse.ok(result)
+	except GraphEngineUnavailableError as error:
+		raise HTTPException(503, str(error)) from error
+	except LookupError as error:
+		raise HTTPException(404, str(error)) from error
+	except ValueError as error:
+		raise HTTPException(400, str(error)) from error
+
+
 @router.get("/hubs", response_model=ApiResponse[dict])
 def list_network_hubs(
 	project_id: UUID,
@@ -120,18 +205,22 @@ def list_network_hubs(
 	limit: int = Query(20, ge=1, le=100),
 	case_id: UUID | None = None,
 	session: Session = Depends(get_db),
-	storage: IFileStorage = Depends(get_storage),
+	fact_source: IGraphFactSource = Depends(get_graph_fact_source),
+	graph_service: NetworkGraphService = Depends(get_network_graph_service),
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 ):
 	authz.require_project_permission(actor, "case:read", project_id)
 	_project(session, project_id)
-	jobs, artifact_path = _resolve_sources(session, storage, project_id, case_id)
+	jobs, artifact_path = _resolve_sources(session, fact_source, project_id, case_id)
 	overlay = _load_overlay(session, project_id)
-	result = _get_graph_service(storage).list_hubs(
-		project_id, jobs, overlay=overlay, days=days, limit=limit, artifact_path=artifact_path,
-	)
-	return ApiResponse.ok(result)
+	try:
+		result = graph_service.list_hubs(
+			project_id, jobs, overlay=overlay, days=days, limit=limit, artifact_path=artifact_path,
+		)
+		return ApiResponse.ok(result)
+	except GraphEngineUnavailableError as error:
+		raise HTTPException(503, str(error)) from error
 
 
 @router.get("/subgraph", response_model=ApiResponse[dict])
@@ -145,16 +234,17 @@ def get_network_subgraph(
 	hide_super_nodes: bool = False,
 	case_id: UUID | None = None,
 	session: Session = Depends(get_db),
-	storage: IFileStorage = Depends(get_storage),
+	fact_source: IGraphFactSource = Depends(get_graph_fact_source),
+	graph_service: NetworkGraphService = Depends(get_network_graph_service),
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 ):
 	authz.require_project_permission(actor, "case:read", project_id)
 	_project(session, project_id)
-	jobs, artifact_path = _resolve_sources(session, storage, project_id, case_id)
+	jobs, artifact_path = _resolve_sources(session, fact_source, project_id, case_id)
 	overlay = _load_overlay(session, project_id)
 	try:
-		result = _get_graph_service(storage).get_subgraph(
+		result = graph_service.get_subgraph(
 			project_id,
 			jobs,
 			seed_type.value,
@@ -167,6 +257,8 @@ def get_network_subgraph(
 			artifact_path=artifact_path,
 		)
 		return ApiResponse.ok(result)
+	except GraphEngineUnavailableError as error:
+		raise HTTPException(503, str(error)) from error
 	except ValueError as error:
 		raise HTTPException(400, str(error)) from error
 
@@ -175,16 +267,17 @@ def get_network_subgraph(
 def expand_network_node(
 	request: ExpandNodeRequest,
 	session: Session = Depends(get_db),
-	storage: IFileStorage = Depends(get_storage),
+	fact_source: IGraphFactSource = Depends(get_graph_fact_source),
+	graph_service: NetworkGraphService = Depends(get_network_graph_service),
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 ):
 	authz.require_project_permission(actor, "case:read", request.project_id)
 	_project(session, request.project_id)
-	jobs, artifact_path = _resolve_sources(session, storage, request.project_id, request.case_id)
+	jobs, artifact_path = _resolve_sources(session, fact_source, request.project_id, request.case_id)
 	overlay = _load_overlay(session, request.project_id)
 	try:
-		result = _get_graph_service(storage).expand_node(
+		result = graph_service.expand_node(
 			request.project_id,
 			jobs,
 			request.entity_type.value,
@@ -197,6 +290,8 @@ def expand_network_node(
 			artifact_path=artifact_path,
 		)
 		return ApiResponse.ok(result)
+	except GraphEngineUnavailableError as error:
+		raise HTTPException(503, str(error)) from error
 	except ValueError as error:
 		raise HTTPException(400, str(error)) from error
 
@@ -211,16 +306,17 @@ def get_network_edge_transactions(
 	limit: int = Query(100, ge=1, le=500),
 	case_id: UUID | None = None,
 	session: Session = Depends(get_db),
-	storage: IFileStorage = Depends(get_storage),
+	fact_source: IGraphFactSource = Depends(get_graph_fact_source),
+	graph_service: NetworkGraphService = Depends(get_network_graph_service),
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 ):
 	authz.require_project_permission(actor, "case:read", project_id)
 	_project(session, project_id)
-	jobs, artifact_path = _resolve_sources(session, storage, project_id, case_id)
+	jobs, artifact_path = _resolve_sources(session, fact_source, project_id, case_id)
 	overlay = _load_overlay(session, project_id)
 	try:
-		result = _get_graph_service(storage).get_edge_transactions(
+		result = graph_service.get_edge_transactions(
 			project_id,
 			jobs,
 			user_id,

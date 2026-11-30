@@ -253,3 +253,269 @@ def test_network_and_bulk_api_project_isolation_and_archived_guard(server_settin
 		arch_res = test_client.get("/api/v1/network/hubs", params={"project_id": str(p_arch_id)}, headers=admin_headers)
 		assert arch_res.status_code == 200, arch_res.text
 		assert arch_res.json()["data"]["available"] is True
+
+
+def test_network_engine_status_and_sync_api_rbac_and_503(server_settings, monkeypatch):
+	"""ISS-066 / INV-001..004,011: /engine-status and /sync enforce RBAC, block ARCHIVED (409), return 503 when configured engine is unavailable, and never leak secrets."""
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+	with TestClient(app) as test_client:
+		# 1. Unauthenticated -> 401
+		dummy_pid = str(uuid4())
+		assert test_client.get("/api/v1/network/engine-status", params={"project_id": dummy_pid}).status_code == 401
+		assert test_client.post("/api/v1/network/sync", json={"project_id": dummy_pid, "mode": "incremental"}).status_code == 401
+
+		admin_token = test_client.post(
+			"/api/v1/auth/login",
+			json={"username": "admin", "password": "AdminPass123!"},
+		).json()["data"]["access_token"]
+		admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+		p_active = test_client.post("/api/v1/projects", json={"project_name": "Engine Active"}, headers=admin_headers).json()["data"]["project_id"]
+
+		from usfds_server import dependencies
+		with dependencies._session_factory() as session:
+			admin_id = SqlUserRepository(session).get_by_username("admin").user_id
+			p_arch_id = uuid4()
+			_seed_network_project(session, get_storage(), admin_id, p_arch_id, name="Engine Archived", status=ProjectStatus.ARCHIVED)
+			session.commit()
+
+		# Create custom read-only role (has case:read, NO case:create) and assign to net_viewer on p_active
+		u_res = test_client.post(
+			"/api/v1/users",
+			json={"username": "net_viewer", "email": "net_viewer@usfds.local", "password": "UserPass123!"},
+			headers=admin_headers,
+		)
+		assert u_res.status_code == 201
+		viewer_id = u_res.json()["data"]["user_id"]
+		role_res = test_client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "net_case_reader",
+				"display_name": "Network Case Reader",
+				"scope": "PROJECT",
+				"grants": [{"permission_code": "case:read", "grant_scope": "PROJECT"}],
+			},
+			headers=admin_headers,
+		)
+		assert role_res.status_code == 201, role_res.text
+		viewer_role = role_res.json()["data"]
+		test_client.post(
+			f"/api/v1/projects/{p_active}/members/{viewer_id}/roles",
+			json={"role_id": viewer_role["role_id"]},
+			headers=admin_headers,
+		)
+		viewer_token = test_client.post(
+			"/api/v1/auth/login",
+			json={"username": "net_viewer", "password": "UserPass123!"},
+		).json()["data"]["access_token"]
+		viewer_headers = {"Authorization": f"Bearer {viewer_token}"}
+
+		# 2. Default ladybug engine: viewer can read engine-status (200), cannot trigger sync (403)
+		st_res = test_client.get("/api/v1/network/engine-status", params={"project_id": p_active}, headers=viewer_headers)
+		assert st_res.status_code == 200, st_res.text
+		st_data = st_res.json()["data"]
+		assert st_data["engine_id"] == "ladybug"
+		assert st_data["requires_sync"] is False
+		assert st_data["available"] is True
+
+		sync_forbidden = test_client.post(
+			"/api/v1/network/sync",
+			json={"project_id": p_active, "mode": "incremental"},
+			headers=viewer_headers,
+		)
+		assert sync_forbidden.status_code == 403
+
+		# 3. ARCHIVED project blocks POST /sync with 409 Conflict (INV-011)
+		sync_archived = test_client.post(
+			"/api/v1/network/sync",
+			json={"project_id": str(p_arch_id), "mode": "incremental"},
+			headers=admin_headers,
+		)
+		assert sync_archived.status_code == 409
+
+		# 4. Configured apache_age without Postgres URL (SQLite desktop) -> engine-status reports available=False, queries & sync return 503, no secret leak
+		monkeypatch.setattr(server_settings, "graph_engine", "apache_age")
+		monkeypatch.setattr(server_settings, "age_db_url", None)
+		monkeypatch.setattr(server_settings, "db_url", None)
+
+		age_status = test_client.get("/api/v1/network/engine-status", params={"project_id": p_active}, headers=admin_headers)
+		assert age_status.status_code == 200, age_status.text
+		age_data = age_status.json()["data"]
+		assert age_data["engine_id"] == "apache_age"
+		assert age_data["requires_sync"] is True
+		assert age_data["available"] is False
+		assert age_data["unavailable_reason"]
+
+		assert test_client.get("/api/v1/network/hubs", params={"project_id": p_active}, headers=admin_headers).status_code == 503
+		assert test_client.post(
+			"/api/v1/network/sync",
+			json={"project_id": p_active, "mode": "incremental"},
+			headers=admin_headers,
+		).status_code == 503
+
+		# Even when age_db_url has a password and fails to connect, response must NEVER leak credentials
+		monkeypatch.setattr(server_settings, "age_db_url", "postgresql://usfds:top_secret_pw_99@127.0.0.1:1/usfds")
+		bad_status = test_client.get("/api/v1/network/engine-status", params={"project_id": p_active}, headers=admin_headers)
+		assert bad_status.status_code == 200
+		assert "top_secret_pw_99" not in bad_status.text
+
+
+def test_detection_completion_triggers_non_blocking_graph_sync_in_queue_mode(client_queue_mode, server_settings, monkeypatch):
+	"""ISS-066 / INV-008: Completing a DetectionJob in queue mode enqueues JOB_GRAPH_SYNC on QUEUE_ANALYTICS; sync errors never fail DetectionJob."""
+	from usfds_core.services.investigation.graph_ports import (
+		GraphEngineStatus,
+		GraphSnapshotInfo,
+		GraphSyncStats,
+		IGraphEngineProvider,
+	)
+	from usfds_infra.database import SqlGraphSyncRepository
+	from usfds_infra.job_queue import JOB_GRAPH_SYNC, QUEUE_ANALYTICS
+	from usfds_server import dependencies
+	from usfds_worker.handlers import WorkerContext, handle_batch_inference
+	from usfds_worker.testing import InlineJobQueue
+
+	class _FakeExternalEngine(IGraphEngineProvider):
+		def __init__(self, should_fail: bool = False):
+			self.should_fail = should_fail
+			self.batches = []
+
+		@property
+		def engine_id(self) -> str:
+			return "apache_age"
+
+		@property
+		def display_name(self) -> str:
+			return "PostgreSQL Apache AGE"
+
+		@property
+		def requires_sync(self) -> bool:
+			return True
+
+		def is_available(self):
+			return True, None
+
+		def health_check(self):
+			return GraphEngineStatus(
+				engine_id="apache_age",
+				display_name="PostgreSQL Apache AGE",
+				requires_sync=True,
+				available=True,
+				graph_name="usfds_graph",
+			)
+
+		def ensure_schema(self):
+			return None
+
+		def sync_batch(self, batch):
+			if self.should_fail:
+				raise ConnectionError("Simulated AGE network outage")
+			self.batches.append(batch)
+			return GraphSyncStats(nodes_synced=batch.total_nodes, edges_synced=batch.total_edges)
+
+		def purge_project(self, project_id):
+			return None
+
+		def prepare_query(self, ctx):
+			return GraphSnapshotInfo(available=True, total_nodes=1, total_edges=1)
+
+		def query_hub_candidates(self, ctx, limit):
+			return []
+
+		def query_node(self, ctx, entity_type, entity_value):
+			return None
+
+		def query_1hop_from_user(self, ctx, user_id, allowed_types):
+			return [], []
+
+		def query_1hop_from_secondary(self, ctx, entity_type, entity_value):
+			return [], []
+
+		def query_secondary_users_risk(self, ctx, entity_type, entity_value):
+			return []
+
+	# Test both (a) successful sync -> SYNCED, and (b) engine failure -> FAILED while DetectionJob stays COMPLETED
+	for should_fail, expected_sync_status in ((False, "SYNCED"), (True, "FAILED")):
+		fake_engine = _FakeExternalEngine(should_fail=should_fail)
+		queue_ref: dict[str, InlineJobQueue] = {}
+
+		def _make_ctx() -> WorkerContext:
+			return WorkerContext(
+				session_factory=dependencies._session_factory,
+				storage=dependencies.get_storage(),
+				job_queue=queue_ref["q"],
+				graph_engine="apache_age",
+				graph_sync_auto=True,
+				graph_engine_override=fake_engine,
+			)
+
+		inline_q = InlineJobQueue(_make_ctx)
+		queue_ref["q"] = inline_q
+
+		project_id = uuid4()
+		job_id = uuid4()
+		with dependencies._session_factory() as session:
+			actor_id = SqlUserRepository(session).get_by_username("admin").user_id
+			SqliteProjectRepository(session).save(
+				Project(project_id=project_id, user_id=actor_id, project_name=f"Queue Sync {expected_sync_status}")
+			)
+			input_df = pd.DataFrame([
+				{
+					"event_id": "EV-Q1",
+					"user_id": "U-Q1",
+					"timestamp": "2026-11-20T10:00:00Z",
+					"amount": 400.0,
+					"device_id": "DEV-Q1",
+				}
+			])
+			input_path = get_storage().save_bytes(
+				f"datasets/{project_id}/input_{job_id}.parquet",
+				input_df.to_parquet(index=False),
+			)
+			SqliteDetectionJobRepository(session).save(
+				DetectionJob(
+					job_id=job_id,
+					project_id=project_id,
+					user_id=actor_id,
+					job_name="Queue Graph Sync Test",
+					input_path=input_path,
+					score_threshold=0.5,
+					use_rules=True,
+					status=DetectionJobStatus.PENDING,
+				)
+			)
+			session.commit()
+
+		payload = {
+			"job_id": str(job_id),
+			"project_id": str(project_id),
+			"input_path": input_path,
+			"output_storage_path": f"datasets/{project_id}/inferences/{job_id}/predictions.parquet",
+			"decision_threshold": 0.5,
+			"use_rules": True,
+			"active_rules": [],
+			"column_mapping": {},
+		}
+		handle_batch_inference(_make_ctx(), payload)
+
+		# JOB_GRAPH_SYNC must be enqueued on QUEUE_ANALYTICS
+		graph_jobs = [j for j in inline_q.jobs if j["name"] == JOB_GRAPH_SYNC]
+		assert len(graph_jobs) == 1
+		assert graph_jobs[0]["queue"] == QUEUE_ANALYTICS
+
+		with dependencies._session_factory() as session:
+			det_job = SqliteDetectionJobRepository(session).get_by_id(job_id)
+			assert det_job is not None
+			assert det_job.status == DetectionJobStatus.COMPLETED
+
+			sync_rec = SqlGraphSyncRepository(session).get_by_key(project_id, "apache_age", job_id)
+			assert sync_rec is not None
+			assert sync_rec.status.value == expected_sync_status
+			if should_fail:
+				assert "Simulated AGE network outage" in (sync_rec.error_message or "")
+			else:
+				assert sync_rec.nodes_synced >= 2
+				assert sync_rec.edges_synced >= 1
+
