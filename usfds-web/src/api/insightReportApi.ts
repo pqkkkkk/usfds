@@ -5,6 +5,9 @@ import type {
 	EffectivenessAnalysisData,
 	ExecutiveAuditReportData,
 	ExecutiveOverviewData,
+	OlapEngineStatus,
+	OlapSyncMode,
+	OlapSyncResult,
 	ReportScopeFilter,
 	SarDossierData,
 	TypologiesPatternsData,
@@ -31,6 +34,18 @@ function toScopeParams(projectId: string, scope?: ReportScopeFilter): Record<str
 }
 
 export const insightReportApi = {
+	getEngineStatus: (projectId: string) =>
+		unwrap(apiClient.get<OlapEngineStatus>('/v1/reports/engine-status', { project_id: projectId })),
+
+	syncEngine: (projectId: string, mode: OlapSyncMode = 'incremental', jobId?: string) =>
+		unwrap(
+			apiClient.post<OlapSyncResult>('/v1/reports/sync', {
+				project_id: projectId,
+				mode,
+				...(jobId ? { job_id: jobId } : {}),
+			})
+		),
+
 	getOverview: (projectId: string, scope?: ReportScopeFilter) =>
 		unwrap(apiClient.get<ExecutiveOverviewData>('/v1/reports/overview', toScopeParams(projectId, scope))),
 

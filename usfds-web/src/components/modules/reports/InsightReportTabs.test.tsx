@@ -13,6 +13,7 @@ import { ComplianceReportCenterTab } from './ComplianceReportCenterTab';
 import { EffectivenessTab } from './EffectivenessTab';
 import { ExecutiveOverviewTab } from './ExecutiveOverviewTab';
 import { TypologiesPatternsTab } from './TypologiesPatternsTab';
+import { InsightReportModule } from '../InsightReportModule';
 
 const PROJECT_ID = '11111111-1111-1111-1111-111111111111';
 
@@ -631,5 +632,154 @@ describe('InsightReportTabs', () => {
 		await waitFor(() =>
 			expect(screen.getByText(/Không thể tải báo cáo kiểm toán điều hành/i)).toBeInTheDocument()
 		);
+	});
+
+	it('test_insight_report_module_renders_olap_engine_status_and_triggers_sync', async () => {
+		const mockProject = {
+			project_id: PROJECT_ID,
+			project_name: 'FDS OLAP Project',
+			status: 'ACTIVE',
+			created_at: '2026-11-01T00:00:00Z',
+			updated_at: '2026-11-01T00:00:00Z',
+		};
+
+		// 1. DuckDB mode (requires_sync = false): shows badge, hides sync buttons
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({ success: true, data: { items: [mockProject], nextCursor: null } })
+			),
+			http.get(`${API}/v1/reports/overview`, () =>
+				HttpResponse.json({ success: true, data: makeOverviewPayload(false) })
+			),
+			http.get(`${API}/v1/reports/engine-status`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						engine_id: 'duckdb',
+						display_name: 'DuckDB (Parquet)',
+						available: true,
+						unavailable_reason: null,
+						requires_sync: false,
+						sync_summary: {
+							total_completed_jobs: 2,
+							synced_jobs: 2,
+							pending_jobs: 0,
+							syncing_jobs: 0,
+							failed_jobs: 0,
+							total_records_synced: 100,
+							last_synced_at: '2026-11-30T10:00:00Z',
+						},
+					},
+				})
+			)
+		);
+
+		const duckRender = renderWithProviders(<InsightReportModule />);
+		await waitFor(() => expect(screen.getByText('DuckDB (Parquet)')).toBeInTheDocument());
+		expect(screen.queryByRole('button', { name: /Đồng bộ OLAP/i })).not.toBeInTheDocument();
+		duckRender.unmount();
+
+		// 2. ClickHouse mode (requires_sync = true, pending_jobs = 1): shows badge + triggers POST /v1/reports/sync and refreshes report
+		let overviewCallCount = 0;
+		let syncRequestBody: Record<string, unknown> | null = null;
+		let synced = false;
+
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({ success: true, data: { items: [mockProject], nextCursor: null } })
+			),
+			http.get(`${API}/v1/reports/overview`, () => {
+				overviewCallCount += 1;
+				return HttpResponse.json({ success: true, data: makeOverviewPayload(false) });
+			}),
+			http.get(`${API}/v1/reports/engine-status`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						engine_id: 'clickhouse',
+						display_name: 'ClickHouse',
+						available: true,
+						unavailable_reason: null,
+						requires_sync: true,
+						sync_summary: {
+							total_completed_jobs: 2,
+							synced_jobs: synced ? 2 : 1,
+							pending_jobs: synced ? 0 : 1,
+							syncing_jobs: 0,
+							failed_jobs: 0,
+							total_records_synced: synced ? 200 : 100,
+							last_synced_at: '2026-11-30T10:00:00Z',
+						},
+					},
+				})
+			),
+			http.post(`${API}/v1/reports/sync`, async ({ request }) => {
+				syncRequestBody = (await request.json()) as Record<string, unknown>;
+				synced = true;
+				return HttpResponse.json({
+					success: true,
+					data: {
+						project_id: PROJECT_ID,
+						engine_id: 'clickhouse',
+						mode: 'incremental',
+						requires_sync: true,
+						queued: false,
+						jobs_targeted: 1,
+						jobs_synced: 1,
+						jobs_failed: 0,
+						records_synced: 100,
+						errors: [],
+					},
+				});
+			})
+		);
+
+		const chRender = renderWithProviders(<InsightReportModule />);
+		await waitFor(() => expect(screen.getByText('ClickHouse')).toBeInTheDocument());
+		expect(screen.getByText(/1 chờ đồng bộ/i)).toBeInTheDocument();
+		await waitFor(() => expect(overviewCallCount).toBeGreaterThanOrEqual(1));
+		const initialOverviewCalls = overviewCallCount;
+
+		const syncBtn = screen.getByRole('button', { name: /Đồng bộ OLAP/i });
+		fireEvent.click(syncBtn);
+
+		await waitFor(() => expect(syncRequestBody).toEqual({ project_id: PROJECT_ID, mode: 'incremental' }));
+		await waitFor(() => expect(overviewCallCount).toBeGreaterThan(initialOverviewCalls));
+		await waitFor(() => expect(screen.queryByText(/1 chờ đồng bộ/i)).not.toBeInTheDocument());
+		chRender.unmount();
+
+		// 3. Unavailable ClickHouse error state displays Vietnamese reason
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({ success: true, data: { items: [mockProject], nextCursor: null } })
+			),
+			http.get(`${API}/v1/reports/overview`, () =>
+				HttpResponse.json({ success: false, error: 'OLAP engine không khả dụng' }, { status: 503 })
+			),
+			http.get(`${API}/v1/reports/engine-status`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						engine_id: 'clickhouse',
+						display_name: 'ClickHouse',
+						available: false,
+						unavailable_reason: 'USFDS_CLICKHOUSE_HOST chưa được cấu hình.',
+						requires_sync: true,
+						sync_summary: {
+							total_completed_jobs: 2,
+							synced_jobs: 0,
+							pending_jobs: 2,
+							syncing_jobs: 0,
+							failed_jobs: 0,
+							total_records_synced: 0,
+							last_synced_at: null,
+						},
+					},
+				})
+			)
+		);
+
+		renderWithProviders(<InsightReportModule />);
+		await waitFor(() => expect(screen.getByText(/USFDS_CLICKHOUSE_HOST chưa được cấu hình/i)).toBeInTheDocument());
 	});
 });

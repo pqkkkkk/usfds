@@ -1,5 +1,5 @@
 # 02 — Data Flows, Shared Contracts & State Machines
-<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details replaced by ISS references. [26-11-29] Updated state machines for archive-only lineage lifecycle (ISS-065). -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details replaced by ISS references. [26-11-29] Updated state machines for archive-only lineage lifecycle (ISS-065). [26-11-30] Updated Flow B for pluggable OLAP engine & OlapSyncStatus (ISS-067). -->
 
 Maps the functional process and data process designs onto the flows that run in code, and names the **5 cross-module contracts** where a local change most easily breaks another module silently.
 
@@ -33,7 +33,7 @@ flowchart LR
     INF -->|"hybrid decision\nBR-DT-07"| PRED["predictions.parquet"]
     PRED -->|"post-completion\nstreamed DuckDB write"| WH["ProjectWarehouse\nfact_transactions/job_{jid}.parquet"]
     PRED -->|"case intake\n(REVIEW/REJECT)"| CASE["CaseService\n(fraud_cases, blacklist,\naudit_logs)"]
-    WH -->|"dedup latest event_id"| IR["DuckDBInsightEngine\n(overview, effectiveness,\npatterns, SAR/audit)"]
+    WH -->|"dedup latest event_id\n(or ClickHouse sync)"| IR["SqlInsightEngine\nvia IAnalyticEngineProvider\n(DuckDB / ClickHouse)"]
     CASE -->|"v_cases\nVERIFIED_CASE"| IR
     WH -->|"bipartite load"| GR["LadybugNetworkGraph\n(:memory: LRU+TTL cache)"]
     CASE -->|"LiveRiskOverlay"| GR
@@ -70,6 +70,7 @@ When a change touches one of these, check **every** producer and consumer listed
 | Rule | `RuleStatus` | `DRAFT ↔ ACTIVE ↔ INACTIVE`; `DRAFT \| INACTIVE ↔ ARCHIVED` | `ACTIVE` only after `project.raw_schema` is locked (`BR-PM-04`) and the condition is valid (`BR-PM-05`). Archive-only (`POST /v1/rules/{id}/{archive,unarchive}`, `rule:archive`) saves/restores `archived_from_status` (legacy `NULL` → `INACTIVE`); `ARCHIVED` is read-only; archiving blocked `409` if `ACTIVE` or active `use_rules=True` job exists. Any `condition` / `action` edit creates a new immutable `RuleVersion`. <!-- [26-11-29] --> |
 | TrainingRun / DetectionJob | `TrainingRunStatus` / `DetectionJobStatus` | `PENDING → RUNNING → COMPLETED \| FAILED \| CANCELLED` | Immutable execution/audit history (no archive/delete). Terminal states are immutable; workers/pollers ignore redelivery (`INV-008`). <!-- [26-11-29] --> |
 | Fraud case | `CaseStatus` | `OPEN → IN_PROGRESS ↔ PENDING_CUSTOMER → RESOLVED_FRAUD \| RESOLVED_LEGITIMATE` (reopen → `IN_PROGRESS`) | Immutable audit record (no archive/delete). Intake only for `REVIEW` / `REJECT`, unique per `(project_id, event_id)`. Updates must match `expected_version` (`INV-012`). Only `RESOLVED_FRAUD` may add `EntityBlacklist`. <!-- [26-11-29] --> |
+| OLAP sync state | `OlapSyncStatus` | `PENDING → SYNCING → SYNCED \| FAILED` (retry / `full_rebuild` resets) | Keyed by `UQ(project_id, engine_id, detection_job_id)` with `ON DELETE CASCADE` on `projects` & `detection_jobs`; non-blocking post-inference sync never fails a completed `DetectionJob` (`INV-008`, `ISS-067`). <!-- [26-11-30] --> |
 
 > [!NOTE]
 > Two legacy subsystems still exist: `InvestigationCase` / `InvestigationStatus` and `Deployment` / `Pipeline` (online inference). New work builds only on `Case` / `CaseService` and `DetectionJob` / `ModelVersion`.

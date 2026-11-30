@@ -228,19 +228,26 @@ The agent ticks items as it works. This is the task's only to-do list.
   - [x] [server] Cập nhật `config.py`, `providers/repos.py`, `providers/insight.py`, `providers/detection.py`, `routers/insight_report_router.py`, `schemas/insight_report_api_schemas.py`.
   - [x] [worker] Cập nhật `usfds-worker/config.py`, `handlers.py` (`handle_insight_report`, `handle_olap_sync`, `handle_batch_inference`), `main.py` (đăng ký `JOB_OLAP_SYNC`), và `deploy/.env.example`.
   - [x] [verify] `./scripts/test.sh core infra server worker`
-- [ ] **M4 — Web UI Engine Status & Sync Trigger + Arch Doc Sync** (`usfds-web`, `docs/arch/`): hiển thị badge OLAP engine & nút đồng bộ trên `InsightReportModule`.
-  - [ ] [tests] Viết test M4 trong §5 (`InsightReportTabs.test.tsx`).
-  - [ ] [web] Cập nhật `types/insightReport.ts`, `api/insightReportApi.ts`, tạo hook `hooks/useInsightEngineStatus.ts` (`INV-014`), cập nhật `components/modules/InsightReportModule.tsx`.
-  - [ ] [docs] Cập nhật `docs/arch/01-context-and-runtime.md`, `02-data-and-lifecycle-flows.md`, `03-system-invariants.md`, `modules/insight-and-warehouse.md`.
-  - [ ] [verify] `./scripts/test.sh` (full suite: core, infra, server, worker, web)
+- [x] **M4 — Web UI Engine Status & Sync Trigger + Arch Doc Sync** (`usfds-web`, `docs/arch/`): hiển thị badge OLAP engine & nút đồng bộ trên `InsightReportModule`.
+  - [x] [tests] Viết test M4 trong §5 (`InsightReportTabs.test.tsx`).
+  - [x] [web] Cập nhật `types/insightReport.ts`, `api/insightReportApi.ts`, tạo hook `hooks/useInsightEngineStatus.ts` (`INV-014`), cập nhật `components/modules/InsightReportModule.tsx`.
+  - [x] [docs] Cập nhật `docs/arch/01-context-and-runtime.md`, `02-data-and-lifecycle-flows.md`, `03-system-invariants.md`, `modules/insight-and-warehouse.md`.
+  - [x] [verify] `./scripts/test.sh` (full suite: core, infra, server, worker, web)
 
 Checkpoint log:
 - 26-11-30 M1: `./scripts/test.sh core` — `250 passed, 15 skipped in 32.35s` (PASS). No deviations.
 - 26-11-30 M2: `./scripts/test.sh core infra` — `core: 250 passed, 15 skipped in 21.05s`; `infra: 66 passed in 7.85s` (PASS). Alembic revision `1d0502372a8c` (down_revision `b536d6069bc6`). Fixed `test_migrations.py` downgrade target to explicit `f56bffce222f` instead of `-1`.
 - 26-11-30 M3: `./scripts/test.sh core infra server worker` — `core: 250 passed, 15 skipped`; `infra: 66 passed`; `server: 80 passed`; `worker: 15 passed` (PASS). Added optional `clickhouse` profile service in `deploy/docker-compose.yml`.
+- 26-11-30 M4: `./scripts/test.sh core infra server worker web` — `core: 250 passed, 15 skipped`; `infra: 66 passed`; `server: 80 passed`; `worker: 15 passed`; `web: 36 test files / 121 passed + 3/3 layering/theme guards` + `npm run build` & `npm run lint` exit 0 (PASS). No deviations.
 
 ## 7. Review hotspots (filled in after implementation)
-- (sẽ điền sau khi triển khai)
+1. `usfds-core/src/usfds_core/services/insight_report/olap_ports.py:55-96` (M1): `render_named_params` SQL placeholder substitution skips single-quoted string literals and `::` casts so `:name` params are safely translated to `$name` (DuckDB) or `{name:Type}` (ClickHouse) without corrupting timestamps/strings; covered by `test_insight_report_service.py`, `test_duckdb_analytic_engine.py`, `test_clickhouse_analytic_engine.py`.
+2. `usfds-core/src/usfds_core/services/insight_report/engine.py:424-475,545-580,690-760` (M1): Portable SQL rewrites replacing DuckDB-only `NTILE(10)`, `QUALIFY`, `from_json`/`unnest`, and `AVG` NaN handling (`_opt_float`) across calibration, PSI drift, rule unique-catch/FP samples, and simulator; covered by `test_insight_report_service.py`, `test_duckdb_analytic_engine.py`, `test_clickhouse_analytic_engine.py`.
+3. `usfds-infra/src/usfds_infra/analytics/clickhouse_engine.py:210-445` (M2): `ReplacingMergeTree(scanned_at)` DDL, parameterized `project_id` scoping on `open_query_session` & `purge_project`, per-query `session_id` with `TEMPORARY TABLE v_cases` + `v_transactions`, and lazy `clickhouse_connect` import; covered by `test_clickhouse_analytic_engine.py` (NOTE: real ClickHouse runtime SQL execution still requires manual E2E in §9).
+4. `usfds-infra/src/usfds_infra/database/migrations/versions/1d0502372a8c_add_olap_sync_state.py:21-60` (M2): Single-head Alembic revision adding `olap_sync_state` (`if_not_exists=True`, `ON DELETE CASCADE` on `projects` & `detection_jobs`, `UQ(project_id, engine_id, detection_job_id)`); covered by `test_migrations.py` & `test_olap_sync_repository.py`.
+5. `usfds-server/src/usfds_server/routers/insight_report_router.py:92-160` (M3): RBAC (`report:read` / `report:create`), `ARCHIVED` `409 Conflict` guard, `AnalyticEngineUnavailableError` -> `503` (preserving `200` on OLTP-only `/sar/{case_id}`), and secret-free `/engine-status`; covered by `test_insight_engine_status_and_sync_api_rbac_and_503` & `test_route_security_guard.py`.
+6. `usfds-worker/src/usfds_worker/handlers.py:160-255,465-610` (M3): Non-blocking post-commit `JOB_OLAP_SYNC` dispatch in `handle_batch_inference` and strict 3-phase DB hygiene in `handle_olap_sync` (DB session closed across S3/ClickHouse I/O); covered by `test_detection_completion_triggers_non_blocking_olap_sync_in_queue_mode` & `test_worker_guards.py`.
+7. `usfds-web/src/hooks/useInsightEngineStatus.ts:18-62` & `usfds-web/src/components/modules/InsightReportModule.tsx:160-245` (M4): Hook-routed engine status polling (`pending_jobs`/`syncing_jobs > 0`), cache invalidation after sync, and Vietnamese UI controls respecting `canCreateReport`; covered by `test_insight_report_module_renders_olap_engine_status_and_triggers_sync` & `test_layering_guard.mjs`.
 
 ## 8. Open questions
 - **Phê duyệt sửa `docs/`:** Tương tự `ISS-066`, cần xác nhận cho phép cập nhật `docs/arch/{01,02,03,04,modules/insight-and-warehouse}.md` (`INV-015` + ERD guard).

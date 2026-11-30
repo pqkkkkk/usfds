@@ -595,3 +595,37 @@ export interface ExecutiveAuditReportData {
 		watchlist_summary: WatchlistSummary;
 	};
 }
+
+export type OlapSyncMode = 'incremental' | 'full_rebuild';
+
+export interface OlapSyncSummary {
+	total_completed_jobs: number;
+	synced_jobs: number;
+	pending_jobs: number;
+	syncing_jobs: number;
+	failed_jobs: number;
+	total_records_synced: number;
+	last_synced_at: string | null;
+}
+
+export interface OlapEngineStatus {
+	engine_id: string;
+	display_name: string;
+	available: boolean;
+	unavailable_reason: string | null;
+	requires_sync: boolean;
+	sync_summary: OlapSyncSummary;
+}
+
+export interface OlapSyncResult {
+	project_id: string;
+	engine_id: string;
+	mode: OlapSyncMode;
+	requires_sync: boolean;
+	queued: boolean;
+	jobs_targeted: number;
+	jobs_synced: number;
+	jobs_failed: number;
+	records_synced: number;
+	errors: string[];
+}

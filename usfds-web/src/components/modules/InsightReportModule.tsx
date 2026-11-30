@@ -2,13 +2,19 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
+	AlertTriangle,
 	BarChart3,
+	CheckCircle2,
+	Database,
 	FileCheck2,
 	Gauge,
 	Radar,
+	RefreshCw,
+	RotateCcw,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { useActorContext } from '@/hooks/useActorContext';
+import { useInsightEngineStatus } from '@/hooks/useInsightEngineStatus';
 import { useProject } from '@/hooks/useProjects';
 import { insightReportApi } from '@/api';
 import type { ReportScopeFilter } from '@/types';
@@ -66,25 +72,53 @@ export const InsightReportModule: React.FC = () => {
 	};
 
 	// Overview query
-	const { data: overviewData, isLoading: isOverviewLoading } = useQuery({
+	const {
+		data: overviewData,
+		isLoading: isOverviewLoading,
+		error: overviewError,
+	} = useQuery({
 		queryKey: ['insight-overview', currentProjectId, scope],
 		queryFn: () => insightReportApi.getOverview(currentProjectId!, scope),
 		enabled: Boolean(currentProjectId && effectiveTab === 'overview'),
 	});
 
 	// Effectiveness query
-	const { data: effectivenessData, isLoading: isEffectivenessLoading } = useQuery({
+	const {
+		data: effectivenessData,
+		isLoading: isEffectivenessLoading,
+		error: effectivenessError,
+	} = useQuery({
 		queryKey: ['insight-effectiveness', currentProjectId, scope],
 		queryFn: () => insightReportApi.getEffectiveness(currentProjectId!, scope),
 		enabled: Boolean(currentProjectId && effectiveTab === 'effectiveness'),
 	});
 
 	// Patterns query
-	const { data: patternsData, isLoading: isPatternsLoading } = useQuery({
+	const {
+		data: patternsData,
+		isLoading: isPatternsLoading,
+		error: patternsError,
+	} = useQuery({
 		queryKey: ['insight-patterns', currentProjectId, scope],
 		queryFn: () => insightReportApi.getPatterns(currentProjectId!, scope),
 		enabled: Boolean(currentProjectId && effectiveTab === 'patterns'),
 	});
+
+	const {
+		status: engineStatus,
+		syncEngine,
+		isSyncing,
+		syncError,
+	} = useInsightEngineStatus(currentProjectId);
+
+	const activeTabError =
+		effectiveTab === 'overview'
+			? overviewError
+			: effectiveTab === 'effectiveness'
+				? effectivenessError
+				: effectiveTab === 'patterns'
+					? patternsError
+					: null;
 
 	const activeTabMeta = visibleTabs.find((t) => t.key === effectiveTab) || visibleTabs[0];
 
@@ -139,6 +173,99 @@ export const InsightReportModule: React.FC = () => {
 					</div>
 				) : (
 					<>
+						{engineStatus && (
+							<div className="rounded-xl border border-dark-700/80 bg-dark-900 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+								<div className="flex flex-wrap items-center gap-2.5">
+									<span className="inline-flex items-center gap-1.5 rounded-md border border-brand-500/30 bg-brand-500/10 px-2.5 py-1 font-medium text-brand-300">
+										<Database size={13} />
+										<span>{engineStatus.display_name}</span>
+									</span>
+
+									{engineStatus.available ? (
+										<span className="inline-flex items-center gap-1 text-emerald-300">
+											<CheckCircle2 size={13} />
+											<span>Sẵn sàng</span>
+										</span>
+									) : (
+										<span className="inline-flex items-center gap-1.5 text-amber-300">
+											<AlertTriangle size={13} />
+											<span>
+												Không khả dụng
+												{engineStatus.unavailable_reason ? `: ${engineStatus.unavailable_reason}` : ''}
+											</span>
+										</span>
+									)}
+
+									{engineStatus.requires_sync && (
+										<div className="flex flex-wrap items-center gap-2 border-l border-dark-700 pl-2.5 text-slate-300 font-mono tabular-nums">
+											<span>
+												Đã đồng bộ {engineStatus.sync_summary.synced_jobs}/
+												{engineStatus.sync_summary.total_completed_jobs} phiên
+											</span>
+											{engineStatus.sync_summary.pending_jobs > 0 && (
+												<span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
+													{engineStatus.sync_summary.pending_jobs} chờ đồng bộ
+												</span>
+											)}
+											{engineStatus.sync_summary.syncing_jobs > 0 && (
+												<span className="rounded bg-brand-500/15 px-1.5 py-0.5 text-brand-300">
+													{engineStatus.sync_summary.syncing_jobs} đang đồng bộ
+												</span>
+											)}
+											{engineStatus.sync_summary.failed_jobs > 0 && (
+												<span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
+													{engineStatus.sync_summary.failed_jobs} lỗi đồng bộ
+												</span>
+											)}
+										</div>
+									)}
+								</div>
+
+								{engineStatus.requires_sync && canCreateReport && (
+									<div className="flex flex-wrap items-center gap-2">
+										<button
+											type="button"
+											disabled={!engineStatus.available || isSyncing}
+											onClick={() => void syncEngine('incremental').catch(() => {})}
+											className="inline-flex items-center gap-1.5 rounded-lg border border-brand-500/40 bg-brand-600/20 px-2.5 py-1.5 font-medium text-brand-200 hover:bg-brand-600/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+										>
+											<RefreshCw size={12} className={isSyncing ? 'animate-spin' : ''} />
+											<span>{isSyncing ? 'Đang đồng bộ...' : 'Đồng bộ OLAP'}</span>
+										</button>
+										<button
+											type="button"
+											disabled={!engineStatus.available || isSyncing}
+											onClick={() => void syncEngine('full_rebuild').catch(() => {})}
+											className="inline-flex items-center gap-1.5 rounded-lg border border-dark-700 bg-dark-800 px-2.5 py-1.5 font-medium text-slate-300 hover:bg-dark-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+										>
+											<RotateCcw size={12} />
+											<span>Tái tạo toàn bộ</span>
+										</button>
+									</div>
+								)}
+							</div>
+						)}
+
+						{syncError && (
+							<div
+								role="alert"
+								className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex items-center gap-2"
+							>
+								<AlertTriangle size={14} className="shrink-0" />
+								<span>Đồng bộ OLAP thất bại: {syncError.message}</span>
+							</div>
+						)}
+
+						{activeTabError && (
+							<div
+								role="alert"
+								className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 flex items-center gap-2"
+							>
+								<AlertTriangle size={14} className="shrink-0" />
+								<span>Không thể tải dữ liệu phân tích: {activeTabError.message}</span>
+							</div>
+						)}
+
 						<ReportScopeToolbar
 							scope={scope}
 							onChange={setScope}

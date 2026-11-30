@@ -1,5 +1,5 @@
 # 03 — Architecture Principles, System Invariants & Guardrail Matrix
-<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added; bug details moved to docs/issues. [26-11-29] Updated INV-003 and INV-011 for archive-only lineage lifecycle (ISS-065). -->
+<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added; bug details moved to docs/issues. [26-11-29] Updated INV-003 and INV-011 for archive-only lineage lifecycle (ISS-065). [26-11-30] Updated P-02, P-04, INV-016 conformance after extracting pluggable OLAP analytic engine (ISS-067). -->
 
 Read this file for **every** task (plan and review).
 
@@ -21,7 +21,7 @@ Read this file for **every** task (plan and review).
 
 ### `P-02` — Pluggable
 - **Rule:** A variant (trainer, model plugin, feature script, compute provider, storage backend, queue, analytic / graph engine) is added by implementing a port and registering it. Never by adding `if/else` on a type at call sites.
-- **Conformance:** mature in model management (`BUILTIN` / `SCRIPT` trainers, `IRemoteComputeProvider` + `RemoteProviderRegistry`), storage (`IFileStorage`), dispatchers (local / queue / routing). Other modules adopt it as they evolve.
+- **Conformance:** mature in model management (`BUILTIN` / `SCRIPT` trainers, `IRemoteComputeProvider` + `RemoteProviderRegistry`), OLAP analytics (`IAnalyticEngineProvider` + `AnalyticEngineRegistry` with `DuckDBAnalyticEngine` and `ClickHouseAnalyticEngine`, `ISS-067`), storage (`IFileStorage`), dispatchers (local / queue / routing). Other modules adopt it as they evolve. <!-- [26-11-30] -->
 - **Gaps:** engines without a port (`ISS-057`).
 - **Enforcement:** Tier 3.
 
@@ -38,7 +38,7 @@ Read this file for **every** task (plan and review).
 
 ### `P-04` — Dependency inversion
 - **Rule:** `usfds-core` depends only on ports (abstract classes). Concrete adapters live in `usfds-infra` and are wired at composition roots (`usfds-server/providers`, `usfds-worker/main`). Stateful engines (warehouse store, graph DB) are always behind a port. **Sole exception:** job executors may import compute libraries directly.
-- **Conformance:** repositories, `IFileStorage`, dispatchers, notifiers, compute providers, token / password providers are ports. `ProjectWarehouse`, the LadybugDB graph implementation and some API-called DuckDB readers live in core.
+- **Conformance:** repositories, `IFileStorage`, dispatchers, notifiers, compute providers, token / password providers, and OLAP insight analytics (`IAnalyticEngineProvider` / `SqlInsightEngine`, removed from `CORE_ENGINE_IMPORT_ALLOWLIST` and `PANDAS_IMPORT_ALLOWLIST` in `ISS-067`) are ports. `ProjectWarehouse`, the LadybugDB graph implementation and some API-called DuckDB readers still live in core. <!-- [26-11-30] -->
 - **Gaps:** `ISS-057`.
 - **Enforcement:** Tier 1 — `INV-005` import guard + `test_core_engine_imports_limited_to_allowlist` (frozen, shrink-only allowlist of core files importing `duckdb` / `ladybug`; files named `executor.py` are exempt). The guard sees direct imports only; services that reach DuckDB through `create_bounded_duckdb_connection` / `duckdb_io` are covered by Tier 3 and listed in `ISS-057`.
 
