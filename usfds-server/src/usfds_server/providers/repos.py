@@ -2,6 +2,7 @@
 from fastapi import Depends
 from sqlalchemy.orm import Session
 from usfds_infra.database import (
+	SqlCustomReportRepository,
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
 	SqlSystemColumnMetadataRepository,
@@ -81,3 +82,7 @@ def get_feature_repo(session: Session = Depends(get_db)) -> SqlFeatureRepository
 
 def get_feature_set_repo(session: Session = Depends(get_db)) -> SqlFeatureSetRepository:
 	return SqlFeatureSetRepository(session)
+
+
+def get_custom_report_repo(session: Session = Depends(get_db)) -> SqlCustomReportRepository:
+	return SqlCustomReportRepository(session)

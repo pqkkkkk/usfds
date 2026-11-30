@@ -196,11 +196,11 @@ erDiagram
   - [x] [core] `InsightReportService.run_custom_report` + CRUD saved report; entity, port (in-memory repo dropped: unused)
   - [x] [infra] table, repo, append exports, Alembic revision; `migrate check` + `heads`
   - [x] [verify] `./scripts/test.sh core infra`
-- [ ] **M2 — API + worker** (server, worker): 7 endpoint, operation `custom_query`.
-  - [ ] [tests] Viết test M2; xác nhận fail
-  - [ ] [server] schemas, endpoints trong `insight_report_router.py`, wiring provider (append-only)
-  - [ ] [worker] append `custom_query` vào `_INSIGHT_OPERATIONS`, truyền `custom_report_repo`
-  - [ ] [verify] `./scripts/test.sh server worker`
+- [x] **M2 — API + worker** (server, worker): 7 endpoint, operation `custom_query`.
+  - [x] [tests] Viết test M2; xác nhận fail
+  - [x] [server] schemas, endpoints trong `insight_report_router.py`, wiring provider (append-only)
+  - [x] [worker] append `custom_query` vào `_INSIGHT_OPERATIONS`, (không cần truyền `custom_report_repo`: worker chỉ chạy truy vấn)
+  - [x] [verify] `./scripts/test.sh server worker`
 - [ ] **M3 — Web builder** (web): tab "Báo cáo tùy chỉnh".
   - [ ] [tests] Viết test M3 (vitest + MSW); xác nhận fail
   - [ ] [web] types, `customReportApi`, `useCustomReports` (react-query), 4 component, tab trong `InsightReportModule`
@@ -212,6 +212,7 @@ erDiagram
 
 Checkpoint log (the agent appends one line per finished milestone):
 - 26-11-30 M1 done: core 256 passed/15 skipped (incl. architecture guards), infra 64 passed; notes: in-memory repo not created (no consumer); added 2 small extra tests (time grain/limit+1, unknown project); fixed `test_alembic_archive_columns_upgrade_downgrade_and_pg_sql` hard-coded `downgrade -1` target; migration `66548fcb8660` is idempotent for legacy `create_all` DBs; ERD doc updated early because the parity guard is part of M1.
+- 26-11-30 M2 done: server 85 passed (incl. route security guard), worker 14 passed, core 256 passed, infra 64 passed; notes: worker handler needed only the `custom_query` map entry (no repo wiring); `_handle_service_error` now maps `ResourceConflictError` -> 409 (additive); `dependencies.py` not touched (service provider already re-exported).
 
 ## 7. Review hotspots (filled in after implementation)
 - —

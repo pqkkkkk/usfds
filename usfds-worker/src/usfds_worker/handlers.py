@@ -376,6 +376,7 @@ _INSIGHT_OPERATIONS = {
 	"patterns": "get_typology_and_patterns",
 	"executive_summary": "generate_executive_audit_report",
 	"export": "export_report",
+	"custom_query": "run_custom_report",
 }
 
 

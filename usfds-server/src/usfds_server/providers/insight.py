@@ -2,6 +2,7 @@
 from fastapi import Depends
 from usfds_core.services.insight_report.service import InsightReportService
 from usfds_infra.database import (
+	SqlCustomReportRepository,
 	SqliteDetectionJobRepository,
 	SqliteModelRepository,
 	SqliteModelVersionRepository,
@@ -15,6 +16,7 @@ from usfds_server.providers.repos import (
 	get_audit_repo,
 	get_blacklist_repo,
 	get_case_repo,
+	get_custom_report_repo,
 	get_detection_job_repo,
 	get_model_repo,
 	get_model_version_repo,
@@ -36,6 +38,7 @@ def get_insight_report_service(
 	storage: LocalFileStorage = Depends(get_storage),
 	model_version_repo: SqliteModelVersionRepository = Depends(get_model_version_repo),
 	model_repo: SqliteModelRepository = Depends(get_model_repo),
+	custom_report_repo: SqlCustomReportRepository = Depends(get_custom_report_repo),
 ) -> InsightReportService:
 	return InsightReportService(
 		project_repo=project_repo,
@@ -48,4 +51,5 @@ def get_insight_report_service(
 		file_storage=storage,
 		model_version_repo=model_version_repo,
 		model_repo=model_repo,
+		custom_report_repo=custom_report_repo,
 	)
