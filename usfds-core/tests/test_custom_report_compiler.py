@@ -87,3 +87,21 @@ def test_compile_time_grain_whitelisted_and_high_cardinality_limit_is_capped():
 	query = compile_spec(validate_spec(_spec(chart_type="LINE", dimensions=["tx_date"], time_grain="month", limit=20)))
 	assert "date_trunc('month'" in query.sql
 	assert query.sql.rstrip().endswith("LIMIT 21")
+
+
+def test_validate_rejects_non_string_filter_dimension_and_op_with_value_error():
+	"""Review fix: unhashable / non-string filter fields are a 400-class `ValueError`, never a `TypeError` (500)."""
+	for bad in (
+		{"dimension": ["x"], "op": "eq", "values": ["a"]},
+		{"dimension": "final_action", "op": ["eq"], "values": ["a"]},
+		{"dimension": {"k": 1}, "op": "in", "values": ["a"]},
+	):
+		with pytest.raises(ValueError):
+			validate_spec(_spec(filters=[bad]))
+
+
+def test_tx_date_filter_uses_day_grain_when_tx_date_is_not_grouped():
+	query = compile_spec(validate_spec(_spec(
+		time_grain="week", filters=[{"dimension": "tx_date", "op": "eq", "values": ["2026-11-04"]}],
+	)))
+	assert "date_trunc('day'" in query.sql and "date_trunc('week'" not in query.sql

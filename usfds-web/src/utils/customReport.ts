@@ -46,6 +46,9 @@ export function describeSpecIssue(spec: CustomReportSpec, catalog?: CustomReport
 	if (spec.measures.length === 0) {
 		return 'Chọn ít nhất 1 chỉ số.';
 	}
+	if (spec.filters.some((f) => f.values.length === 0)) {
+		return 'Mỗi bộ lọc cần ít nhất 1 giá trị.';
+	}
 	const dimCount = spec.dimensions.length;
 	switch (spec.chart_type) {
 		case 'KPI':

@@ -96,6 +96,7 @@ export function useCustomReports(projectId: string | null | undefined, scope?: R
 		catalogError: errorMessage(catalogQuery.error),
 		savedReports: savedQuery.data ?? [],
 		isSavedLoading: savedQuery.isLoading,
+		savedError: errorMessage(savedQuery.error),
 		draft,
 		updateDraft,
 		issue,

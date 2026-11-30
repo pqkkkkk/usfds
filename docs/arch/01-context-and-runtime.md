@@ -59,7 +59,7 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 
 | Concept | As-built | Notes |
 |---|---|---|
-| OLTP DB | PostgreSQL (SQLite locally), 27 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). |
+| OLTP DB | PostgreSQL (SQLite locally), 28 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
 | Analytic DB (OLAP) | **Bounded DuckDB** (`:memory:`, CPU/RAM capped) over `ProjectWarehouse` Parquet | No separate warehouse server; each completed `DetectionJob` writes one append-only fact file. |
 | Graph DB | **Embedded LadybugDB** (`:memory:`) built from `ProjectWarehouse`, LRU + TTL cache | `docker-compose.yml` ships an `apache/age` image and `initdb/10-usfds-graph.sql`, but the graph service does **not** query Apache AGE. |

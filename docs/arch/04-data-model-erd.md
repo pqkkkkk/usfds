@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added `custom_reports` (module 6, ISS-069). -->
+<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables (28 since `custom_reports`), grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added `custom_reports` (module 6, ISS-069). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 

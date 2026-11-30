@@ -217,7 +217,17 @@ Checkpoint log (the agent appends one line per finished milestone):
 - 26-11-30 M4 done: full `./scripts/test.sh` green (core 256, infra 64, server 85, worker 14, cli 5, web 131); docs synced (ERD in M1, module doc, suc-spec SUC-26/BR-IR-06).
 
 ## 7. Review hotspots (filled in after implementation)
-- —
+- `usfds-core/.../custom_report/compiler.py` + `catalog.py` (M1): the only place user input meets SQL; only catalog expressions and whitelisted literals are inlined, filter values are bound `?`. Covered by `test_compile_*`, `test_validate_*`.
+- `usfds-core/.../custom_report/catalog.py` measure expressions (M1): label rates use `effective_label IN (0, 1)` + `NULLIF`; `labeled_fraud_rate` under `VERIFIED_ONLY` is the fraud share among investigated cases (cases are always flagged), not among all transactions. Covered by `test_custom_report_label_measures_*`, `test_custom_report_respects_label_source_verified_only`.
+- `usfds-server/.../insight_report_router.py` custom routes (M2): authorize `project_id` before any lookup; records fetched by `(project_id, id)`; `owner_id` from actor; spec validated before enqueue. Covered by `test_custom_query_requires_report_read_and_project_membership`, `test_saved_report_crud_permissions_and_cross_project_404`.
+- `usfds-infra/.../66548fcb8660_add_custom_reports.py` (M1): idempotent for legacy `create_all` DBs; plus the `test_migrations.py` downgrade target edit.
+- `usfds-web/.../useCustomReports.ts` (M3): draft / ranSpec / activeReport state; tab is keyed by project so state resets on project switch.
+
+Known risks accepted (from `usfds-review`, verdict PASS WITH NOTES, no blockers; fixed in-branch: non-string filter dimension 500, tx_date filter grain, validate-before-enqueue, project-switch state, saved-list error, empty-filter hint, doc table count):
+- Concurrent duplicate name hits the unique constraint -> 500 instead of 409 (low probability).
+- `is_small_sample` is row-level; KPI cards show the badge under every measure of that row.
+- No query timeout; two high-cardinality dimensions together can be slow (bounded by 512MB + spill + 500 rows).
+
 
 ## 8. Open questions
 1. ~~Số hiệu issue~~ → Đã chốt `ISS-069` (user, 26-11-30).

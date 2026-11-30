@@ -89,7 +89,7 @@ export const CustomReportBuilderTab: React.FC<CustomReportBuilderTabProps> = ({ 
 					isLoading={builder.isSavedLoading}
 					canDelete={canSave}
 					isDeleting={builder.isDeleting}
-					error={builder.deleteError}
+					error={builder.deleteError ?? builder.savedError}
 					onOpen={builder.openSavedReport}
 					onDelete={(report) => builder.deleteReport(report.custom_report_id)}
 				/>

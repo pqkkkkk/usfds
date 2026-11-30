@@ -73,9 +73,9 @@ def _parse_filter(raw: Any) -> CustomReportFilter:
 	if not isinstance(raw, dict):
 		raise ValueError("Mỗi bộ lọc phải là một đối tượng.")
 	dimension, op, values = raw.get("dimension"), raw.get("op"), raw.get("values")
-	if dimension not in DIMENSIONS:
+	if not isinstance(dimension, str) or dimension not in DIMENSIONS:
 		raise ValueError(f"Chiều lọc không hợp lệ: {str(dimension)[:60]!r}.")
-	if op not in FILTER_OPS:
+	if not isinstance(op, str) or op not in FILTER_OPS:
 		raise ValueError(f"Toán tử lọc không hợp lệ: {str(op)[:20]!r}.")
 	if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= MAX_FILTER_VALUES:
 		raise ValueError(f"Bộ lọc cần từ 1 đến {MAX_FILTER_VALUES} giá trị.")

@@ -985,3 +985,19 @@ def test_custom_report_unknown_project_raises_lookup_error():
 	service, _ = _custom_report_service({})
 	with pytest.raises(LookupError):
 		service.run_custom_report(uuid4(), {"measures": ["tx_count"], "dimensions": [], "chart_type": "KPI"})
+
+
+def test_custom_report_filters_run_through_duckdb_including_not_in_and_tx_date():
+	"""Review gap: filters (in / not_in / tx_date at day grain) execute against v_transactions with bound parameters."""
+	service, project_id = _custom_report_service({"Job": [
+		_tx("F1", 10.0, "ALLOW"), _tx("F2", 20.0, "REVIEW", flagged=1), _tx("F3", 30.0, "REJECT", flagged=1),
+	]})
+	base = {"measures": ["tx_count"], "dimensions": [], "chart_type": "KPI"}
+	only_review = service.run_custom_report(project_id, {**base, "filters": [{"dimension": "final_action", "op": "in", "values": ["REVIEW"]}]})
+	assert only_review["rows"][0]["tx_count"] == 1
+	not_allow = service.run_custom_report(project_id, {**base, "filters": [{"dimension": "final_action", "op": "not_in", "values": ["ALLOW"]}]})
+	assert not_allow["rows"][0]["tx_count"] == 2
+	by_day = service.run_custom_report(project_id, {**base, "time_grain": "week", "filters": [{"dimension": "tx_date", "op": "eq", "values": ["2026-11-01"]}]})
+	assert by_day["rows"][0]["tx_count"] == 3
+	no_match = service.run_custom_report(project_id, {**base, "filters": [{"dimension": "tx_date", "op": "eq", "values": ["2030-01-01"]}]})
+	assert no_match["rows"][0]["tx_count"] == 0

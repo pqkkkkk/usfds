@@ -21,8 +21,8 @@ class CompiledQuery:
 	row_limit: int
 
 
-def _dimension_expr(key: str, spec: CustomReportSpec) -> str:
-	return DIMENSIONS[key].expr.replace("{grain}", spec.time_grain)
+def _dimension_expr(key: str, spec: CustomReportSpec, grain: str = "") -> str:
+	return DIMENSIONS[key].expr.replace("{grain}", grain or spec.time_grain)
 
 
 def _order_by(spec: CustomReportSpec) -> str:
@@ -61,7 +61,9 @@ def compile_spec(spec: CustomReportSpec) -> CompiledQuery:
 	where_parts: list[str] = []
 	params: list[str] = []
 	for flt in spec.filters:
-		target = f"COALESCE(CAST({_dimension_expr(flt.dimension, spec)} AS VARCHAR), '')"
+		# A `tx_date` filter compares calendar days unless the user also groups by `tx_date` at a coarser grain.
+		grain = spec.time_grain if "tx_date" in spec.dimensions else "day"
+		target = f"COALESCE(CAST({_dimension_expr(flt.dimension, spec, grain)} AS VARCHAR), '')"
 		if flt.op == "eq":
 			where_parts.append(f"{target} = ?")
 		else:

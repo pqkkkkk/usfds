@@ -161,7 +161,7 @@ export const InsightReportModule: React.FC = () => {
 						)}
 
 						{effectiveTab === 'custom' && (
-							<CustomReportBuilderTab projectId={currentProjectId} scope={scope} canSave={canCreateReport} />
+							<CustomReportBuilderTab key={currentProjectId} projectId={currentProjectId} scope={scope} canSave={canCreateReport} />
 						)}
 
 						{effectiveTab === 'compliance' && canCreateReport && (

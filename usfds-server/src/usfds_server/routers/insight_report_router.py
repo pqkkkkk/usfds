@@ -9,6 +9,7 @@ from usfds_core.domain.entities.auth import ActorContext
 from usfds_core.domain.entities.custom_report import CustomReport
 from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.services.auth.authz_service import AuthzService
+from usfds_core.services.insight_report.custom_report.spec import validate_spec
 from usfds_core.services.insight_report.service import InsightReportService
 from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.job_queue import JOB_INSIGHT_REPORT, QUEUE_ANALYTICS
@@ -370,6 +371,7 @@ def run_custom_report(
 ) -> ApiResponse[dict[str, Any]]:
 	authz.require_project_permission(actor, "report:read", request.project_id)
 	try:
+		validate_spec(request.spec)  # pure: reject bad specs with 400 before anything is queued
 		data = _report(
 			service, "custom_query",
 			project_id=request.project_id,
