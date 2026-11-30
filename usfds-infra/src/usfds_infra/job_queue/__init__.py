@@ -2,6 +2,7 @@ from usfds_infra.job_queue.bullmq_queue import (
 	JOB_BATCH_INFERENCE,
 	JOB_DATASET_INGESTION,
 	JOB_FEATURE_ENGINEERING,
+	JOB_GRAPH_SYNC,
 	JOB_INSIGHT_REPORT,
 	JOB_PLUGIN_DRY_RUN,
 	JOB_RULE_BACKTEST,
@@ -37,4 +38,5 @@ __all__ = [
 	"QueueWaitTimeoutError",
 	"QUEUE_ANALYTICS",
 	"JOB_INSIGHT_REPORT",
+	"JOB_GRAPH_SYNC",
 ]

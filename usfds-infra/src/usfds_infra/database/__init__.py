@@ -12,6 +12,7 @@ from usfds_infra.database.models import (
 	FeatureModel,
 	FeatureSetItemModel,
 	FeatureSetModel,
+	GraphSyncStateModel,
 	MLModel,
 	ModelVersionModel,
 	PermissionModel,
@@ -31,6 +32,7 @@ from usfds_infra.database.models import (
 from usfds_infra.database.repositories import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
+	SqlGraphSyncRepository,
 	SqlPermissionRepository,
 	SqlProjectMemberRepository,
 	SqlRoleRepository,
@@ -107,4 +109,6 @@ __all__ = [
 	"DatasetArtifactFeatureModel",
 	"SqlFeatureRepository",
 	"SqlFeatureSetRepository",
+	"GraphSyncStateModel",
+	"SqlGraphSyncRepository",
 ]

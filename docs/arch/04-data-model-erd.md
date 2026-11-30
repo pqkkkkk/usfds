@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). -->
+<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added graph_sync_state table in §5 Investigation (ISS-066). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -202,6 +202,8 @@ erDiagram
     fraud_cases }o..|| projects : "soft: project_id"
     fraud_cases }o..o| detection_jobs : "soft: detection_job_id"
     fraud_cases }o..o| model_versions : "soft: model_version_id"
+    projects ||--o{ graph_sync_state : "cascade"
+    detection_jobs ||--o{ graph_sync_state : "cascade"
 
     fraud_cases {
         string case_id PK
@@ -220,6 +222,13 @@ erDiagram
         string log_id PK
         string project_id
         string entity_id "append-only"
+    }
+    graph_sync_state {
+        string sync_id PK
+        string project_id FK "UQ(project_id, engine_id, detection_job_id)"
+        string engine_id "apache_age | ..."
+        string detection_job_id FK
+        string status "PENDING | SYNCING | SYNCED | FAILED"
     }
 ```
 

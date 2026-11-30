@@ -215,12 +215,12 @@ The agent ticks items as it works. This is the task's only to-do list.
   - [x] [core] Tái cấu trúc `network_graph.py` sang `NetworkGraphService(INetworkGraphService)` không import `duckdb`/`ladybug`/`pandas`; thêm hook `on_graph_sync` vào `InferenceService`.
   - [x] [core] Thu hẹp `CORE_ENGINE_IMPORT_ALLOWLIST` và `PANDAS_IMPORT_ALLOWLIST` trong `test_architecture_guards.py`.
   - [x] [verify] `./scripts/test.sh core`
-- [ ] **M2 — Infra Persistence, DuckDB Fact Source, LadybugDB & Apache AGE Adapters** (`usfds-infra`, `docs/arch/04-data-model-erd.md`): hoàn thiện persistence + 2 concrete graph adapters (0 pandas).
-  - [ ] [tests] Viết các test M2 trong §5 (`test_ladybug_graph_engine.py`, `test_apache_age_graph_engine.py`, `test_graph_sync_repository.py`).
-  - [ ] [infra] Tạo `GraphSyncStateModel`, `SqlGraphSyncRepository`, Alembic revision `<rev>_add_graph_sync_state.py`, và đăng ký vào hot-spot files (append-only).
-  - [ ] [infra] Tạo `usfds_infra/graph/{fact_source,ladybug_engine,apache_age_engine,factory}.py` (0 pandas) và thêm `JOB_GRAPH_SYNC` vào `bullmq_queue.py`.
-  - [ ] [docs] Cập nhật `docs/arch/04-data-model-erd.md` (bảng `graph_sync_state`) để đạt `INV-015` ERD parity.
-  - [ ] [verify] `./scripts/test.sh core infra`
+- [x] **M2 — Infra Persistence, DuckDB Fact Source, LadybugDB & Apache AGE Adapters** (`usfds-infra`, `docs/arch/04-data-model-erd.md`): hoàn thiện persistence + 2 concrete graph adapters (0 pandas).
+  - [x] [tests] Viết các test M2 trong §5 (`test_ladybug_graph_engine.py`, `test_apache_age_graph_engine.py`, `test_graph_sync_repository.py`).
+  - [x] [infra] Tạo `GraphSyncStateModel`, `SqlGraphSyncRepository`, Alembic revision `<rev>_add_graph_sync_state.py`, và đăng ký vào hot-spot files (append-only).
+  - [x] [infra] Tạo `usfds_infra/graph/{fact_source,ladybug_engine,apache_age_engine,factory}.py` (0 pandas) và thêm `JOB_GRAPH_SYNC` vào `bullmq_queue.py`.
+  - [x] [docs] Cập nhật `docs/arch/04-data-model-erd.md` (bảng `graph_sync_state`) để đạt `INV-015` ERD parity.
+  - [x] [verify] `./scripts/test.sh core infra`
 - [ ] **M3 — Server DI, Router Endpoints, Worker Handler & Config** (`usfds-server`, `usfds-worker`, `deploy`): đấu nối chọn engine qua `.env`, auto-sync sau inference và API `/engine-status` + `/sync`.
   - [ ] [tests] Viết các test M3 trong §5 (`test_network_graph_api.py`, `test_worker_guards.py`).
   - [ ] [server] Cập nhật `config.py`, `providers/repos.py`, tạo `providers/graph.py`, gắn hook vào `providers/detection.py`, cập nhật `network_graph_router.py` & `network_graph_schemas.py`.
@@ -234,6 +234,7 @@ The agent ticks items as it works. This is the task's only to-do list.
 
 Checkpoint log:
 - [26-11-30] M1: PASS core (`247 passed, 15 skipped`), removed `network_graph.py` from `CORE_ENGINE_IMPORT_ALLOWLIST` & `PANDAS_IMPORT_ALLOWLIST`; deviations: none.
+- [26-11-30] M2: PASS core (`247 passed, 15 skipped`) + infra (`67 passed`), Alembic revision `d43ede460388` (down_revision `b536d6069bc6`), updated `docs/arch/04-data-model-erd.md` (`graph_sync_state`); deviations: adjusted `test_alembic_archive_columns_upgrade_downgrade_and_pg_sql` downgrade target from `-1` to `f56bffce222f`.
 
 ## 7. Review hotspots (filled in after implementation)
 - (sẽ điền sau khi triển khai)
