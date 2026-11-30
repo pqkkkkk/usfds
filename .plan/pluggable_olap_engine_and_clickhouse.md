@@ -1,7 +1,7 @@
 # Plan: Pluggable OLAP Analytic Engine (`IAnalyticEngineProvider` / `SqlInsightEngine`) & ClickHouse Adapter
 
 > **Task ID:** `pluggable_olap_engine_and_clickhouse` · **Issues:** `ISS-067` (mới, tách từ epic `.plan/pluggable_graph_and_olap_engines.md`; giải quyết phần Insight/OLAP của `ISS-057`) · **Spec:** `docs/arch/modules/insight-and-warehouse.md`, `docs/features/insight_report/suc-spec.md` (`SUC-22..25`)
-> **Conflict verdict:** NEEDS-SEQUENCING (merge-order với `ISS-066`; chạy song song được trên 2 worktree nhờ tách bảng `olap_sync_state` vs `graph_sync_state`) · **Status:** Approved (26-11-30)
+> **Conflict verdict:** NEEDS-SEQUENCING (merge-order với `ISS-066`; chạy song song được trên 2 worktree nhờ tách bảng `olap_sync_state` vs `graph_sync_state`) · **Status:** Done (26-11-30)
 
 ## 1. Context (facts)
 - `DuckDBInsightEngine` (`usfds-core/src/usfds_core/services/insight_report/engine.py:116-2045`) gắn cứng vào DuckDB + pandas (`engine.py:8-10`), được khởi tạo trực tiếp bên trong `InsightReportService._build_engine` (`usfds-core/src/usfds_core/services/insight_report/service.py:210`) và không được inject từ `usfds-server/src/usfds_server/providers/insight.py:28-51` hay `usfds-worker/src/usfds_worker/handlers.py:398-410`.
