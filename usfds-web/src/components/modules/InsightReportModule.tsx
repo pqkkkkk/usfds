@@ -6,6 +6,7 @@ import {
 	FileCheck2,
 	Gauge,
 	Radar,
+	SlidersHorizontal,
 } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { useActorContext } from '@/hooks/useActorContext';
@@ -17,13 +18,15 @@ import { ExecutiveOverviewTab } from './reports/ExecutiveOverviewTab';
 import { EffectivenessTab } from './reports/EffectivenessTab';
 import { TypologiesPatternsTab } from './reports/TypologiesPatternsTab';
 import { ComplianceReportCenterTab } from './reports/ComplianceReportCenterTab';
+import { CustomReportBuilderTab } from './reports/custom/CustomReportBuilderTab';
 
-type ReportTabKey = 'overview' | 'effectiveness' | 'patterns' | 'compliance';
+type ReportTabKey = 'overview' | 'effectiveness' | 'patterns' | 'custom' | 'compliance';
 
 const REPORT_TABS: { key: ReportTabKey; label: string; icon: React.ReactNode }[] = [
 	{ key: 'overview', label: 'Tổng quan điều hành', icon: <BarChart3 size={14} /> },
 	{ key: 'effectiveness', label: 'Hiệu quả mô hình & luật', icon: <Gauge size={14} /> },
 	{ key: 'patterns', label: 'Loại hình & mẫu hình', icon: <Radar size={14} /> },
+	{ key: 'custom', label: 'Báo cáo tùy chỉnh', icon: <SlidersHorizontal size={14} /> },
 	{ key: 'compliance', label: 'Trung tâm tuân thủ & SAR', icon: <FileCheck2 size={14} /> },
 ];
 
@@ -155,6 +158,10 @@ export const InsightReportModule: React.FC = () => {
 
 						{effectiveTab === 'patterns' && (
 							<TypologiesPatternsTab data={patternsData} isLoading={isPatternsLoading} />
+						)}
+
+						{effectiveTab === 'custom' && (
+							<CustomReportBuilderTab projectId={currentProjectId} scope={scope} canSave={canCreateReport} />
 						)}
 
 						{effectiveTab === 'compliance' && canCreateReport && (
