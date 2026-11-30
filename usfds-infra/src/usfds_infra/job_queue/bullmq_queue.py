@@ -5,6 +5,7 @@ import time
 from typing import Any, Callable, Coroutine, Dict, Optional
 
 from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.services.insight_report.olap_ports import AnalyticEngineUnavailableError
 from usfds_infra.database.engine import to_psycopg_conninfo
 
 QUEUE_TRAINING = "usfds-training"
@@ -20,6 +21,7 @@ JOB_DATASET_INGESTION = "dataset_ingestion"
 JOB_SCHEMA_MAPPING = "schema_mapping"
 JOB_FEATURE_ENGINEERING = "feature_engineering"
 JOB_INSIGHT_REPORT = "insight_report"
+JOB_OLAP_SYNC = "olap_sync"
 
 DEFAULT_SCHEMA = "bullmq"
 
@@ -45,6 +47,8 @@ def raise_from_failed_reason(failed_reason: Optional[str]) -> None:
 	reason = str(failed_reason or "Worker job failed")
 	if reason.startswith(("ResourceConflictError:", "DatasetInUseError:", "RuleInUseError:")):
 		raise ResourceConflictError(reason.split(":", 1)[1].strip())
+	if reason.startswith("AnalyticEngineUnavailableError:"):
+		raise AnalyticEngineUnavailableError(reason.split(":", 1)[1].strip())
 	if reason.startswith("FileNotFoundError:"):
 		raise FileNotFoundError(reason.split(":", 1)[1].strip())
 	if reason.startswith("LookupError:"):

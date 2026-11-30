@@ -26,6 +26,7 @@ from usfds_infra.database.tables.feature import (
 	FeatureSetItemModel,
 	FeatureSetModel,
 )
+from usfds_infra.database.tables.olap_sync import OlapSyncStateModel
 
 __all__ = [
 	"ProjectModel",
@@ -52,4 +53,5 @@ __all__ = [
 	"FeatureSetItemModel",
 	"DatasetArtifactFeatureSetModel",
 	"DatasetArtifactFeatureModel",
+	"OlapSyncStateModel",
 ]

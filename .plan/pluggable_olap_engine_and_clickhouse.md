@@ -217,12 +217,12 @@ The agent ticks items as it works. This is the task's only to-do list.
   - [x] [core] Tái cấu trúc `engine.py` thành `SqlInsightEngine` dùng `IAnalyticQuerySession` + `ISqlDialect` (thay `QUALIFY`, `NTILE`, `BOOL_OR`, `strftime`, array ops, named params); cập nhật `InsightReportService` nhận `analytic_engine` qua DI; thêm hook `on_olap_sync` vào `InferenceService`.
   - [x] [core] Thu hẹp `CORE_ENGINE_IMPORT_ALLOWLIST` và `PANDAS_IMPORT_ALLOWLIST` trong `test_architecture_guards.py`.
   - [x] [verify] `./scripts/test.sh core`
-- [ ] **M2 — Infra Persistence, DuckDB & ClickHouse Adapters** (`usfds-infra`, `docs/arch/04-data-model-erd.md`): hoàn thiện `olap_sync_state` và 2 OLAP adapters (0 pandas).
-  - [ ] [tests] Viết test M2 trong §5 (`test_duckdb_analytic_engine.py`, `test_clickhouse_analytic_engine.py`, `test_olap_sync_repository.py`).
-  - [ ] [infra] Tạo `OlapSyncStateModel`, `SqlOlapSyncRepository`, Alembic revision `<rev>_add_olap_sync_state.py`, đăng ký vào hot-spot files (append-only).
-  - [ ] [infra] Tạo `usfds_infra/analytics/{fact_normalizer,duckdb_engine,clickhouse_engine,factory}.py` (0 pandas; lazy import `clickhouse_connect`) và thêm `JOB_OLAP_SYNC` vào `bullmq_queue.py`.
-  - [ ] [docs] Cập nhật `docs/arch/04-data-model-erd.md` (§6 thêm `olap_sync_state`) để pass `INV-015` ERD parity.
-  - [ ] [verify] `./scripts/test.sh core infra`
+- [x] **M2 — Infra Persistence, DuckDB & ClickHouse Adapters** (`usfds-infra`, `docs/arch/04-data-model-erd.md`): hoàn thiện `olap_sync_state` và 2 OLAP adapters (0 pandas).
+  - [x] [tests] Viết test M2 trong §5 (`test_duckdb_analytic_engine.py`, `test_clickhouse_analytic_engine.py`, `test_olap_sync_repository.py`).
+  - [x] [infra] Tạo `OlapSyncStateModel`, `SqlOlapSyncRepository`, Alembic revision `<rev>_add_olap_sync_state.py`, đăng ký vào hot-spot files (append-only).
+  - [x] [infra] Tạo `usfds_infra/analytics/{fact_normalizer,duckdb_engine,clickhouse_engine,factory}.py` (0 pandas; lazy import `clickhouse_connect`) và thêm `JOB_OLAP_SYNC` vào `bullmq_queue.py`.
+  - [x] [docs] Cập nhật `docs/arch/04-data-model-erd.md` (§6 thêm `olap_sync_state`) để pass `INV-015` ERD parity.
+  - [x] [verify] `./scripts/test.sh core infra`
 - [ ] **M3 — Server DI, Router Endpoints, Worker Handler & Config** (`usfds-server`, `usfds-worker`, `deploy`): cấu hình `.env`, auto-sync sau inference và API `/engine-status` + `/sync`.
   - [ ] [tests] Viết test M3 trong §5 (`test_insight_report_api.py`, `test_worker_guards.py`).
   - [ ] [server] Cập nhật `config.py`, `providers/repos.py`, `providers/insight.py`, `providers/detection.py`, `routers/insight_report_router.py`, `schemas/insight_report_api_schemas.py`.
@@ -236,6 +236,7 @@ The agent ticks items as it works. This is the task's only to-do list.
 
 Checkpoint log:
 - 26-11-30 M1: `./scripts/test.sh core` — `250 passed, 15 skipped in 32.35s` (PASS). No deviations.
+- 26-11-30 M2: `./scripts/test.sh core infra` — `core: 250 passed, 15 skipped in 21.05s`; `infra: 66 passed in 7.85s` (PASS). Alembic revision `1d0502372a8c` (down_revision `b536d6069bc6`). Fixed `test_migrations.py` downgrade target to explicit `f56bffce222f` instead of `-1`.
 
 ## 7. Review hotspots (filled in after implementation)
 - (sẽ điền sau khi triển khai)
