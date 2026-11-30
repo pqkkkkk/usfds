@@ -137,3 +137,110 @@ def test_deep_trainer_rejects_non_binary_labels(bad_labels):
 			trainer.train(workspace, target_column="is_fraud", hyperparameters={"epochs": 1})
 	finally:
 		shutil.rmtree(workspace.base_dir, ignore_errors=True)
+
+
+def _train_workspace(train_df: pd.DataFrame) -> TrainingRunWorkspace:
+	workspace = TrainingRunWorkspace(run_id=uuid4(), base_dir=Path(tempfile.mkdtemp()))
+	workspace.initialize()
+	train_df.to_parquet(workspace.train_data_path, index=False)
+	return workspace
+
+
+def score_batch_with_artifact(storage: InMemoryStorage, artifact_uri: str, batch_df: pd.DataFrame) -> pd.DataFrame:
+	from usfds_core.domain.schemas.inference_payload import BatchInferencePayload
+	from usfds_core.services.inference.executor import BatchInferenceExecutor
+
+	storage.save_bytes("inputs/batch.parquet", _to_parquet_bytes(batch_df))
+	payload = BatchInferencePayload(
+		job_id=uuid4(),
+		project_id=uuid4(),
+		model_version_id=uuid4(),
+		input_path="inputs/batch.parquet",
+		output_storage_path=f"outputs/{uuid4()}.parquet",
+		model_artifact_uri=artifact_uri,
+		use_rules=False,
+	)
+	result = BatchInferenceExecutor(file_storage=storage).run(payload)
+	assert result.is_success, result.error_message
+	return pd.read_parquet(io.BytesIO(storage.read_bytes(payload.output_storage_path)))
+
+
+def test_cnn_requires_user_and_timestamp():
+	workspace = _train_workspace(make_fe_frame(40, seed=6).drop(columns=["user_id"]))
+	try:
+		trainer = ModelTrainerFactory.create_trainer("BUILTIN", "cnn")
+		with pytest.raises(ValueError, match="user_id"):
+			trainer.train(workspace, target_column="is_fraud", hyperparameters={"epochs": 1})
+	finally:
+		shutil.rmtree(workspace.base_dir, ignore_errors=True)
+
+
+def test_cnn_rolling_features_are_causal():
+	from usfds_core.services.training.models.deep import frame_features as ff
+
+	past = pd.DataFrame({
+		"user_id": ["u1", "u1", "u1"],
+		"timestamp": pd.to_datetime(["2026-01-01 00:00", "2026-01-01 12:00", "2026-01-03 00:00"]),
+		"amount": [10.0, 30.0, 50.0],
+		"merchant": ["m1", "m2", "m1"],
+	})
+	roles = ff.resolve_roles(past.columns)
+	windows = ["1d", "7d"]
+	before = ff.behavior_matrix(past, roles, windows)
+	future = pd.concat([past, pd.DataFrame({
+		"user_id": ["u1"], "timestamp": pd.to_datetime(["2026-01-02 00:00"]), "amount": [1000.0], "merchant": ["m9"],
+	})], ignore_index=True)
+	after = ff.behavior_matrix(future, roles, windows)
+
+	np.testing.assert_allclose(after[:2], before[:2])
+	grid = before.reshape(len(past), len(ff.BEHAVIOR_FEATURES), len(windows))
+	count_row = ff.BEHAVIOR_FEATURES.index("count")
+	np.testing.assert_allclose(grid[:, count_row, 0], [0, 1, 0])  # 1d window excludes the current row
+	np.testing.assert_allclose(grid[:, count_row, 1], [0, 1, 2])
+	avg_row = ff.BEHAVIOR_FEATURES.index("avg_amount")
+	assert grid[2, avg_row, 1] == pytest.approx(20.0)
+	uniq_row = ff.BEHAVIOR_FEATURES.index("uniq_merch")
+	assert grid[2, uniq_row, 1] == pytest.approx(2.0)
+
+
+def test_lstm_sequence_scores_restore_input_row_order():
+	train_df = make_fe_frame(160, seed=7)
+	test_df = make_fe_frame(48, seed=8, start="2026-03-15")
+	storage, _, result = run_builtin("lstm", train_df, test_df, {"epochs": 2, "batch_size": 4})
+	assert result.is_success, result.error_message
+
+	model = load_frame_model(storage, result.artifact_uri)
+	assert model.mode == "sequence"
+	frame = test_df.drop(columns=["is_fraud"])
+	expected = pd.Series(model.predict_proba_frame(frame), index=frame["event_id"])
+	shuffled = frame.sample(frac=1.0, random_state=0).reset_index(drop=True)
+	got = pd.Series(model.predict_proba_frame(shuffled), index=shuffled["event_id"])
+
+	np.testing.assert_allclose(got.loc[expected.index].to_numpy(), expected.to_numpy(), rtol=1e-5)
+
+
+def test_lstm_falls_back_to_tabular_without_user_timestamp():
+	train_df = make_fe_frame(120, seed=9).drop(columns=["user_id", "timestamp"])
+	test_df = make_fe_frame(30, seed=10).drop(columns=["user_id", "timestamp"])
+
+	storage, _, result = run_builtin("lstm", train_df, test_df, {"epochs": 1, "batch_size": 8, "hidden_dim": 8})
+
+	assert result.is_success, result.error_message
+	model = load_frame_model(storage, result.artifact_uri)
+	assert model.mode == "tabular"
+	probs = model.predict_proba_frame(test_df.drop(columns=["is_fraud"]))
+	assert probs.shape == (len(test_df),) and np.all(np.isfinite(probs))
+
+
+@pytest.mark.parametrize("model_name", ["cnn", "lstm"])
+def test_cnn_and_lstm_train_then_batch_inference_end_to_end(model_name):
+	train_df = make_fe_frame(160, seed=11)
+	test_df = make_fe_frame(40, seed=12, start="2026-03-15")
+	storage, _, result = run_builtin(model_name, train_df, test_df, {"epochs": 1, "batch_size": 16})
+	assert result.is_success, result.error_message
+
+	out = score_batch_with_artifact(storage, result.artifact_uri, test_df)
+
+	assert len(out) == len(test_df)
+	probs = out["fraud_probability"].to_numpy(dtype=float)
+	assert np.all(np.isfinite(probs)) and np.all((probs >= 0) & (probs <= 1))

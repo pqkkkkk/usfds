@@ -17,8 +17,11 @@ from usfds_core.services.training.models.builtin_trainer import BuiltinModelTrai
 from usfds_core.services.training.models.deep import frame_features as ff
 from usfds_core.services.training.models.deep.frame_models import (
 	FRAME_MODEL_ARTIFACT_FORMAT,
+	CNNFrameModel,
 	FFNNFrameModel,
 	FrameScoringModel,
+	LSTMFrameModel,
+	scale_behavior_matrix,
 	validate_probabilities,
 )
 from usfds_core.services.training.workspace import TrainingRunWorkspace
@@ -128,3 +131,99 @@ class FFNNTrainer(DeepFrameTrainer):
 			seed=int(hp.get("random_state", 42)),
 		)
 		return FFNNFrameModel(encoder, networks.cpu_state_dict(net), hidden_dims, dropout)
+
+
+def _as_bool(raw: Any, default: bool) -> bool:
+	if raw is None:
+		return default
+	if isinstance(raw, str):
+		return raw.strip().lower() in {"1", "true", "yes", "on"}
+	return bool(raw)
+
+
+class CNNTrainer(DeepFrameTrainer):
+	"""2D behavior-matrix CNN with tabular fusion (ported from usfds-experiments `cnn`)."""
+
+	def fit_frame_model(self, train_x: Any, y_train: np.ndarray, hp: Dict[str, Any], excluded: Set[str]) -> FrameScoringModel:
+		from sklearn.preprocessing import StandardScaler
+
+		from usfds_core.services.training.models.deep import networks
+
+		roles = ff.resolve_roles(train_x.columns)
+		ff.require_user_and_time(roles, "CNN")
+		windows = ff.parse_windows(hp.get("windows"))
+		raw = ff.behavior_matrix(train_x, roles, windows)
+		matrix_scaler = StandardScaler().fit(raw)
+		inputs = [scale_behavior_matrix(matrix_scaler, raw, len(windows))]
+
+		encoder = None
+		if _as_bool(hp.get("use_tabular_branch"), True):
+			encoder = ff.TabularEncoder(excluded, max_categories=int(hp.get("max_categories", ff.DEFAULT_MAX_CATEGORIES)))
+			inputs.append(encoder.fit_transform(train_x))
+		net_kwargs = {
+			"conv_channels": parse_int_list(hp.get("conv_channels"), [32, 64, 128]),
+			"cnn_fc_dim": int(hp.get("cnn_fc_dim", 64)),
+			"tabular_in_features": encoder.feature_dim if encoder is not None else 0,
+			"tab_hidden_dim": int(hp.get("tab_hidden_dim", 32)),
+			"final_fc_dim": int(hp.get("final_fc_dim", 32)),
+			"dropout": float(hp.get("dropout", 0.25)),
+		}
+		net = networks.fit_classifier(
+			networks.FraudCNN2D(**net_kwargs),
+			inputs,
+			y_train,
+			epochs=int(hp.get("epochs", 12)),
+			batch_size=int(hp.get("batch_size", 512)),
+			learning_rate=float(hp.get("learning_rate", 0.001)),
+			weight_decay=float(hp.get("weight_decay", 1e-4)),
+			pos_weight=resolve_pos_weight(hp.get("pos_weight", "auto"), y_train),
+			seed=int(hp.get("random_state", 42)),
+			cosine_schedule=True,
+		)
+		return CNNFrameModel(roles, windows, matrix_scaler, encoder, networks.cpu_state_dict(net), net_kwargs)
+
+
+class LSTMTrainer(DeepFrameTrainer):
+	"""Per-user transaction-sequence LSTM, BiLSTM feature-sequence fallback without user/timestamp."""
+
+	def fit_frame_model(self, train_x: Any, y_train: np.ndarray, hp: Dict[str, Any], excluded: Set[str]) -> FrameScoringModel:
+		from usfds_core.services.training.models.deep import networks
+
+		roles = ff.resolve_roles(train_x.columns)
+		encoder = ff.TabularEncoder(excluded, max_categories=int(hp.get("max_categories", ff.DEFAULT_MAX_CATEGORIES)))
+		x_train = encoder.fit_transform(train_x)
+		net_kwargs = {
+			"hidden_dim": int(hp.get("hidden_dim", 64)),
+			"num_layers": int(hp.get("num_layers", 2)),
+			"fc_dim": int(hp.get("fc_dim", 32)),
+			"dropout": float(hp.get("dropout", 0.2)),
+		}
+		batch_size = int(hp.get("batch_size", 64))
+		common = {
+			"epochs": int(hp.get("epochs", 15)),
+			"learning_rate": float(hp.get("learning_rate", 0.001)),
+			"weight_decay": float(hp.get("weight_decay", 1e-4)),
+			"pos_weight": resolve_pos_weight(hp.get("pos_weight", "auto"), y_train),
+			"seed": int(hp.get("random_state", 42)),
+		}
+		if roles.user_col and roles.time_col:
+			net = networks.fit_sequence_classifier(
+				networks.TransactionLSTM(encoder.feature_dim, **net_kwargs),
+				x_train,
+				y_train,
+				ff.user_sequences(train_x, roles),
+				batch_size=batch_size,
+				**common,
+			)
+			mode = "sequence"
+		else:
+			logger.info("LSTM: no user_id/timestamp columns; using tabular BiLSTM fallback.")
+			net = networks.fit_classifier(
+				networks.TabularLSTM(encoder.feature_dim, **net_kwargs),
+				[x_train],
+				y_train,
+				batch_size=min(batch_size * 16, 1024),
+				**common,
+			)
+			mode = "tabular"
+		return LSTMFrameModel(mode, roles, encoder, networks.cpu_state_dict(net), net_kwargs)

@@ -5,7 +5,8 @@ that imports pandas. Loading, column roles, label checks and tabular encoding li
 frame models and trainers receive NumPy arrays from these helpers.
 """
 from dataclasses import dataclass
-from typing import Any, Iterable, List, Optional, Set, Tuple
+import re
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -15,11 +16,30 @@ from sklearn.pipeline import Pipeline as SklearnPipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
 from usfds_core.domain.schemas.preprocessing_config import NON_ML_COLUMNS, SystemColumn
-from usfds_core.domain.schemas.system_metadata import DEFAULT_SYSTEM_COLUMN_ALIASES, resolve_canonical_column
+from usfds_core.domain.schemas.system_metadata import (
+	DEFAULT_SYSTEM_COLUMN_ALIASES,
+	DEFAULT_SYSTEM_COLUMN_SPECS,
+	resolve_canonical_column,
+)
 from usfds_core.services.training.models.builtin_trainer import _normalize_categorical_values
 from usfds_core.services.training.workspace import TrainingRunWorkspace
 
 DEFAULT_MAX_CATEGORIES = 32
+BEHAVIOR_FEATURES: Tuple[str, ...] = (
+	"avg_amount",
+	"total_amount",
+	"bias_amount",
+	"count",
+	"uniq_merch",
+	"uniq_country",
+	"uniq_channel",
+	"std_amount",
+)
+DEFAULT_BEHAVIOR_WINDOWS: Tuple[str, ...] = ("1d", "2d", "3d", "7d", "14d", "30d", "60d", "90d")
+_UNKNOWN_USER = "__unknown_user__"
+_DOMAIN_ALIASES: Dict[str, List[str]] = {
+	str(spec["column_key"]): list(spec.get("aliases") or []) for spec in DEFAULT_SYSTEM_COLUMN_SPECS
+}
 
 
 @dataclass(frozen=True)
@@ -35,6 +55,10 @@ class FrameRoles:
 	channel_col: Optional[str]
 
 
+def _domain_col(cols: List[str], key: str) -> Optional[str]:
+	return resolve_canonical_column(cols, key, extra_aliases=_DOMAIN_ALIASES.get(key, []))
+
+
 def resolve_roles(columns: Iterable[str]) -> FrameRoles:
 	cols = [str(c) for c in columns]
 	return FrameRoles(
@@ -42,10 +66,18 @@ def resolve_roles(columns: Iterable[str]) -> FrameRoles:
 		user_col=resolve_canonical_column(cols, SystemColumn.USER_ID),
 		time_col=resolve_canonical_column(cols, SystemColumn.TIMESTAMP),
 		amount_col=resolve_canonical_column(cols, SystemColumn.AMOUNT),
-		merchant_col=resolve_canonical_column(cols, "category") or resolve_canonical_column(cols, "merchant"),
-		country_col=resolve_canonical_column(cols, "country"),
-		channel_col=resolve_canonical_column(cols, "channel"),
+		merchant_col=_domain_col(cols, "category") or _domain_col(cols, "merchant"),
+		country_col=_domain_col(cols, "country"),
+		channel_col=_domain_col(cols, "channel"),
 	)
+
+
+def require_user_and_time(roles: FrameRoles, model_label: str) -> None:
+	if not roles.user_col or not roles.time_col:
+		raise ValueError(
+			f"Mô hình {model_label} cần cả cột user_id và timestamp trong dataset FEATURE_ENGINEERED "
+			f"(tìm thấy user_id={roles.user_col!r}, timestamp={roles.time_col!r})."
+		)
 
 
 def label_column_names() -> Set[str]:
@@ -175,3 +207,170 @@ class TabularEncoder:
 			return list(self.num_cols), []
 		scaler = self.transformer.named_transformers_["num"].named_steps["scaler"]
 		return list(self.num_cols), [float(m) for m in scaler.mean_]
+
+
+def to_epoch_seconds(series: pd.Series) -> np.ndarray:
+	"""Numeric, datetime or string timestamps -> float64 epoch seconds; fails fast on null / unparseable."""
+	if series.isna().any():
+		raise ValueError(f"Cột thời gian '{series.name}' chứa {int(series.isna().sum())} giá trị rỗng.")
+	if pd.api.types.is_bool_dtype(series):
+		raise ValueError(f"Cột thời gian '{series.name}' không thể là kiểu boolean.")
+	if pd.api.types.is_datetime64_any_dtype(series):
+		arr = _datetime_seconds(pd.to_datetime(series, utc=True))
+	elif pd.api.types.is_numeric_dtype(series):
+		arr = series.to_numpy(dtype=np.float64)
+	else:
+		numeric = pd.to_numeric(series, errors="coerce")
+		if not numeric.isna().any():
+			arr = numeric.to_numpy(dtype=np.float64)
+		else:
+			parsed = pd.to_datetime(series, utc=True, errors="coerce", format="mixed")
+			if parsed.isna().any():
+				sample = series[parsed.isna()].astype(str).head(3).tolist()
+				raise ValueError(f"Cột thời gian '{series.name}' có giá trị không đọc được: {sample}")
+			arr = _datetime_seconds(parsed)
+	if not np.all(np.isfinite(arr)):
+		raise ValueError(f"Cột thời gian '{series.name}' chứa NaN hoặc Inf.")
+	return arr
+
+
+def _datetime_seconds(parsed: pd.Series) -> np.ndarray:
+	return (parsed - pd.Timestamp(0, tz="UTC")).dt.total_seconds().to_numpy(dtype=np.float64)
+
+
+def parse_windows(raw: Any) -> List[str]:
+	items = raw.split(",") if isinstance(raw, str) else list(raw or DEFAULT_BEHAVIOR_WINDOWS)
+	windows = [str(w).strip().lower() for w in items if str(w).strip()]
+	for w in windows:
+		_window_seconds(w)
+	if not windows:
+		raise ValueError("windows must contain at least one window such as '1d'.")
+	return windows
+
+
+def _window_seconds(window: str) -> float:
+	match = re.fullmatch(r"(\d+)([dh])", window)
+	if not match or int(match.group(1)) < 1:
+		raise ValueError(f"Unsupported behavior window '{window}'; expected '<N>d' or '<N>h'.")
+	return int(match.group(1)) * (86_400.0 if match.group(2) == "d" else 3_600.0)
+
+
+def _ordered_meta(df: pd.DataFrame, roles: FrameRoles, history: Optional[pd.DataFrame]) -> Tuple[pd.DataFrame, int]:
+	"""Concat (history, df) sorted by (user, time, split, original row); returns meta + df split tag."""
+	frames = [history, df] if history is not None else [df]
+	parts = []
+	for tag, frame in enumerate(frames):
+		missing = [c for c in (roles.user_col, roles.time_col) if c not in frame.columns]
+		if missing:
+			raise ValueError(f"Dữ liệu thiếu cột ngữ cảnh mô hình cần: {missing}")
+		amount = (
+			pd.to_numeric(frame[roles.amount_col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+			if roles.amount_col and roles.amount_col in frame.columns
+			else np.zeros(len(frame))
+		)
+		part = pd.DataFrame({
+			"user": frame[roles.user_col].astype("string").fillna(_UNKNOWN_USER).to_numpy(dtype=object),
+			"ts": to_epoch_seconds(frame[roles.time_col]),
+			"amt": amount,
+			"split": tag,
+			"orig": np.arange(len(frame)),
+		})
+		for key, col in (("merch", roles.merchant_col), ("country", roles.country_col), ("channel", roles.channel_col)):
+			part[key] = frame[col].to_numpy(dtype=object) if col and col in frame.columns else None
+		parts.append(part)
+	meta = pd.concat(parts, ignore_index=True).sort_values(["user", "ts", "split", "orig"], kind="mergesort")
+	return meta.reset_index(drop=True), len(frames) - 1
+
+
+def _sliding_nunique(codes: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
+	"""Distinct count of codes[starts[i]:ends[i]] for nondecreasing starts/ends (two pointers)."""
+	out = np.zeros(len(codes), dtype=np.float64)
+	counts: Dict[int, int] = {}
+	distinct = lo = hi = 0
+	for i in range(len(codes)):
+		while hi < ends[i]:
+			c = codes[hi]
+			counts[c] = counts.get(c, 0) + 1
+			if counts[c] == 1:
+				distinct += 1
+			hi += 1
+		while lo < starts[i]:
+			c = codes[lo]
+			counts[c] -= 1
+			if counts[c] == 0:
+				distinct -= 1
+			lo += 1
+		out[i] = distinct
+	return out
+
+
+def behavior_matrix(
+	df: pd.DataFrame,
+	roles: FrameRoles,
+	windows: Sequence[str],
+	history: Optional[pd.DataFrame] = None,
+) -> np.ndarray:
+	"""Causal per-user rolling behavior features (ported from usfds-experiments CNN).
+
+	For each row at time t and window w, aggregates the same user's earlier rows with time in
+	[t - w, t) (the current row and same-timestamp rows are excluded). Returns float32 (n, H*W) in
+	`df` row order with layout feature-major (BEHAVIOR_FEATURES x windows). `history` rows provide
+	context only and are not returned.
+	"""
+	require_user_and_time(roles, "hành vi (CNN)")
+	n_out = len(df)
+	n_win = len(windows)
+	if n_out == 0:
+		return np.empty((0, len(BEHAVIOR_FEATURES) * n_win), dtype=np.float32)
+	meta, out_tag = _ordered_meta(df, roles, history)
+	ts = meta["ts"].to_numpy(dtype=np.float64)
+	amt = meta["amt"].to_numpy(dtype=np.float64)
+	user_codes = pd.factorize(meta["user"])[0]
+	bounds = np.r_[0, np.flatnonzero(np.diff(user_codes)) + 1, len(meta)]
+	cs = np.r_[0.0, np.cumsum(amt)]
+	cs2 = np.r_[0.0, np.cumsum(amt * amt)]
+	cat_codes = {
+		key: pd.factorize(meta[key], use_na_sentinel=False)[0] if meta[key].notna().any() else None
+		for key in ("merch", "country", "channel")
+	}
+
+	grid = np.zeros((len(meta), len(BEHAVIOR_FEATURES), n_win), dtype=np.float64)
+	idx = {name: i for i, name in enumerate(BEHAVIOR_FEATURES)}
+	for w_i, window in enumerate(windows):
+		w_sec = _window_seconds(window)
+		starts = np.empty(len(meta), dtype=np.int64)
+		ends = np.empty(len(meta), dtype=np.int64)
+		for a, b in zip(bounds[:-1], bounds[1:]):
+			t = ts[a:b]
+			starts[a:b] = a + np.searchsorted(t, t - w_sec, side="left")
+			ends[a:b] = a + np.searchsorted(t, t, side="left")
+		count = (ends - starts).astype(np.float64)
+		total = cs[ends] - cs[starts]
+		sq = cs2[ends] - cs2[starts]
+		mean = np.divide(total, count, out=np.zeros_like(total), where=count > 0)
+		var = np.divide(sq - total * mean, count - 1, out=np.zeros_like(total), where=count > 1)
+		grid[:, idx["avg_amount"], w_i] = mean
+		grid[:, idx["total_amount"], w_i] = total
+		grid[:, idx["bias_amount"], w_i] = amt - mean
+		grid[:, idx["count"], w_i] = count
+		grid[:, idx["std_amount"], w_i] = np.sqrt(np.maximum(var, 0.0))
+		for key, feat in (("merch", "uniq_merch"), ("country", "uniq_country"), ("channel", "uniq_channel")):
+			if cat_codes[key] is not None:
+				grid[:, idx[feat], w_i] = _sliding_nunique(cat_codes[key], starts, ends)
+
+	sel = meta.index[meta["split"].to_numpy() == out_tag]
+	result = np.empty((n_out, len(BEHAVIOR_FEATURES) * n_win), dtype=np.float32)
+	result[meta.loc[sel, "orig"].to_numpy()] = grid[sel].reshape(len(sel), -1)
+	return np.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def user_sequences(df: pd.DataFrame, roles: FrameRoles) -> List[np.ndarray]:
+	"""Row positions of `df` grouped by user in chronological order (ported from experiments LSTM)."""
+	require_user_and_time(roles, "chuỗi giao dịch (LSTM)")
+	if len(df) == 0:
+		return []
+	meta, _ = _ordered_meta(df, roles, None)
+	user_codes = pd.factorize(meta["user"])[0]
+	bounds = np.r_[0, np.flatnonzero(np.diff(user_codes)) + 1, len(meta)]
+	orig = meta["orig"].to_numpy(dtype=np.int64)
+	return [orig[a:b] for a, b in zip(bounds[:-1], bounds[1:])]

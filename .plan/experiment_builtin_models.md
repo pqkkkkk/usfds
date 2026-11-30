@@ -1,7 +1,7 @@
 # Plan: Đưa model của `usfds-experiments` vào Model Registry dưới dạng built-in
 
 > **Task ID:** `experiment_builtin_models` (= this file name) · **Issues:** ISS-068 (mới, tạo khi bắt đầu implement) · **Spec:** [`detection/training/suc-spec.md`](../docs/features/detection/training/suc-spec.md), [`docs/arch/modules/training-and-models.md`](../docs/arch/modules/training-and-models.md)
-> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M2)
+> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M3)
 
 ## 1. Context (facts)
 - `usfds-experiments` có 7 adapter (`usfds-experiments/src/usfds_experiments/models/__init__.py`). `xgboost`, `random_forest` đã là built-in; 5 model chưa có trong hệ thống: `ffnn` (`ffnn_model.py`), `cnn` (`cnn_model.py`, rolling behavioral matrix theo user × cửa sổ 1d…90d), `lstm` (`lstm_model.py`, sequence theo user, fallback `TabularLSTM`), `gnn_temporal`, `gnn_bipartite` (`gnn_models.py`, PyG `SAGEConv`/`GATConv`/`GCNConv`/`HeteroConv`). Code experiments dùng polars + torch (+ torch_geometric).
@@ -172,10 +172,10 @@ sequenceDiagram
   - [x] [core] Nhánh `frame_model_joblib` trong `inference/executor.py`
   - [x] [tests] +1 entry `PANDAS_IMPORT_ALLOWLIST` có comment
   - [x] [verify] `./scripts/test.sh core`
-- [ ] **M2 — CNN + LSTM** (core)
-  - [ ] [tests] Viết test M2
-  - [ ] [core] Rolling behavioral matrix + sequence builder trong `frame_features.py`; `FraudCNN2D`, `TransactionLSTM`, `TabularLSTM`; frame model + trainer
-  - [ ] [verify] `./scripts/test.sh core`
+- [x] **M2 — CNN + LSTM** (core)
+  - [x] [tests] Viết test M2
+  - [x] [core] Rolling behavioral matrix + sequence builder trong `frame_features.py`; `FraudCNN2D`, `TransactionLSTM`, `TabularLSTM`; frame model + trainer
+  - [x] [verify] `./scripts/test.sh core`
 - [ ] **M3 — GNN temporal + bipartite** (core)
   - [ ] [tests] Viết test M3
   - [ ] [core] Graph builder trong `frame_features.py`; builder PyG lazy (`graphsage`/`gat`/`gcn`, `HeteroConv`); frame model + trainer
@@ -190,6 +190,7 @@ sequenceDiagram
 
 Checkpoint log (the agent appends one line per finished milestone):
 - 26-11-30 M1 done: core `258 passed, 15 skipped`; notes: catalog thêm M2/M3 entries theo milestone; `validate_probabilities` đặt trong `frame_models.py` để inference không import trainer; `import_torch()` trên macOS nạp xgboost trước torch + `set_num_threads(1)` (workaround SIGSEGV từ experiments).
+- 26-11-30 M2 done: core `264 passed, 15 skipped`; notes: CNN chấm test với train làm history (giống experiments), LSTM không dùng history (giống experiments: sequence chỉ trong split); sửa lỗi epoch của cột datetime64 trong `to_epoch_seconds` (test causal bắt được); 100k dòng dựng behavior matrix ~0.8 s.
 
 ## 7. Review hotspots (filled in after implementation)
 - —

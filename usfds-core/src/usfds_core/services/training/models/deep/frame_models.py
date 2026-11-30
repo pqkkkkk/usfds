@@ -43,3 +43,58 @@ class FFNNFrameModel(FrameScoringModel):
 		net = networks.TabularFFNN(self.encoder.feature_dim, self.hidden_dims, self.dropout)
 		net.load_state_dict(self.state_dict)
 		return networks.predict_proba(net, [self.encoder.transform(df)])
+
+
+class CNNFrameModel(FrameScoringModel):
+	"""Behavior-matrix CNN; `history` (e.g. train split) only adds earlier context rows."""
+
+	def __init__(self, roles: Any, windows: List[str], matrix_scaler: Any, encoder: Optional[Any], state_dict: dict, net_kwargs: dict) -> None:
+		self.roles = roles
+		self.windows = list(windows)
+		self.matrix_scaler = matrix_scaler
+		self.encoder = encoder
+		self.state_dict = state_dict
+		self.net_kwargs = dict(net_kwargs)
+
+	def predict_proba_frame(self, df: Any, history: Optional[Any] = None) -> np.ndarray:
+		from usfds_core.services.training.models.deep import frame_features as ff
+		from usfds_core.services.training.models.deep import networks
+
+		inputs = [scale_behavior_matrix(self.matrix_scaler, ff.behavior_matrix(df, self.roles, self.windows, history=history), len(self.windows))]
+		if self.encoder is not None:
+			inputs.append(self.encoder.transform(df))
+		net = networks.FraudCNN2D(**self.net_kwargs)
+		net.load_state_dict(self.state_dict)
+		return networks.predict_proba(net, inputs)
+
+
+def scale_behavior_matrix(scaler: Any, raw: np.ndarray, n_windows: int) -> np.ndarray:
+	"""Apply the train-fitted scaler and reshape to (N, 1, features, windows)."""
+	if len(raw) == 0:
+		return raw.reshape(0, 1, -1, n_windows)
+	scaled = np.nan_to_num(scaler.transform(raw), nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+	return scaled.reshape(len(raw), 1, -1, n_windows)
+
+
+class LSTMFrameModel(FrameScoringModel):
+	"""Per-user sequence LSTM ("sequence") or feature-sequence BiLSTM fallback ("tabular")."""
+
+	def __init__(self, mode: str, roles: Any, encoder: Any, state_dict: dict, net_kwargs: dict) -> None:
+		self.mode = mode
+		self.roles = roles
+		self.encoder = encoder
+		self.state_dict = state_dict
+		self.net_kwargs = dict(net_kwargs)
+
+	def predict_proba_frame(self, df: Any, history: Optional[Any] = None) -> np.ndarray:
+		from usfds_core.services.training.models.deep import frame_features as ff
+		from usfds_core.services.training.models.deep import networks
+
+		x = self.encoder.transform(df)
+		if self.mode == "sequence":
+			net = networks.TransactionLSTM(self.encoder.feature_dim, **self.net_kwargs)
+			net.load_state_dict(self.state_dict)
+			return networks.predict_sequences(net, x, ff.user_sequences(df, self.roles))
+		net = networks.TabularLSTM(self.encoder.feature_dim, **self.net_kwargs)
+		net.load_state_dict(self.state_dict)
+		return networks.predict_proba(net, [x])

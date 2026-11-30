@@ -95,6 +95,58 @@ BUILTIN_MODEL_CATALOG: Tuple[BuiltinModelSpec, ...] = (
 			**_DEEP_COMMON_SCHEMA,
 		),
 	),
+	BuiltinModelSpec(
+		model_id=UUID("00000000-0000-0000-0000-000000000004"),
+		model_name="cnn",
+		trainer_ref=f"{_DEEP_TRAINERS}:CNNTrainer",
+		display_name="Behavioral 2D CNN",
+		description=(
+			"Built-in PyTorch 2D CNN over per-user rolling behavior windows (1d..90d) fused with tabular features. "
+			"Requires user_id + timestamp; scoring uses history inside the scored batch only. Requires torch."
+		),
+		framework="pytorch",
+		required_roles=("user_id", "timestamp"),
+		default_hyperparameters={
+			"windows": "1d,2d,3d,7d,14d,30d,60d,90d", "epochs": 12, "batch_size": 512, "learning_rate": 0.001,
+			"weight_decay": 0.0001, "dropout": 0.25, "use_tabular_branch": True, **_DEEP_COMMON_DEFAULTS,
+		},
+		hyperparameter_schema=_schema(
+			windows={"type": "string", "default": "1d,2d,3d,7d,14d,30d,60d,90d", "description": "Cửa sổ hành vi, dạng <N>d hoặc <N>h, cách nhau bởi dấu phẩy."},
+			epochs={"type": _INT, "default": 12, "minimum": 1},
+			batch_size={"type": _INT, "default": 512, "minimum": 2},
+			learning_rate={"type": _NUM, "default": 0.001, "minimum": 0.000001},
+			weight_decay={"type": _NUM, "default": 0.0001, "minimum": 0.0},
+			dropout={"type": _NUM, "default": 0.25, "minimum": 0.0, "maximum": 0.9},
+			use_tabular_branch={"type": "boolean", "default": True, "enum": [True, False]},
+			**_DEEP_COMMON_SCHEMA,
+		),
+	),
+	BuiltinModelSpec(
+		model_id=UUID("00000000-0000-0000-0000-000000000005"),
+		model_name="lstm",
+		trainer_ref=f"{_DEEP_TRAINERS}:LSTMTrainer",
+		display_name="Transaction-Sequence LSTM",
+		description=(
+			"Built-in PyTorch LSTM over each user's chronological transactions (falls back to a tabular BiLSTM "
+			"without user_id/timestamp). Scoring uses sequences inside the scored batch only. Requires torch."
+		),
+		framework="pytorch",
+		default_hyperparameters={
+			"hidden_dim": 64, "num_layers": 2, "fc_dim": 32, "epochs": 15, "batch_size": 64,
+			"learning_rate": 0.001, "weight_decay": 0.0001, "dropout": 0.2, **_DEEP_COMMON_DEFAULTS,
+		},
+		hyperparameter_schema=_schema(
+			hidden_dim={"type": _INT, "default": 64, "minimum": 1},
+			num_layers={"type": _INT, "default": 2, "minimum": 1},
+			fc_dim={"type": _INT, "default": 32, "minimum": 1},
+			epochs={"type": _INT, "default": 15, "minimum": 1},
+			batch_size={"type": _INT, "default": 64, "minimum": 1},
+			learning_rate={"type": _NUM, "default": 0.001, "minimum": 0.000001},
+			weight_decay={"type": _NUM, "default": 0.0001, "minimum": 0.0},
+			dropout={"type": _NUM, "default": 0.2, "minimum": 0.0, "maximum": 0.9},
+			**_DEEP_COMMON_SCHEMA,
+		),
+	),
 )
 
 _LOOKUP: Dict[str, BuiltinModelSpec] = {
