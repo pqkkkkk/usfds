@@ -374,3 +374,68 @@ def user_sequences(df: pd.DataFrame, roles: FrameRoles) -> List[np.ndarray]:
 	bounds = np.r_[0, np.flatnonzero(np.diff(user_codes)) + 1, len(meta)]
 	orig = meta["orig"].to_numpy(dtype=np.int64)
 	return [orig[a:b] for a, b in zip(bounds[:-1], bounds[1:])]
+
+
+def temporal_edges(df: pd.DataFrame, roles: FrameRoles, max_prev_k: int = 2, history: Optional[pd.DataFrame] = None) -> np.ndarray:
+	"""Causal intra-user edges (ported from experiments `gnn_temporal`): each transaction receives an edge
+	from each of its user's `max_prev_k` previous transactions.
+
+	Node ids: `history` rows first (0..h-1), then `df` rows (h..h+n-1). Edges never point from a later
+	transaction to an earlier one, nor from the scored frame back into `history`.
+	"""
+	require_user_and_time(roles, "GNN temporal")
+	if max_prev_k < 1:
+		raise ValueError(f"max_prev_k must be >= 1, got {max_prev_k}.")
+	meta, _ = _ordered_meta(df, roles, history)
+	n_hist = len(history) if history is not None else 0
+	split = meta["split"].to_numpy()
+	node = np.where(split == 0, meta["orig"].to_numpy(), meta["orig"].to_numpy() + n_hist) if n_hist else meta["orig"].to_numpy()
+	user_codes = pd.factorize(meta["user"])[0]
+	src_parts, dst_parts = [], []
+	for k in range(1, int(max_prev_k) + 1):
+		if k >= len(meta):
+			break
+		same_user = user_codes[k:] == user_codes[:-k]
+		forward = split[:-k] <= split[k:]
+		keep = same_user & forward
+		src_parts.append(node[:-k][keep])
+		dst_parts.append(node[k:][keep])
+	if not src_parts:
+		return np.zeros((2, 0), dtype=np.int64)
+	return np.vstack([np.concatenate(src_parts), np.concatenate(dst_parts)]).astype(np.int64)
+
+
+def bipartite_graph(
+	df: pd.DataFrame,
+	roles: FrameRoles,
+	history: Optional[pd.DataFrame] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+	"""User <-> transaction graph (ported from experiments `gnn_bipartite`).
+
+	Transactions are `history` rows then `df` rows. User profile statistics (log1p count, and mean / std /
+	max amount when an amount column exists) come from `history` when given (e.g. the train split while
+	scoring test), otherwise from `df` itself. Returns (user index per transaction, raw user stats,
+	mask of users that have statistics); users without statistics get a zero (cold-start) vector.
+	"""
+	require_user_and_time(roles, "GNN bipartite")
+	frames = [history, df] if history is not None else [df]
+	user_series = [f[roles.user_col].astype("string").fillna(_UNKNOWN_USER) for f in frames]
+	all_users = pd.concat(user_series, ignore_index=True)
+	codes, uniques = pd.factorize(all_users)
+	source = frames[0]
+	source_users = user_series[0]
+	stats = pd.DataFrame({"user": source_users.to_numpy(dtype=object)})
+	has_amount = bool(roles.amount_col and roles.amount_col in source.columns)
+	if has_amount:
+		stats["amt"] = pd.to_numeric(source[roles.amount_col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+		grouped = stats.groupby("user", sort=False)["amt"].agg(["count", "mean", "std", "max"]).fillna(0.0)
+		grouped["count"] = np.log1p(grouped["count"].astype(np.float64))
+	else:
+		grouped = stats.groupby("user", sort=False).size().to_frame("count")
+		grouped["count"] = np.log1p(grouped["count"].astype(np.float64))
+	user_stats = np.zeros((len(uniques), grouped.shape[1]), dtype=np.float64)
+	positions = pd.Index(uniques).get_indexer(grouped.index)
+	user_stats[positions] = np.nan_to_num(grouped.to_numpy(dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+	seen = np.zeros(len(uniques), dtype=bool)
+	seen[positions] = True
+	return codes.astype(np.int64), user_stats, seen

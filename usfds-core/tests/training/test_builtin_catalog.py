@@ -71,6 +71,10 @@ def test_importing_catalog_and_factory_does_not_import_torch():
 	"model_name, expected_profile",
 	[
 		("ffnn", "dl-pytorch-gpu"),
+		("cnn", "dl-pytorch-gpu"),
+		("lstm", "dl-pytorch-gpu"),
+		("gnn_temporal", "dl-pyg-gpu"),
+		("gnn_bipartite", "dl-pyg-gpu"),
 		("random_forest", "tabular-sklearn"),
 		("xgboost", "tabular-gbdt"),
 	],

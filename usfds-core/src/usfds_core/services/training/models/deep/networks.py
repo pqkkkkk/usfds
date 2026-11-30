@@ -263,3 +263,135 @@ def predict_proba(net: "nn.Module", inputs: Sequence[np.ndarray], batch_size: in
 
 def cpu_state_dict(net: "nn.Module") -> dict:
 	return {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
+
+
+def import_torch_geometric():
+	try:
+		import torch_geometric.nn as pyg_nn
+	except ImportError as exc:
+		raise RuntimeError("Mô hình built-in GNN cần torch-geometric: cài `usfds-core[gnn]`.") from exc
+	return pyg_nn
+
+
+class TemporalGNN(nn.Module):
+	"""Homogeneous transaction-graph GNN: GraphSAGE / GAT / GCN layers + BatchNorm (ported from experiments)."""
+
+	def __init__(self, arch: str, in_channels: int, hidden_channels: int = 128, num_layers: int = 2, dropout: float = 0.3) -> None:
+		super().__init__()
+		pyg_nn = import_torch_geometric()
+		self.arch = arch.strip().lower()
+		self.dropout = dropout
+		self.convs = nn.ModuleList()
+		self.bns = nn.ModuleList()
+		n_layers = max(int(num_layers), 1)
+		if self.arch == "graphsage":
+			dims = [in_channels] + [hidden_channels] * n_layers
+			for d_in, d_out in zip(dims[:-1], dims[1:]):
+				self.convs.append(pyg_nn.SAGEConv(d_in, d_out, aggr="mean"))
+				self.bns.append(nn.BatchNorm1d(d_out))
+			out_dim = hidden_channels
+		elif self.arch == "gcn":
+			dims = [in_channels] + [hidden_channels] * n_layers
+			for d_in, d_out in zip(dims[:-1], dims[1:]):
+				self.convs.append(pyg_nn.GCNConv(d_in, d_out))
+				self.bns.append(nn.BatchNorm1d(d_out))
+			out_dim = hidden_channels
+		elif self.arch == "gat":
+			heads = 2
+			per_head = max(hidden_channels // heads, 8)
+			self.convs.append(pyg_nn.GATConv(in_channels, per_head, heads=heads, concat=True, dropout=dropout))
+			self.bns.append(nn.BatchNorm1d(per_head * heads))
+			for _ in range(max(n_layers - 2, 0)):
+				self.convs.append(pyg_nn.GATConv(per_head * heads, per_head, heads=heads, concat=True, dropout=dropout))
+				self.bns.append(nn.BatchNorm1d(per_head * heads))
+			out_dim = per_head * heads
+			if n_layers > 1:
+				self.convs.append(pyg_nn.GATConv(per_head * heads, per_head, heads=1, concat=False, dropout=dropout))
+				self.bns.append(nn.BatchNorm1d(per_head))
+				out_dim = per_head
+		else:
+			raise ValueError(f"Unsupported GNN temporal architecture '{arch}'. Expected 'graphsage', 'gat', or 'gcn'.")
+		self.activation = nn.ELU() if self.arch == "gat" else nn.ReLU()
+		mid = max(out_dim // 2, 1)
+		self.classifier = nn.Sequential(nn.Linear(out_dim, mid), self.activation, nn.Dropout(dropout), nn.Linear(mid, 1))
+
+	def forward(self, x: "torch.Tensor", edge_index: "torch.Tensor") -> "torch.Tensor":
+		for conv, bn in zip(self.convs, self.bns):
+			x = nn.functional.dropout(self.activation(bn(conv(x, edge_index))), p=self.dropout, training=self.training)
+		return self.classifier(x).squeeze(-1)
+
+
+_PERFORMS = ("user", "performs", "transaction")
+_PERFORMED_BY = ("transaction", "performed_by", "user")
+
+
+class BipartiteGNN(nn.Module):
+	"""User <-> transaction heterogeneous GraphSAGE with residual updates (ported from experiments)."""
+
+	def __init__(self, user_in_dim: int, tx_in_dim: int, hidden_channels: int = 64, num_layers: int = 2, dropout: float = 0.3) -> None:
+		super().__init__()
+		pyg_nn = import_torch_geometric()
+		self.dropout = dropout
+		self.user_proj = nn.Linear(user_in_dim, hidden_channels)
+		self.tx_proj = nn.Linear(tx_in_dim, hidden_channels)
+		self.convs = nn.ModuleList([
+			pyg_nn.HeteroConv(
+				{
+					_PERFORMS: pyg_nn.SAGEConv((hidden_channels, hidden_channels), hidden_channels, aggr="mean"),
+					_PERFORMED_BY: pyg_nn.SAGEConv((hidden_channels, hidden_channels), hidden_channels, aggr="mean"),
+				},
+				aggr="sum",
+			)
+			for _ in range(max(int(num_layers), 1))
+		])
+		mid = max(hidden_channels // 2, 1)
+		self.classifier = nn.Sequential(nn.Linear(hidden_channels, mid), nn.ReLU(), nn.Dropout(dropout), nn.Linear(mid, 1))
+
+	def forward(self, user_x: "torch.Tensor", tx_x: "torch.Tensor", tx_user: "torch.Tensor") -> "torch.Tensor":
+		tx_ids = torch.arange(tx_x.shape[0], device=tx_x.device)
+		edges = {
+			_PERFORMS: torch.stack([tx_user, tx_ids], dim=0),
+			_PERFORMED_BY: torch.stack([tx_ids, tx_user], dim=0),
+		}
+		h = {"user": torch.relu(self.user_proj(user_x)), "transaction": torch.relu(self.tx_proj(tx_x))}
+		for conv in self.convs:
+			out = conv(h, edges)
+			h = {
+				k: nn.functional.dropout(torch.relu(out[k] + h[k]) if k in out else h[k], p=self.dropout, training=self.training)
+				for k in h
+			}
+		return self.classifier(h["transaction"]).squeeze(-1)
+
+
+def fit_full_batch(
+	net: "nn.Module",
+	inputs: Sequence[np.ndarray],
+	y: np.ndarray,
+	epochs: int,
+	learning_rate: float,
+	weight_decay: float,
+	pos_weight: Optional[float],
+	seed: int,
+) -> "nn.Module":
+	"""Full-graph training: one optimizer step per epoch over all (train) nodes, fixed epochs."""
+	torch.manual_seed(seed)
+	device = resolve_device()
+	net = net.to(device)
+	tensors = [torch.as_tensor(a).to(device) for a in inputs]
+	target = torch.as_tensor(y, dtype=torch.float32, device=device)
+	weight = torch.tensor([pos_weight], dtype=torch.float32, device=device) if pos_weight is not None else None
+	criterion = nn.BCEWithLogitsLoss(pos_weight=weight)
+	optimizer = torch.optim.AdamW(net.parameters(), lr=learning_rate, weight_decay=weight_decay)
+	for _ in range(max(1, int(epochs))):
+		net.train()
+		optimizer.zero_grad()
+		loss = criterion(net(*tensors), target)
+		loss.backward()
+		optimizer.step()
+	return net.to("cpu").eval()
+
+
+def predict_full_batch(net: "nn.Module", inputs: Sequence[np.ndarray]) -> np.ndarray:
+	net = net.to("cpu").eval()
+	with torch.no_grad():
+		return torch.sigmoid(net(*[torch.as_tensor(a) for a in inputs])).reshape(-1).numpy().astype(np.float64)

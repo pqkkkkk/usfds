@@ -41,6 +41,10 @@ _DEEP_COMMON_SCHEMA: Dict[str, Dict[str, Any]] = {
 	"max_categories": {"type": _INT, "default": 32, "minimum": 2},
 	"random_state": {"type": _INT, "default": 42},
 }
+_GNN_COMMON_SCHEMA: Dict[str, Dict[str, Any]] = {
+	**_DEEP_COMMON_SCHEMA,
+	"pos_weight": {"type": "string", "default": "auto", "description": "'auto' = sqrt(n_neg/n_pos), 'none', hoặc một số dương."},
+}
 
 BUILTIN_MODEL_CATALOG: Tuple[BuiltinModelSpec, ...] = (
 	BuiltinModelSpec(
@@ -145,6 +149,59 @@ BUILTIN_MODEL_CATALOG: Tuple[BuiltinModelSpec, ...] = (
 			weight_decay={"type": _NUM, "default": 0.0001, "minimum": 0.0},
 			dropout={"type": _NUM, "default": 0.2, "minimum": 0.0, "maximum": 0.9},
 			**_DEEP_COMMON_SCHEMA,
+		),
+	),
+	BuiltinModelSpec(
+		model_id=UUID("00000000-0000-0000-0000-000000000006"),
+		model_name="gnn_temporal",
+		trainer_ref=f"{_DEEP_TRAINERS}:GNNTemporalTrainer",
+		display_name="Temporal Transaction GNN",
+		description=(
+			"Built-in PyTorch Geometric GNN (GraphSAGE / GAT / GCN) over a graph linking each transaction to the "
+			"same user's previous ones. Requires user_id + timestamp; scoring uses the scored batch only. "
+			"Requires torch-geometric."
+		),
+		framework="pyg",
+		required_roles=("user_id", "timestamp"),
+		default_hyperparameters={
+			"arch": "graphsage", "hidden_dim": 128, "num_layers": 2, "dropout": 0.3, "epochs": 50,
+			"learning_rate": 0.005, "weight_decay": 0.0001, "max_prev_k": 2, **_DEEP_COMMON_DEFAULTS,
+		},
+		hyperparameter_schema=_schema(
+			arch={"type": "string", "default": "graphsage", "enum": ["graphsage", "gat", "gcn"]},
+			hidden_dim={"type": _INT, "default": 128, "minimum": 1},
+			num_layers={"type": _INT, "default": 2, "minimum": 1},
+			dropout={"type": _NUM, "default": 0.3, "minimum": 0.0, "maximum": 0.9},
+			epochs={"type": _INT, "default": 50, "minimum": 1},
+			learning_rate={"type": _NUM, "default": 0.005, "minimum": 0.000001},
+			weight_decay={"type": _NUM, "default": 0.0001, "minimum": 0.0},
+			max_prev_k={"type": _INT, "default": 2, "minimum": 1},
+			**_GNN_COMMON_SCHEMA,
+		),
+	),
+	BuiltinModelSpec(
+		model_id=UUID("00000000-0000-0000-0000-000000000007"),
+		model_name="gnn_bipartite",
+		trainer_ref=f"{_DEEP_TRAINERS}:GNNBipartiteTrainer",
+		display_name="User-Transaction Bipartite GNN",
+		description=(
+			"Built-in PyTorch Geometric heterogeneous GraphSAGE over a user <-> transaction graph with user amount "
+			"profiles. Requires user_id + timestamp; scoring uses the scored batch only. Requires torch-geometric."
+		),
+		framework="pyg",
+		required_roles=("user_id", "timestamp"),
+		default_hyperparameters={
+			"hidden_dim": 64, "num_layers": 2, "dropout": 0.3, "epochs": 50,
+			"learning_rate": 0.005, "weight_decay": 0.0001, **_DEEP_COMMON_DEFAULTS,
+		},
+		hyperparameter_schema=_schema(
+			hidden_dim={"type": _INT, "default": 64, "minimum": 1},
+			num_layers={"type": _INT, "default": 2, "minimum": 1},
+			dropout={"type": _NUM, "default": 0.3, "minimum": 0.0, "maximum": 0.9},
+			epochs={"type": _INT, "default": 50, "minimum": 1},
+			learning_rate={"type": _NUM, "default": 0.005, "minimum": 0.000001},
+			weight_decay={"type": _NUM, "default": 0.0001, "minimum": 0.0},
+			**_GNN_COMMON_SCHEMA,
 		),
 	),
 )

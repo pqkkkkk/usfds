@@ -7,7 +7,7 @@ train for a fixed number of epochs.
 """
 from abc import abstractmethod
 import logging
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 import joblib
 import numpy as np
@@ -20,8 +20,11 @@ from usfds_core.services.training.models.deep.frame_models import (
 	CNNFrameModel,
 	FFNNFrameModel,
 	FrameScoringModel,
+	GNNBipartiteFrameModel,
+	GNNTemporalFrameModel,
 	LSTMFrameModel,
 	scale_behavior_matrix,
+	scale_user_stats,
 	validate_probabilities,
 )
 from usfds_core.services.training.workspace import TrainingRunWorkspace
@@ -39,6 +42,18 @@ def resolve_pos_weight(raw: Any, y_train: np.ndarray) -> float:
 	if not np.isfinite(value) or value <= 0:
 		raise ValueError(f"pos_weight must be 'auto' or a positive number, got {raw!r}.")
 	return value
+
+
+def resolve_gnn_pos_weight(raw: Any, y_train: np.ndarray) -> Optional[float]:
+	"""GNN variant from usfds-experiments: 'auto' -> sqrt(n_neg / n_pos); 'none' -> unweighted."""
+	text = str(raw).strip().lower() if raw is not None else "auto"
+	if text == "auto":
+		n_pos = int(np.sum(y_train == 1))
+		ratio = (int(np.sum(y_train == 0)) / n_pos) if n_pos > 0 else 1.0
+		return float(np.sqrt(ratio))
+	if text in {"none", "null"}:
+		return None
+	return resolve_pos_weight(raw, y_train)
 
 
 def parse_int_list(raw: Any, default: List[int]) -> List[int]:
@@ -227,3 +242,73 @@ class LSTMTrainer(DeepFrameTrainer):
 			)
 			mode = "tabular"
 		return LSTMFrameModel(mode, roles, encoder, networks.cpu_state_dict(net), net_kwargs)
+
+
+class _GNNTrainer(DeepFrameTrainer):
+	framework: str = "pyg"
+
+	@staticmethod
+	def _common(hp: Dict[str, Any], y_train: np.ndarray) -> Dict[str, Any]:
+		return {
+			"epochs": int(hp.get("epochs", 50)),
+			"learning_rate": float(hp.get("learning_rate", 0.005)),
+			"weight_decay": float(hp.get("weight_decay", 1e-4)),
+			"pos_weight": resolve_gnn_pos_weight(hp.get("pos_weight", "auto"), y_train),
+			"seed": int(hp.get("random_state", 42)),
+		}
+
+
+class GNNTemporalTrainer(_GNNTrainer):
+	"""Transaction graph with causal intra-user edges (ported from usfds-experiments `gnn_temporal`)."""
+
+	def fit_frame_model(self, train_x: Any, y_train: np.ndarray, hp: Dict[str, Any], excluded: Set[str]) -> FrameScoringModel:
+		from usfds_core.services.training.models.deep import networks
+
+		roles = ff.resolve_roles(train_x.columns)
+		ff.require_user_and_time(roles, "GNN temporal")
+		encoder = ff.TabularEncoder(excluded, max_categories=int(hp.get("max_categories", ff.DEFAULT_MAX_CATEGORIES)))
+		x_train = encoder.fit_transform(train_x)
+		max_prev_k = int(hp.get("max_prev_k", 2))
+		edges = ff.temporal_edges(train_x, roles, max_prev_k)
+		net_kwargs = {
+			"arch": str(hp.get("arch", "graphsage")),
+			"hidden_channels": int(hp.get("hidden_dim", 128)),
+			"num_layers": int(hp.get("num_layers", 2)),
+			"dropout": float(hp.get("dropout", 0.3)),
+		}
+		net = networks.fit_full_batch(
+			networks.TemporalGNN(in_channels=encoder.feature_dim, **net_kwargs),
+			[x_train, edges],
+			y_train,
+			**self._common(hp, y_train),
+		)
+		return GNNTemporalFrameModel(roles, encoder, max_prev_k, networks.cpu_state_dict(net), net_kwargs)
+
+
+class GNNBipartiteTrainer(_GNNTrainer):
+	"""User <-> transaction heterogeneous GNN (ported from usfds-experiments `gnn_bipartite`)."""
+
+	def fit_frame_model(self, train_x: Any, y_train: np.ndarray, hp: Dict[str, Any], excluded: Set[str]) -> FrameScoringModel:
+		from sklearn.preprocessing import StandardScaler
+
+		from usfds_core.services.training.models.deep import networks
+
+		roles = ff.resolve_roles(train_x.columns)
+		ff.require_user_and_time(roles, "GNN bipartite")
+		encoder = ff.TabularEncoder(excluded, max_categories=int(hp.get("max_categories", ff.DEFAULT_MAX_CATEGORIES)))
+		tx_x = encoder.fit_transform(train_x)
+		tx_user, user_stats, seen = ff.bipartite_graph(train_x, roles)
+		user_scaler = StandardScaler().fit(user_stats[seen])
+		user_x = scale_user_stats(user_scaler, user_stats, seen)
+		net_kwargs = {
+			"hidden_channels": int(hp.get("hidden_dim", 64)),
+			"num_layers": int(hp.get("num_layers", 2)),
+			"dropout": float(hp.get("dropout", 0.3)),
+		}
+		net = networks.fit_full_batch(
+			networks.BipartiteGNN(user_in_dim=user_x.shape[1], tx_in_dim=encoder.feature_dim, **net_kwargs),
+			[user_x, tx_x, tx_user],
+			y_train,
+			**self._common(hp, y_train),
+		)
+		return GNNBipartiteFrameModel(roles, encoder, user_scaler, networks.cpu_state_dict(net), net_kwargs)

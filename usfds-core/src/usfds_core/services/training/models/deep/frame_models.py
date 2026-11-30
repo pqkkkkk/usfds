@@ -98,3 +98,68 @@ class LSTMFrameModel(FrameScoringModel):
 		net = networks.TabularLSTM(self.encoder.feature_dim, **self.net_kwargs)
 		net.load_state_dict(self.state_dict)
 		return networks.predict_proba(net, [x])
+
+
+def _stack_encoded(encoder: Any, df: Any, history: Optional[Any]) -> np.ndarray:
+	parts = [encoder.transform(history)] if history is not None else []
+	parts.append(encoder.transform(df))
+	return np.concatenate(parts, axis=0) if len(parts) > 1 else parts[0]
+
+
+class GNNTemporalFrameModel(FrameScoringModel):
+	"""Transaction graph with causal intra-user edges; nodes = history (context) + scored rows."""
+
+	framework = "pyg"
+
+	def __init__(self, roles: Any, encoder: Any, max_prev_k: int, state_dict: dict, net_kwargs: dict) -> None:
+		self.roles = roles
+		self.encoder = encoder
+		self.max_prev_k = int(max_prev_k)
+		self.state_dict = state_dict
+		self.net_kwargs = dict(net_kwargs)
+
+	def predict_proba_frame(self, df: Any, history: Optional[Any] = None) -> np.ndarray:
+		from usfds_core.services.training.models.deep import frame_features as ff
+		from usfds_core.services.training.models.deep import networks
+
+		if len(df) == 0:
+			return np.empty(0, dtype=np.float64)
+		x = _stack_encoded(self.encoder, df, history)
+		edges = ff.temporal_edges(df, self.roles, self.max_prev_k, history=history)
+		net = networks.TemporalGNN(in_channels=self.encoder.feature_dim, **self.net_kwargs)
+		net.load_state_dict(self.state_dict)
+		return networks.predict_full_batch(net, [x, edges])[len(x) - len(df):]
+
+
+class GNNBipartiteFrameModel(FrameScoringModel):
+	"""User <-> transaction graph; user profiles from history when given, else from the scored batch."""
+
+	framework = "pyg"
+
+	def __init__(self, roles: Any, encoder: Any, user_scaler: Any, state_dict: dict, net_kwargs: dict) -> None:
+		self.roles = roles
+		self.encoder = encoder
+		self.user_scaler = user_scaler
+		self.state_dict = state_dict
+		self.net_kwargs = dict(net_kwargs)
+
+	def predict_proba_frame(self, df: Any, history: Optional[Any] = None) -> np.ndarray:
+		from usfds_core.services.training.models.deep import frame_features as ff
+		from usfds_core.services.training.models.deep import networks
+
+		if len(df) == 0:
+			return np.empty(0, dtype=np.float64)
+		tx_x = _stack_encoded(self.encoder, df, history)
+		tx_user, user_stats, seen = ff.bipartite_graph(df, self.roles, history=history)
+		user_x = scale_user_stats(self.user_scaler, user_stats, seen)
+		net = networks.BipartiteGNN(user_in_dim=user_x.shape[1], tx_in_dim=self.encoder.feature_dim, **self.net_kwargs)
+		net.load_state_dict(self.state_dict)
+		return networks.predict_full_batch(net, [user_x, tx_x, tx_user])[len(tx_x) - len(df):]
+
+
+def scale_user_stats(scaler: Any, user_stats: np.ndarray, seen: np.ndarray) -> np.ndarray:
+	"""Scale user profiles with the train-fitted scaler; users without statistics stay at zero (cold start)."""
+	out = np.zeros(user_stats.shape, dtype=np.float32)
+	if seen.any():
+		out[seen] = np.nan_to_num(scaler.transform(user_stats[seen]), nan=0.0, posinf=0.0, neginf=0.0)
+	return out

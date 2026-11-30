@@ -244,3 +244,69 @@ def test_cnn_and_lstm_train_then_batch_inference_end_to_end(model_name):
 	assert len(out) == len(test_df)
 	probs = out["fraud_probability"].to_numpy(dtype=float)
 	assert np.all(np.isfinite(probs)) and np.all((probs >= 0) & (probs <= 1))
+
+
+def test_temporal_graph_edges_only_point_forward_in_time():
+	from usfds_core.services.training.models.deep import frame_features as ff
+
+	df = pd.DataFrame({
+		"user_id": ["u1", "u2", "u1", "u1", "u1", "u2"],
+		"timestamp": pd.to_datetime([
+			"2026-01-04", "2026-01-02", "2026-01-01", "2026-01-03", "2026-01-02", "2026-01-01",
+		]),
+		"amount": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+	})
+	roles = ff.resolve_roles(df.columns)
+
+	edges = ff.temporal_edges(df, roles, max_prev_k=2)
+
+	ts = df["timestamp"].to_numpy()
+	users = df["user_id"].to_numpy()
+	assert edges.shape[0] == 2 and edges.shape[1] > 0
+	for src, dst in edges.T:
+		assert users[src] == users[dst]
+		assert ts[src] <= ts[dst] and src != dst
+	in_degree = np.bincount(edges[1], minlength=len(df))
+	assert in_degree.max() <= 2
+	assert in_degree[0] == 2  # u1's latest transaction links to its 2 previous ones
+
+
+def test_bipartite_graph_has_no_future_edges():
+	from usfds_core.services.training.models.deep import frame_features as ff
+
+	train_x = make_fe_frame(30, n_users=4, seed=13).drop(columns=["is_fraud"])
+	test_x = make_fe_frame(10, n_users=6, seed=14, start="2026-03-15").drop(columns=["is_fraud"])
+	test_x.loc[0, "amount"] = 1e9
+	roles = ff.resolve_roles(train_x.columns)
+
+	train_users, train_stats, train_seen = ff.bipartite_graph(train_x, roles)
+	eval_users, eval_stats, eval_seen = ff.bipartite_graph(test_x, roles, history=train_x)
+
+	assert len(train_users) == len(train_x)  # training graph holds train transactions only
+	assert len(eval_users) == len(train_x) + len(test_x)
+	assert eval_stats.max() < 1e9  # user profiles come from history (train) only, never from test rows
+	unseen = set(test_x["user_id"]) - set(train_x["user_id"])
+	assert int((~eval_seen).sum()) == len(unseen)
+	assert train_seen.all()
+
+
+@pytest.mark.parametrize("model_name, hp", [
+	("gnn_temporal", {"epochs": 2, "arch": "graphsage", "hidden_dim": 16}),
+	("gnn_temporal", {"epochs": 2, "arch": "gat", "hidden_dim": 16}),
+	("gnn_temporal", {"epochs": 2, "arch": "gcn", "hidden_dim": 16}),
+	("gnn_bipartite", {"epochs": 2, "hidden_dim": 16}),
+])
+def test_gnn_models_train_then_batch_inference_end_to_end(model_name, hp):
+	pytest.importorskip("torch_geometric")
+	train_df = make_fe_frame(160, seed=15)
+	test_df = make_fe_frame(40, seed=16, start="2026-03-15")
+	storage, payload, result = run_builtin(model_name, train_df, test_df, hp)
+	assert result.is_success, result.error_message
+	manifest = json.loads(storage.read_bytes(f"models/{payload.model_id}/runs/{payload.run_id}/artifact_manifest.json"))
+	assert manifest["framework"] == "pyg"
+
+	out = score_batch_with_artifact(storage, result.artifact_uri, test_df)
+
+	assert len(out) == len(test_df)
+	probs = out["fraud_probability"].to_numpy(dtype=float)
+	assert np.all(np.isfinite(probs)) and np.all((probs >= 0) & (probs <= 1))
