@@ -761,6 +761,10 @@ class BatchInferenceExecutor:
                 elif artifact_format == FRAME_MODEL_ARTIFACT_FORMAT:
                     # Built-in frame model (ISS-068): owns its preprocessing and scores the whole
                     # FEATURE_ENGINEERED batch with identifiers kept; the label never reaches it.
+                    # Import torch through networks first: clear error when the `dl` extra is missing, and the
+                    # macOS xgboost-before-torch / single-thread workaround applies before unpickling.
+                    from usfds_core.services.training.models.deep import networks  # noqa: F401
+
                     with open(workspace.model_path, "wb") as f:
                         f.write(model_bytes)
                     frame_model = joblib.load(workspace.model_path)

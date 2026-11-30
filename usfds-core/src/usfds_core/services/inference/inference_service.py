@@ -46,6 +46,7 @@ from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_training_run_repo import ITrainingRunRepository
 from usfds_core.repositories.pipeline_repo import IPipelineRepository
 from usfds_core.services.inference.dispatchers.base_dispatcher import IBatchInferenceDispatcher
+from usfds_core.services.training.models.deep.frame_models import FRAME_MODEL_ARTIFACT_FORMAT
 from usfds_core.services.inference.executor import (
     BatchInferenceExecutor,
     apply_dataset_pipeline,
@@ -183,6 +184,10 @@ class InferenceService:
 
         if artifact_format == "plugin_bundle_zip":
             return fitted_engineers, dataset_pipeline, model_bytes
+
+        if artifact_format == FRAME_MODEL_ARTIFACT_FORMAT:
+            # TODO: ISS-068 frame models score whole batches; online (row-level) scoring is not wired yet.
+            raise ValueError("Online inference chưa hỗ trợ mô hình built-in deep (frame_model_joblib); hãy dùng batch inference.")
 
         local_model_path = (
             workspace.artifacts_dir / Path(model_uri).name

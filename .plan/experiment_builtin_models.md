@@ -1,7 +1,7 @@
 # Plan: Đưa model của `usfds-experiments` vào Model Registry dưới dạng built-in
 
 > **Task ID:** `experiment_builtin_models` (= this file name) · **Issues:** ISS-068 (mới, tạo khi bắt đầu implement) · **Spec:** [`detection/training/suc-spec.md`](../docs/features/detection/training/suc-spec.md), [`docs/arch/modules/training-and-models.md`](../docs/arch/modules/training-and-models.md)
-> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M4)
+> **Conflict verdict:** PARALLEL-SAFE · **Status:** Review (26-11-30)
 
 ## 1. Context (facts)
 - `usfds-experiments` có 7 adapter (`usfds-experiments/src/usfds_experiments/models/__init__.py`). `xgboost`, `random_forest` đã là built-in; 5 model chưa có trong hệ thống: `ffnn` (`ffnn_model.py`), `cnn` (`cnn_model.py`, rolling behavioral matrix theo user × cửa sổ 1d…90d), `lstm` (`lstm_model.py`, sequence theo user, fallback `TabularLSTM`), `gnn_temporal`, `gnn_bipartite` (`gnn_models.py`, PyG `SAGEConv`/`GATConv`/`GCNConv`/`HeteroConv`). Code experiments dùng polars + torch (+ torch_geometric).
@@ -180,24 +180,32 @@ sequenceDiagram
   - [x] [tests] Viết test M3
   - [x] [core] Graph builder trong `frame_features.py`; builder PyG lazy (`graphsage`/`gat`/`gcn`, `HeteroConv`); frame model + trainer
   - [x] [verify] `./scripts/test.sh core`
-- [ ] **M4 — XGB/RF auto, seed, deploy, docs** (core, server, deploy, docs)
-  - [ ] [tests] Viết test M4
-  - [ ] [core] `auto` cho `scale_pos_weight` / `class_weight` trong `builtin_trainer.py`; schema trong catalog
-  - [ ] [server] `seed_builtin_models` lặp catalog
-  - [ ] [infra] `deploy/Dockerfile.{worker,server}` cài torch CPU + torch-geometric
-  - [ ] [docs] `docs/arch/modules/training-and-models.md`, `02-data-and-lifecycle-flows.md` (`[26-11-30]`)
-  - [ ] [verify] `./scripts/test.sh core infra server worker web`; `usfds-review`
+- [x] **M4 — XGB/RF auto, seed, deploy, docs** (core, server, deploy, docs)
+  - [x] [tests] Viết test M4
+  - [x] [core] `auto` cho `scale_pos_weight` / `class_weight` trong `builtin_trainer.py`; schema trong catalog
+  - [x] [server] `seed_builtin_models` lặp catalog
+  - [x] [infra] `deploy/Dockerfile.{worker,server}` cài torch CPU + torch-geometric
+  - [x] [docs] `docs/arch/modules/training-and-models.md`, `02-data-and-lifecycle-flows.md` (`[26-11-30]`)
+  - [x] [verify] `./scripts/test.sh core infra server worker web`; `usfds-review`
 
 Checkpoint log (the agent appends one line per finished milestone):
 - 26-11-30 M1 done: core `258 passed, 15 skipped`; notes: catalog thêm M2/M3 entries theo milestone; `validate_probabilities` đặt trong `frame_models.py` để inference không import trainer; `import_torch()` trên macOS nạp xgboost trước torch + `set_num_threads(1)` (workaround SIGSEGV từ experiments).
 - 26-11-30 M2 done: core `264 passed, 15 skipped`; notes: CNN chấm test với train làm history (giống experiments), LSTM không dùng history (giống experiments: sequence chỉ trong split); sửa lỗi epoch của cột datetime64 trong `to_epoch_seconds` (test causal bắt được); 100k dòng dựng behavior matrix ~0.8 s.
 - 26-11-30 M3 done: core `274 passed, 15 skipped`; notes: GNN `pos_weight=auto` = sqrt(n_neg/n_pos) như experiments; edge temporal giữ điều kiện thời gian + split (history → batch) thay cho so sánh chỉ số dòng của experiments (tương đương khi dữ liệu sort theo thời gian, đúng với batch thứ tự tùy ý); user profile bipartite lấy từ history khi có, ngược lại từ chính batch; full-batch, số epoch cố định, bỏ ReduceLROnPlateau (cần val).
+- 26-11-30 M4 done: core `277 passed, 15 skipped`, infra `63 passed`, server `80 passed`, worker `14 passed`, web `120 passed`; notes: test server có sẵn `test_training_router_builtin_and_plugin_models_lifecycle` đổi assert số model `3` → `len(BUILTIN_MODEL_CATALOG) + 1`; thêm torch vào dev group của server (test FFNN qua API); lock infra/worker chỉ thêm metadata extras; cập nhật thêm `03-system-invariants.md` (ghi ngoại lệ INV-016). Sau review: import torch qua `networks` trước khi unpickle frame model, prefix sum theo từng user (độ chính xác std), fail-fast khi batch thiếu cột vai trò, chuẩn hoá khoá user `123.0`→`123`, `online_inference` fail-fast với frame model (`TODO: ISS-068`).
 
 ## 7. Review hotspots (filled in after implementation)
-- —
+- `usfds-core/src/usfds_core/services/inference/executor.py:761-781` (M1): nhánh `frame_model_joblib` — bỏ label theo alias, áp `dataset_pipeline`, validate xác suất; sai ở đây = điểm sai cho cả batch Detection.
+- `usfds-core/src/usfds_core/services/training/models/deep/trainers.py:77-114` (M1–M3): template train; metrics test được tính với `history=train_x` (CNN/GNN thấy lịch sử train) trong khi Detection chỉ có batch → PR-AUC trong registry có thể lạc quan hơn thực tế cho CNN/GNN (review RISK, cần quyết định §8).
+- `usfds-core/src/usfds_core/services/training/models/deep/frame_features.py:318-399` (M2): rolling `[t-w, t)` + two-pointer distinct + prefix sum theo user; đã đối chiếu brute-force trong review.
+- `usfds-core/src/usfds_core/services/training/models/deep/frame_features.py:401-470` (M3): edge temporal (thời gian + split thay cho chỉ số dòng) và user profile bipartite (history nếu có, ngược lại từ batch).
+- `usfds-core/src/usfds_core/services/training/models/builtin_trainer.py:77-83, 390-398, 434-437` (M4): `auto` imbalance; chuỗi số (`"2.5"`) được ép float, chuỗi khác `auto` không phải số → lỗi.
+- `usfds-server/src/usfds_server/dependencies.py:35-58` (M4): seed chỉ chèn bản ghi thiếu → DB cũ giữ schema RF/XGB cũ, không thấy tùy chọn `auto` trên UI (review RISK, §8).
 
 ## 8. Open questions
 - Đã trả lời 26-11-30: (1) không lưu history tail; (2) có thêm `auto` cho XGB/RF; (3) có thêm torch + torch-geometric vào dev group core; không dùng tập validation.
+- (Sau review) Metrics eval của CNN/GNN có nên tính với `history=None` để khớp Detection (chỉ trong batch) thay vì giống experiments không?
+- (Sau review) Seed có nên cập nhật `hyperparameter_schema`/`description` của built-in hệ thống trên DB cũ không?
 
 ## 9. Manual E2E verification (post-merge)
 - [ ] Parity: chạy cùng dataset (`e-commerce-fraud`) qua `usfds-experiments` và qua hệ thống cho `ffnn`, `cnn`, `lstm`, `gnn_temporal`; PR-AUC chênh lệch ≤ 0.02.

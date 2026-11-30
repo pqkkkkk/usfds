@@ -60,6 +60,10 @@ BUILTIN_MODEL_CATALOG: Tuple[BuiltinModelSpec, ...] = (
 			n_estimators={"type": _INT, "default": 100, "minimum": 1},
 			max_depth={"type": _INT, "default": 10, "minimum": 1},
 			random_state={"type": _INT, "default": 42},
+			class_weight={
+				"type": "string", "default": "none", "enum": ["none", "auto", "balanced"],
+				"description": "'auto' = 'balanced' khi n_neg/n_pos > 2.",
+			},
 		),
 	),
 	BuiltinModelSpec(
@@ -76,6 +80,10 @@ BUILTIN_MODEL_CATALOG: Tuple[BuiltinModelSpec, ...] = (
 			max_depth={"type": _INT, "default": 6, "minimum": 1},
 			learning_rate={"type": _NUM, "default": 0.1, "minimum": 0.0001},
 			random_state={"type": _INT, "default": 42},
+			scale_pos_weight={
+				"type": "string", "default": "1",
+				"description": "'auto' = n_neg/n_pos của tập train, hoặc một số dương.",
+			},
 		),
 	),
 	BuiltinModelSpec(

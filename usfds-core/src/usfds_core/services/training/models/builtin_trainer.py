@@ -74,6 +74,13 @@ def _sanitize_feature_names(names: Sequence[str]) -> List[str]:
     return sanitized
 
 
+def _imbalance_ratio(y_train: Any) -> float:
+    """n_neg / n_pos of the train labels (1.0 when there is no positive sample)."""
+    y_arr = np.asarray(y_train).astype(int).ravel()
+    n_pos = int(np.sum(y_arr == 1))
+    return float(np.sum(y_arr == 0) / n_pos) if n_pos > 0 else 1.0
+
+
 class BuiltinModelTrainer(BaseTrainer, ABC):
     """Abstract base class for built-in models, implementing the template training method:
     Load data (FEATURE_ENGINEERED or PRE_PROCESSED) -> Fit model-owned preprocessor ->
@@ -381,6 +388,13 @@ class RandomForestTrainer(BuiltinModelTrainer):
 
         params = {k: v for k, v in hyperparameters.items() if v is not None}
         params.setdefault("random_state", 42)
+        if isinstance(params.get("class_weight"), str):
+            raw_cw = params["class_weight"].strip().lower()
+            if raw_cw == "auto":
+                # ISS-068 (usfds-experiments parity): balance only when n_neg / n_pos > 2.
+                params["class_weight"] = "balanced" if _imbalance_ratio(y_train) > 2.0 else None
+            elif raw_cw in ("none", "null", ""):
+                params["class_weight"] = None
 
         model = RandomForestClassifier(**params)
         model.fit(X_train, y_train)
@@ -417,6 +431,10 @@ class XGBoostTrainer(BuiltinModelTrainer):
         params = {k: v for k, v in hyperparameters.items() if v is not None}
         params.setdefault("random_state", 42)
         params.setdefault("eval_metric", "logloss")
+        if isinstance(params.get("scale_pos_weight"), str):
+            raw_spw = params["scale_pos_weight"].strip().lower()
+            # ISS-068 (usfds-experiments parity): 'auto' -> n_neg / n_pos of the train split.
+            params["scale_pos_weight"] = _imbalance_ratio(y_train) if raw_spw == "auto" else float(raw_spw)
 
         model = xgb.XGBClassifier(**params)
         model.fit(X_train, y_train)

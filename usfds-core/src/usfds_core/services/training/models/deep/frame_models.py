@@ -24,8 +24,6 @@ def validate_probabilities(probs: Any, n_rows: int) -> np.ndarray:
 class FrameScoringModel:
 	"""Base class; `history` is optional earlier context (e.g. the train split when scoring test)."""
 
-	framework: str = "pytorch"
-
 	def predict_proba_frame(self, df: Any, history: Optional[Any] = None) -> np.ndarray:
 		raise NotImplementedError
 
@@ -109,8 +107,6 @@ def _stack_encoded(encoder: Any, df: Any, history: Optional[Any]) -> np.ndarray:
 class GNNTemporalFrameModel(FrameScoringModel):
 	"""Transaction graph with causal intra-user edges; nodes = history (context) + scored rows."""
 
-	framework = "pyg"
-
 	def __init__(self, roles: Any, encoder: Any, max_prev_k: int, state_dict: dict, net_kwargs: dict) -> None:
 		self.roles = roles
 		self.encoder = encoder
@@ -133,8 +129,6 @@ class GNNTemporalFrameModel(FrameScoringModel):
 
 class GNNBipartiteFrameModel(FrameScoringModel):
 	"""User <-> transaction graph; user profiles from history when given, else from the scored batch."""
-
-	framework = "pyg"
 
 	def __init__(self, roles: Any, encoder: Any, user_scaler: Any, state_dict: dict, net_kwargs: dict) -> None:
 		self.roles = roles

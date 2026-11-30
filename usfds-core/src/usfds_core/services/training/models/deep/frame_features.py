@@ -21,6 +21,7 @@ from usfds_core.domain.schemas.system_metadata import (
 	DEFAULT_SYSTEM_COLUMN_SPECS,
 	resolve_canonical_column,
 )
+# Shared with BuiltinModelTrainer; pickled frame models reference this module-level function by name.
 from usfds_core.services.training.models.builtin_trainer import _normalize_categorical_values
 from usfds_core.services.training.workspace import TrainingRunWorkspace
 
@@ -255,12 +256,22 @@ def _window_seconds(window: str) -> float:
 	return int(match.group(1)) * (86_400.0 if match.group(2) == "d" else 3_600.0)
 
 
+def _user_keys(series: pd.Series) -> pd.Series:
+	"""String user keys; integral floats (e.g. ids read back with nulls) map to '123', not '123.0'."""
+	if pd.api.types.is_float_dtype(series):
+		non_null = series.dropna()
+		if np.all(np.isfinite(non_null)) and np.all(np.mod(non_null, 1) == 0):
+			series = series.astype("Int64")
+	return series.astype("string").fillna(_UNKNOWN_USER)
+
+
 def _ordered_meta(df: pd.DataFrame, roles: FrameRoles, history: Optional[pd.DataFrame]) -> Tuple[pd.DataFrame, int]:
 	"""Concat (history, df) sorted by (user, time, split, original row); returns meta + df split tag."""
 	frames = [history, df] if history is not None else [df]
 	parts = []
 	for tag, frame in enumerate(frames):
-		missing = [c for c in (roles.user_col, roles.time_col) if c not in frame.columns]
+		role_cols = (roles.user_col, roles.time_col, roles.amount_col, roles.merchant_col, roles.country_col, roles.channel_col)
+		missing = [c for c in role_cols if c and c not in frame.columns]
 		if missing:
 			raise ValueError(f"Dữ liệu thiếu cột ngữ cảnh mô hình cần: {missing}")
 		amount = (
@@ -269,7 +280,7 @@ def _ordered_meta(df: pd.DataFrame, roles: FrameRoles, history: Optional[pd.Data
 			else np.zeros(len(frame))
 		)
 		part = pd.DataFrame({
-			"user": frame[roles.user_col].astype("string").fillna(_UNKNOWN_USER).to_numpy(dtype=object),
+			"user": _user_keys(frame[roles.user_col]).to_numpy(dtype=object),
 			"ts": to_epoch_seconds(frame[roles.time_col]),
 			"amt": amount,
 			"split": tag,
@@ -327,8 +338,17 @@ def behavior_matrix(
 	amt = meta["amt"].to_numpy(dtype=np.float64)
 	user_codes = pd.factorize(meta["user"])[0]
 	bounds = np.r_[0, np.flatnonzero(np.diff(user_codes)) + 1, len(meta)]
-	cs = np.r_[0.0, np.cumsum(amt)]
-	cs2 = np.r_[0.0, np.cumsum(amt * amt)]
+	# Per-user prefix sums over user-centred amounts (variance is shift-invariant) keep std precise for
+	# small-variance users late in the sort order; `seg_base` re-adds the mean for avg / total / bias.
+	seg_mean = np.zeros(len(meta), dtype=np.float64)
+	cs = np.zeros(len(meta) + 1, dtype=np.float64)
+	cs2 = np.zeros(len(meta) + 1, dtype=np.float64)
+	for a, b in zip(bounds[:-1], bounds[1:]):
+		seg_mean[a:b] = amt[a:b].mean()
+		centred = amt[a:b] - seg_mean[a]
+		cs[a + 1:b + 1] = np.cumsum(centred)
+		cs2[a + 1:b + 1] = np.cumsum(centred * centred)
+		cs[a] = cs2[a] = 0.0
 	cat_codes = {
 		key: pd.factorize(meta[key], use_na_sentinel=False)[0] if meta[key].notna().any() else None
 		for key in ("merch", "country", "channel")
@@ -345,10 +365,12 @@ def behavior_matrix(
 			starts[a:b] = a + np.searchsorted(t, t - w_sec, side="left")
 			ends[a:b] = a + np.searchsorted(t, t, side="left")
 		count = (ends - starts).astype(np.float64)
-		total = cs[ends] - cs[starts]
-		sq = cs2[ends] - cs2[starts]
-		mean = np.divide(total, count, out=np.zeros_like(total), where=count > 0)
-		var = np.divide(sq - total * mean, count - 1, out=np.zeros_like(total), where=count > 1)
+		total_c = cs[ends] - cs[starts]
+		sq_c = cs2[ends] - cs2[starts]
+		mean_c = np.divide(total_c, count, out=np.zeros_like(total_c), where=count > 0)
+		var = np.divide(sq_c - total_c * mean_c, count - 1, out=np.zeros_like(total_c), where=count > 1)
+		mean = np.where(count > 0, mean_c + seg_mean, 0.0)
+		total = total_c + count * seg_mean
 		grid[:, idx["avg_amount"], w_i] = mean
 		grid[:, idx["total_amount"], w_i] = total
 		grid[:, idx["bias_amount"], w_i] = amt - mean
@@ -419,7 +441,10 @@ def bipartite_graph(
 	"""
 	require_user_and_time(roles, "GNN bipartite")
 	frames = [history, df] if history is not None else [df]
-	user_series = [f[roles.user_col].astype("string").fillna(_UNKNOWN_USER) for f in frames]
+	missing = [c for f in frames for c in (roles.user_col, roles.amount_col) if c and c not in f.columns]
+	if missing:
+		raise ValueError(f"Dữ liệu thiếu cột ngữ cảnh mô hình cần: {sorted(set(missing))}")
+	user_series = [_user_keys(f[roles.user_col]) for f in frames]
 	all_users = pd.concat(user_series, ignore_index=True)
 	codes, uniques = pd.factorize(all_users)
 	source = frames[0]

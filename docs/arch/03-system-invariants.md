@@ -98,7 +98,7 @@ Read this file for **every** task (plan and review).
 - **Enforcement:** Tier 1 (`usfds-worker/tests/test_worker_guards.py`) + Tier 2 (`test_queue_mode_api.py`, `test_queue_timeout_api.py`, `test_remote_poller.py`) + Tier 3.
 
 ### `INV-016` — No pandas for data processing
-- **Rule:** New code never uses `pandas` in `usfds-core`, `usfds-infra`, `usfds-server`, or `usfds-worker` — neither `import pandas` nor DataFrame producers such as DuckDB `.df()` / `.fetchdf()` or Arrow `.to_pandas()`. Use bounded DuckDB (`INV-007`) or PyArrow; at the model fit / predict boundary pass NumPy / Arrow. Legacy files are frozen in a shrink-only allowlist; migrating a file means removing its entry.
+- **Rule:** New code never uses `pandas` in `usfds-core`, `usfds-infra`, `usfds-server`, or `usfds-worker` — neither `import pandas` nor DataFrame producers such as DuckDB `.df()` / `.fetchdf()` or Arrow `.to_pandas()`. Use bounded DuckDB (`INV-007`) or PyArrow; at the model fit / predict boundary pass NumPy / Arrow. Legacy files are frozen in a shrink-only allowlist; migrating a file means removing its entry. Sole approved addition: `services/training/models/deep/frame_features.py` (deep built-in frame helpers, user-approved `ISS-068`, tracked in `ISS-055`). <!-- [26-11-30] -->
 - **Enforcement:** Tier 1 — `test_pandas_imports_limited_to_allowlist` + `test_pandas_allowlist_has_no_stale_entries` (`usfds-core/tests/test_architecture_guards.py`). Migration: `ISS-055`.
 
 ---

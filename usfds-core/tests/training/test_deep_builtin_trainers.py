@@ -310,3 +310,31 @@ def test_gnn_models_train_then_batch_inference_end_to_end(model_name, hp):
 	assert len(out) == len(test_df)
 	probs = out["fraud_probability"].to_numpy(dtype=float)
 	assert np.all(np.isfinite(probs)) and np.all((probs >= 0) & (probs <= 1))
+
+
+def test_behavior_features_are_precise_and_fail_fast_on_missing_role_columns():
+	from usfds_core.services.training.models.deep import frame_features as ff
+
+	rng = np.random.default_rng(17)
+	n = 20_000
+	big = pd.DataFrame({
+		"user_id": rng.integers(0, 50, size=n).astype(float),
+		"timestamp": pd.Timestamp("2026-01-01") + pd.to_timedelta(rng.integers(0, 30 * 86400, size=n), unit="s"),
+		"amount": 1e5 + rng.normal(0, 0.5, size=n),
+		"merchant": rng.choice(["m1", "m2"], size=n),
+	})
+	roles = ff.resolve_roles(big.columns)
+	grid = ff.behavior_matrix(big, roles, ["30d"]).reshape(n, len(ff.BEHAVIOR_FEATURES), 1)
+	order = big.sort_values(["user_id", "timestamp"], kind="mergesort")
+	last = order.groupby("user_id").tail(1).index
+	for row in last[-5:]:  # users late in the sort order (largest prefix sums)
+		prior = big[(big.user_id == big.user_id[row]) & (big.timestamp < big.timestamp[row])]["amount"]
+		std_idx = ff.BEHAVIOR_FEATURES.index("std_amount")
+		assert grid[row, std_idx, 0] == pytest.approx(prior.std(), abs=1e-3)
+
+	keys_int = ff.user_sequences(big.assign(user_id=big.user_id.astype("Int64")), roles)
+	keys_float = ff.user_sequences(big, roles)
+	assert len(keys_int) == len(keys_float)
+
+	with pytest.raises(ValueError, match="amount"):
+		ff.behavior_matrix(big.drop(columns=["amount"]), roles, ["30d"])
