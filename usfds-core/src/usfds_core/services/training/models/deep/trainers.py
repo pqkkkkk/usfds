@@ -1,7 +1,7 @@
 """Deep-learning built-in trainers ported from usfds-experiments (ISS-068).
 
 Template: load train/test FEATURE_ENGINEERED frames -> fit a `FrameScoringModel` on train only ->
-score the test split (train passed as history) -> write `model.joblib` + shared metrics.
+score the test split exactly like Detection (no train history) -> write `model.joblib` + shared metrics.
 There is no validation split: the dataset artifact is already split into train/test, so networks
 train for a fixed number of epochs.
 """
@@ -94,10 +94,8 @@ class DeepFrameTrainer(BaseTrainer):
 
 		logger.info(f"Training {self.__class__.__name__} on {len(train_x)} rows...")
 		model = self.fit_frame_model(train_x, y_train, hp, excluded)
-		y_prob = validate_probabilities(
-			model.predict_proba_frame(eval_x, history=None if eval_is_train else train_x),
-			len(eval_x),
-		)
+		# Evaluate exactly as Detection scores (scored batch only, no train history) so registry metrics are honest.
+		y_prob = validate_probabilities(model.predict_proba_frame(eval_x), len(eval_x))
 
 		workspace.model_dir.mkdir(parents=True, exist_ok=True)
 		joblib.dump(model, workspace.model_dir / self.primary_artifact_filename)

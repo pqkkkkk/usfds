@@ -338,3 +338,20 @@ def test_behavior_features_are_precise_and_fail_fast_on_missing_role_columns():
 
 	with pytest.raises(ValueError, match="amount"):
 		ff.behavior_matrix(big.drop(columns=["amount"]), roles, ["30d"])
+
+
+def test_eval_metrics_use_serving_context_without_train_history():
+	"""Registry metrics must be computed like Detection: the test split is scored without train history."""
+	train_df = make_fe_frame(160, seed=18)
+	test_df = make_fe_frame(40, seed=19, start="2026-03-15")
+
+	storage, _, result = run_builtin("cnn", train_df, test_df, {"epochs": 1, "batch_size": 16})
+
+	assert result.is_success, result.error_message
+	model = load_frame_model(storage, result.artifact_uri)
+	frame = test_df.drop(columns=["is_fraud"])
+	served = model.predict_proba_frame(frame)
+	with_history = model.predict_proba_frame(frame, history=train_df.drop(columns=["is_fraud"]))
+	assert not np.allclose(served, with_history)  # the two contexts really differ for CNN
+	eval_preds = pd.read_parquet(io.BytesIO(storage.read_bytes(result.eval_predictions_uri)))
+	np.testing.assert_allclose(eval_preds["y_prob"].to_numpy(), served, atol=1e-6)
