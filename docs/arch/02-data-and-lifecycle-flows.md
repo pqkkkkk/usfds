@@ -1,5 +1,5 @@
 # 02 — Data Flows, Shared Contracts & State Machines
-<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details replaced by ISS references. [26-11-29] Updated state machines for archive-only lineage lifecycle (ISS-065). -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details replaced by ISS references. [26-11-29] Updated state machines for archive-only lineage lifecycle (ISS-065). [26-11-30] Updated Flow B & state machines for pluggable Graph Engine & graph_sync_state (ISS-066). -->
 
 Maps the functional process and data process designs onto the flows that run in code, and names the **5 cross-module contracts** where a local change most easily breaks another module silently.
 
@@ -35,7 +35,7 @@ flowchart LR
     PRED -->|"case intake\n(REVIEW/REJECT)"| CASE["CaseService\n(fraud_cases, blacklist,\naudit_logs)"]
     WH -->|"dedup latest event_id"| IR["DuckDBInsightEngine\n(overview, effectiveness,\npatterns, SAR/audit)"]
     CASE -->|"v_cases\nVERIFIED_CASE"| IR
-    WH -->|"bipartite load"| GR["LadybugNetworkGraph\n(:memory: LRU+TTL cache)"]
+    WH -->|"bipartite load / JOB_GRAPH_SYNC"| GR["NetworkGraphService<br/>(LadybugDB :memory: | Apache AGE)"]
     CASE -->|"LiveRiskOverlay"| GR
 ```
 
@@ -43,7 +43,7 @@ Business guard points:
 1. **Hybrid decision (`BR-DT-07`, `INV-013`):** `Rule REJECT` → `REJECT`; else `Rule REVIEW` **or** `(has_model and model_score >= score_threshold)` → `REVIEW`; else `ALLOW`. `is_flagged = 1` for `REJECT` / `REVIEW`.
 2. **Re-scan dedup (`ProjectWarehouse.load_fact_table`):** across many `job_*.parquet`, keep the latest record per `event_id` (`scanned_at DESC, job_id DESC`).
 3. **Ground-truth precedence in insight:** `VERIFIED_CASE` (resolved `fraud_cases`) > `DATASET_FALLBACK` (`dataset_label` from input) > `UNVERIFIED`.
-4. **Live overlay keeps the graph cache valid:** graph structure `User ↔ {Device, IpAddress, Card, Merchant}` is cached; `Case` and `EntityBlacklist` state is overlaid at query time.
+4. **Live overlay & pluggable graph sync:** graph structure `User ↔ {Device, IpAddress, Card, Merchant}` is served by `IGraphEngineProvider` (`LadybugGraphEngine` on-demand LRU+TTL cache or persistent `ApacheAgeGraphEngine` synced via non-blocking `JOB_GRAPH_SYNC` with daily `day_bucket` edges & `project_id` isolation); `Case` and `EntityBlacklist` state is overlaid at query time. <!-- [26-11-30] -->
 
 ## 3. Shared contracts `C1–C5`
 
@@ -70,6 +70,7 @@ When a change touches one of these, check **every** producer and consumer listed
 | Rule | `RuleStatus` | `DRAFT ↔ ACTIVE ↔ INACTIVE`; `DRAFT \| INACTIVE ↔ ARCHIVED` | `ACTIVE` only after `project.raw_schema` is locked (`BR-PM-04`) and the condition is valid (`BR-PM-05`). Archive-only (`POST /v1/rules/{id}/{archive,unarchive}`, `rule:archive`) saves/restores `archived_from_status` (legacy `NULL` → `INACTIVE`); `ARCHIVED` is read-only; archiving blocked `409` if `ACTIVE` or active `use_rules=True` job exists. Any `condition` / `action` edit creates a new immutable `RuleVersion`. <!-- [26-11-29] --> |
 | TrainingRun / DetectionJob | `TrainingRunStatus` / `DetectionJobStatus` | `PENDING → RUNNING → COMPLETED \| FAILED \| CANCELLED` | Immutable execution/audit history (no archive/delete). Terminal states are immutable; workers/pollers ignore redelivery (`INV-008`). <!-- [26-11-29] --> |
 | Fraud case | `CaseStatus` | `OPEN → IN_PROGRESS ↔ PENDING_CUSTOMER → RESOLVED_FRAUD \| RESOLVED_LEGITIMATE` (reopen → `IN_PROGRESS`) | Immutable audit record (no archive/delete). Intake only for `REVIEW` / `REJECT`, unique per `(project_id, event_id)`. Updates must match `expected_version` (`INV-012`). Only `RESOLVED_FRAUD` may add `EntityBlacklist`. <!-- [26-11-29] --> |
+| Graph sync state | `GraphSyncStatus` | `PENDING → SYNCING → SYNCED \| FAILED` (retryable via `incremental` / `full_rebuild`) | Unique per `(project_id, engine_id, detection_job_id)`; `ON DELETE CASCADE` on `project_id` and `detection_job_id`. Sync failures never fail `DetectionJob` (`ISS-066`). <!-- [26-11-30] --> |
 
 > [!NOTE]
 > Two legacy subsystems still exist: `InvestigationCase` / `InvestigationStatus` and `Deployment` / `Pipeline` (online inference). New work builds only on `Case` / `CaseService` and `DetectionJob` / `ModelVersion`.

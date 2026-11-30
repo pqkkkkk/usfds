@@ -10,9 +10,12 @@ import type {
 	CasePage,
 	EdgeTransactionsResult,
 	EntityType,
+	NetworkEngineStatus,
 	NetworkExpandResult,
 	NetworkHubsResult,
 	NetworkSubgraph,
+	NetworkSyncMode,
+	NetworkSyncResult,
 	RuleDraft,
 	RuleFeedback,
 	Workbench,
@@ -128,4 +131,12 @@ export const investigationApi = {
 				...(params.caseId ? { case_id: params.caseId } : {}),
 			})
 		),
+	networkEngineStatus: (projectId: string) =>
+		unwrap(
+			apiClient.get<NetworkEngineStatus>('/v1/network/engine-status', {
+				project_id: projectId,
+			})
+		),
+	networkSync: (payload: { project_id: string; mode: NetworkSyncMode; job_id?: string | null }) =>
+		unwrap(apiClient.post<NetworkSyncResult>('/v1/network/sync', payload)),
 };

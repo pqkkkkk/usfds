@@ -226,19 +226,27 @@ The agent ticks items as it works. This is the task's only to-do list.
   - [x] [server] Cập nhật `config.py`, `providers/repos.py`, tạo `providers/graph.py`, gắn hook vào `providers/detection.py`, cập nhật `network_graph_router.py` & `network_graph_schemas.py`.
   - [x] [worker] Cập nhật `usfds-worker/config.py`, thêm `handle_graph_sync` (3-phase DB hygiene) vào `handlers.py`, đăng ký `JOB_GRAPH_SYNC` trong `main.py`, cập nhật `deploy/.env.example`.
   - [x] [verify] `./scripts/test.sh core infra server worker`
-- [ ] **M4 — Web UI Engine Status & Sync Trigger + Arch Doc Sync** (`usfds-web`, `docs/arch/`): hiển thị engine & trạng thái sync trên `NetworkGraphExplorer`, đồng bộ tài liệu kiến trúc.
-  - [ ] [tests] Viết test M4 trong §5 (`NetworkGraphExplorer.test.tsx`).
-  - [ ] [web] Cập nhật `types/investigation.ts`, `api/investigationApi.ts`, `hooks/useNetworkGraph.ts`, `components/modules/investigation/NetworkGraphExplorer.tsx`.
-  - [ ] [docs] Cập nhật `docs/arch/01-context-and-runtime.md`, `02-data-and-lifecycle-flows.md`, `03-system-invariants.md`, `modules/investigation-and-graph.md`.
-  - [ ] [verify] `./scripts/test.sh` (full suite: core, infra, server, worker, web)
+- [x] **M4 — Web UI Engine Status & Sync Trigger + Arch Doc Sync** (`usfds-web`, `docs/arch/`): hiển thị engine & trạng thái sync trên `NetworkGraphExplorer`, đồng bộ tài liệu kiến trúc.
+  - [x] [tests] Viết test M4 trong §5 (`NetworkGraphExplorer.test.tsx`).
+  - [x] [web] Cập nhật `types/investigation.ts`, `api/investigationApi.ts`, `hooks/useNetworkGraph.ts`, `components/modules/investigation/NetworkGraphExplorer.tsx`.
+  - [x] [docs] Cập nhật `docs/arch/01-context-and-runtime.md`, `02-data-and-lifecycle-flows.md`, `03-system-invariants.md`, `modules/investigation-and-graph.md`.
+  - [x] [verify] `./scripts/test.sh` (full suite: core, infra, server, worker, web)
 
 Checkpoint log:
 - [26-11-30] M1: PASS core (`247 passed, 15 skipped`), removed `network_graph.py` from `CORE_ENGINE_IMPORT_ALLOWLIST` & `PANDAS_IMPORT_ALLOWLIST`; deviations: none.
 - [26-11-30] M2: PASS core (`247 passed, 15 skipped`) + infra (`67 passed`), Alembic revision `d43ede460388` (down_revision `b536d6069bc6`), updated `docs/arch/04-data-model-erd.md` (`graph_sync_state`); deviations: adjusted `test_alembic_archive_columns_upgrade_downgrade_and_pg_sql` downgrade target from `-1` to `f56bffce222f`.
 - [26-11-30] M3: PASS core (`247 passed, 15 skipped`) + infra (`67 passed`) + server (`80 passed`) + worker (`15 passed`), wired `GET /api/v1/network/engine-status`, `POST /api/v1/network/sync`, `JOB_GRAPH_SYNC` 3-phase worker handler, and non-blocking post-inference sync trigger; deviations: none.
+- [26-11-30] M4: PASS core (`247 passed, 15 skipped`) + infra (`67 passed`) + server (`80 passed`) + worker (`15 passed`) + web (`36 files / 121 passed`, `npm run build` & `npm run lint` exit 0), synced `docs/arch/{01,02,03,04,modules/investigation-and-graph}.md`; deviations: none.
 
 ## 7. Review hotspots (filled in after implementation)
-- (sẽ điền sau khi triển khai)
+1. `usfds-core/src/usfds_core/services/investigation/network_graph.py:130-135,233-360` (M1): Engine availability guard (`GraphEngineUnavailableError`) and engine-agnostic `LiveRiskOverlay` + pattern detection (`DEVICE_IP_CARD_HUB`, `MERCHANT_RING`), super-node and canvas caps; covered by `test_network_graph_service_applies_live_overlay_and_patterns_independently_of_engine`.
+2. `usfds-core/src/usfds_core/services/investigation/graph_sync_service.py:194-265` (M1): Sync state machine (`PENDING -> SYNCING -> SYNCED | FAILED`) and `execute_sync_io` split for `incremental` vs `full_rebuild` (purge + resync); covered by `test_graph_sync_service_incremental_and_full_rebuild_updates_sync_state`.
+3. `usfds-infra/src/usfds_infra/graph/apache_age_engine.py:72-190,220-350` (M2): Dedicated `psycopg` session hygiene (`LOAD 'age'`, isolated `search_path`), `graph_name` regex validation, secret-redacted error reporting, parameterized `%s::agtype` Cypher, strict `project_id` scoping, and `day_bucket >= $cutoff_day` windowing; covered by `test_apache_age_engine_cypher_scoping_day_bucket_and_unavailable_on_sqlite`.
+4. `usfds-infra/src/usfds_infra/graph/fact_source.py:390-610` (M2): Bounded DuckDB re-scan deduplication & daily-bucket recomputation for affected `(user_id, entity, day_bucket)` tuples (0 pandas); covered by `test_fact_source_extract_sync_batch_deduplicates_rescan_across_daily_buckets`.
+5. `usfds-infra/src/usfds_infra/database/migrations/versions/d43ede460388_add_graph_sync_state.py:21-62` (M2): Single-head Alembic revision creating `graph_sync_state` (`if_not_exists=True`, `ON DELETE CASCADE`, `uq_graph_sync_state_project_engine_job`); covered by `test_graph_sync_state_migration_pg_compat_and_upsert` and `test_migrations.py`.
+6. `usfds-server/src/usfds_server/routers/network_graph_router.py:92-196` (M3): RBAC (`case:read` / `case:create`), `ARCHIVED` project `409 Conflict` guard, `503` on unavailable configured engine, and queue vs sync dispatch; covered by `test_network_engine_status_and_sync_api_rbac_and_503` and `test_route_security_guard.py`.
+7. `usfds-worker/src/usfds_worker/handlers.py:235-266,480-565` (M3): Non-blocking post-inference graph sync trigger in `handle_batch_inference` and strict 3-phase DB hygiene (`INV-008`) in `handle_graph_sync`; covered by `test_detection_completion_triggers_non_blocking_graph_sync_in_queue_mode` and `test_worker_guards_include_graph_sync_job`.
+8. `usfds-web/src/hooks/useNetworkGraph.ts:53-70,199-214` & `usfds-web/src/components/modules/investigation/NetworkGraphExplorer.tsx:147-225` (M4): Conditional polling while `pending_jobs`/`syncing_jobs > 0`, hiding sync controls on `ladybug`, and RBAC-gated sync triggers on `apache_age`; covered by `test_network_graph_explorer_renders_engine_status_and_triggers_sync`.
 
 ## 8. Open questions
 - **Phê duyệt sửa `docs/`:** Theo `AGENTS.md`, cần xác nhận cho phép cập nhật `docs/arch/{01,02,03,04,modules/investigation-and-graph}.md` (bắt buộc bởi `INV-015` và guard `test_every_orm_table_is_documented_in_arch_erd`) và ghi nhận `ISS-066`/`ISS-067`/`ISS-068` vào `docs/issues/` khi hoàn tất.
