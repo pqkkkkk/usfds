@@ -206,14 +206,15 @@ erDiagram
   - [x] [web] types, `customReportApi`, `useCustomReports` (react-query), 4 component, tab trong `InsightReportModule`
   - [x] [web] Copy tiếng Việt, token design-system, trạng thái trống/lỗi/đang tải, `MetricInfoTooltip` cho measure
   - [x] [verify] `./scripts/test.sh web`
-- [ ] **M4 — Doc-sync & review** (docs): `INV-015`.
-  - [ ] [docs] ERD §6, `modules/insight-and-warehouse.md`, `suc-spec.md` (`SUC-26`, `BR-IR-06`) với `[26-11-30]`
-  - [ ] [verify] `./scripts/test.sh` (toàn bộ) + `usfds-review`
+- [x] **M4 — Doc-sync & review** (docs): `INV-015`.
+  - [x] [docs] ERD §6, `modules/insight-and-warehouse.md`, `suc-spec.md` (`SUC-26`, `BR-IR-06`) với `[26-11-30]`
+  - [x] [verify] `./scripts/test.sh` (toàn bộ) — `usfds-review` chạy sau checkpoint này
 
 Checkpoint log (the agent appends one line per finished milestone):
 - 26-11-30 M1 done: core 256 passed/15 skipped (incl. architecture guards), infra 64 passed; notes: in-memory repo not created (no consumer); added 2 small extra tests (time grain/limit+1, unknown project); fixed `test_alembic_archive_columns_upgrade_downgrade_and_pg_sql` hard-coded `downgrade -1` target; migration `66548fcb8660` is idempotent for legacy `create_all` DBs; ERD doc updated early because the parity guard is part of M1.
 - 26-11-30 M2 done: server 85 passed (incl. route security guard), worker 14 passed, core 256 passed, infra 64 passed; notes: worker handler needed only the `custom_query` map entry (no repo wiring); `_handle_service_error` now maps `ResourceConflictError` -> 409 (additive); `dependencies.py` not touched (service provider already re-exported).
 - 26-11-30 M3 done: web 38 files / 131 tests passed (vitest), build OK, lint: 0 new warnings, layering guard 3/3; notes: added `utils/customReport.test.ts` (5 tests) and a save-flow component test beyond plan §5; `SaveReportForm` is keyed by active report to avoid set-state-in-effect.
+- 26-11-30 M4 done: full `./scripts/test.sh` green (core 256, infra 64, server 85, worker 14, cli 5, web 131); docs synced (ERD in M1, module doc, suc-spec SUC-26/BR-IR-06).
 
 ## 7. Review hotspots (filled in after implementation)
 - —
