@@ -1,5 +1,5 @@
 """REST API for Fraud Network Graph Link Analysis & Pluggable Graph Sync (ISS-041 / ISS-066 / SUC-19)."""
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -76,11 +76,14 @@ def _resolve_sources(
 	fact_source: IGraphFactSource,
 	project_id: UUID,
 	case_id: UUID | None,
+	*,
+	sync_missing_warehouse: bool = True,
 ) -> tuple[list, str | None]:
 	jobs = SqliteDetectionJobRepository(session).list_by_project(project_id)
 	completed_jobs = filter_completed_jobs(jobs)
 	if completed_jobs:
-		fact_source.sync_missing_jobs(completed_jobs)
+		if sync_missing_warehouse:
+			fact_source.sync_missing_jobs(completed_jobs)
 		return completed_jobs, None
 
 	if case_id is not None:
@@ -153,12 +156,23 @@ def sync_network_graph(
 		except ValueError as error:
 			raise HTTPException(400, str(error)) from error
 
+		if request.mode == "incremental" and not targets:
+			return ApiResponse.ok({
+				"engine_id": sync_service.engine.engine_id,
+				"mode": request.mode,
+				"queued": False,
+				"skipped": False,
+				"synced_jobs": 0,
+				"nodes_synced": 0,
+				"edges_synced": 0,
+				"message": "Tất cả tác vụ phát hiện đã được đồng bộ vào đồ thị.",
+			})
+
 		for target in targets:
 			sync_service.mark_pending(request.project_id, target.job_id)
 		session.commit()
 
 		queue = get_job_queue()
-		job_key = str(request.job_id) if request.job_id else "all"
 		queue.enqueue(
 			QUEUE_ANALYTICS,
 			JOB_GRAPH_SYNC,
@@ -168,7 +182,7 @@ def sync_network_graph(
 				"job_id": str(request.job_id) if request.job_id else None,
 				"engine_id": sync_service.engine.engine_id,
 			},
-			job_id=f"graph-sync:{request.project_id}:{sync_service.engine.engine_id}:{request.mode}:{job_key}",
+			job_id=f"graph-sync-{uuid4().hex}",
 			attempts=3,
 		)
 		return ApiResponse.ok({
@@ -212,7 +226,13 @@ def list_network_hubs(
 ):
 	authz.require_project_permission(actor, "case:read", project_id)
 	_project(session, project_id)
-	jobs, artifact_path = _resolve_sources(session, fact_source, project_id, case_id)
+	jobs, artifact_path = _resolve_sources(
+		session,
+		fact_source,
+		project_id,
+		case_id,
+		sync_missing_warehouse=not graph_service.engine.requires_sync,
+	)
 	overlay = _load_overlay(session, project_id)
 	try:
 		result = graph_service.list_hubs(
@@ -241,7 +261,13 @@ def get_network_subgraph(
 ):
 	authz.require_project_permission(actor, "case:read", project_id)
 	_project(session, project_id)
-	jobs, artifact_path = _resolve_sources(session, fact_source, project_id, case_id)
+	jobs, artifact_path = _resolve_sources(
+		session,
+		fact_source,
+		project_id,
+		case_id,
+		sync_missing_warehouse=not graph_service.engine.requires_sync,
+	)
 	overlay = _load_overlay(session, project_id)
 	try:
 		result = graph_service.get_subgraph(
@@ -274,7 +300,13 @@ def expand_network_node(
 ):
 	authz.require_project_permission(actor, "case:read", request.project_id)
 	_project(session, request.project_id)
-	jobs, artifact_path = _resolve_sources(session, fact_source, request.project_id, request.case_id)
+	jobs, artifact_path = _resolve_sources(
+		session,
+		fact_source,
+		request.project_id,
+		request.case_id,
+		sync_missing_warehouse=not graph_service.engine.requires_sync,
+	)
 	overlay = _load_overlay(session, request.project_id)
 	try:
 		result = graph_service.expand_node(

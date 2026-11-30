@@ -2,6 +2,7 @@
 import logging
 import threading
 from typing import Any, Callable, Optional
+from uuid import uuid4
 
 from fastapi import Depends, HTTPException
 
@@ -144,7 +145,7 @@ def build_graph_sync_trigger(
 						"job_id": str(job.job_id),
 						"engine_id": engine.engine_id,
 					},
-					job_id=f"graph-sync:{job.project_id}:{engine.engine_id}:incremental:{job.job_id}",
+					job_id=f"graph-sync-{uuid4().hex}",
 					attempts=3,
 				)
 			except Exception as exc:

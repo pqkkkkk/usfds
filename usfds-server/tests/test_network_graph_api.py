@@ -350,17 +350,151 @@ def test_network_engine_status_and_sync_api_rbac_and_503(server_settings, monkey
 		assert age_data["unavailable_reason"]
 
 		assert test_client.get("/api/v1/network/hubs", params={"project_id": p_active}, headers=admin_headers).status_code == 503
+		assert test_client.get(
+			"/api/v1/network/subgraph",
+			params={"project_id": p_active, "seed_type": "USER_ID", "seed_value": "U-BLK"},
+			headers=admin_headers,
+		).status_code == 503
+		assert test_client.post(
+			"/api/v1/network/expand",
+			json={"project_id": p_active, "entity_type": "DEVICE_ID", "entity_value": "DEV-SHARED", "existing_node_ids": []},
+			headers=admin_headers,
+		).status_code == 503
 		assert test_client.post(
 			"/api/v1/network/sync",
 			json={"project_id": p_active, "mode": "incremental"},
 			headers=admin_headers,
 		).status_code == 503
 
+		# Cross-project isolation on /engine-status & /sync -> 403/404 for viewer on another project
+		p_other = test_client.post("/api/v1/projects", json={"project_name": "Engine Other"}, headers=admin_headers).json()["data"]["project_id"]
+		assert test_client.get("/api/v1/network/engine-status", params={"project_id": p_other}, headers=viewer_headers).status_code in (403, 404)
+		assert test_client.post(
+			"/api/v1/network/sync",
+			json={"project_id": p_other, "mode": "incremental"},
+			headers=viewer_headers,
+		).status_code in (403, 404)
+
 		# Even when age_db_url has a password and fails to connect, response must NEVER leak credentials
 		monkeypatch.setattr(server_settings, "age_db_url", "postgresql://usfds:top_secret_pw_99@127.0.0.1:1/usfds")
 		bad_status = test_client.get("/api/v1/network/engine-status", params={"project_id": p_active}, headers=admin_headers)
 		assert bad_status.status_code == 200
 		assert "top_secret_pw_99" not in bad_status.text
+
+
+def test_network_sync_queue_mode_uses_unique_colon_free_job_ids_and_skips_noop_incremental(client_queue_mode):
+	"""ISS-066 / BLOCKER 2 + RISK 3: Queue-mode POST /sync generates unique colon-free job_ids across repeats and skips no-op incremental sync."""
+	from usfds_core.services.investigation.graph_ports import (
+		GraphEngineStatus,
+		GraphSnapshotInfo,
+		GraphSyncStats,
+		IGraphEngineProvider,
+	)
+	from usfds_infra.job_queue import JOB_GRAPH_SYNC, QUEUE_ANALYTICS
+	from usfds_server import dependencies
+	from usfds_server.providers.graph import get_active_graph_engine
+	from usfds_worker.handlers import WorkerContext
+	from usfds_worker.testing import InlineJobQueue
+
+	class _FakeAgeQueueEngine(IGraphEngineProvider):
+		@property
+		def engine_id(self) -> str:
+			return "apache_age"
+
+		@property
+		def display_name(self) -> str:
+			return "PostgreSQL Apache AGE"
+
+		@property
+		def requires_sync(self) -> bool:
+			return True
+
+		def is_available(self):
+			return True, None
+
+		def health_check(self):
+			return GraphEngineStatus(
+				engine_id="apache_age",
+				display_name="PostgreSQL Apache AGE",
+				requires_sync=True,
+				available=True,
+				graph_name="usfds_graph",
+			)
+
+		def ensure_schema(self):
+			return None
+
+		def sync_batch(self, batch):
+			return GraphSyncStats(nodes_synced=batch.total_nodes, edges_synced=batch.total_edges)
+
+		def purge_project(self, project_id):
+			return None
+
+		def prepare_query(self, ctx):
+			return GraphSnapshotInfo(available=True, total_nodes=1, total_edges=1)
+
+		def query_hub_candidates(self, ctx, limit):
+			return []
+
+		def query_node(self, ctx, entity_type, entity_value):
+			return None
+
+		def query_1hop_from_user(self, ctx, user_id, allowed_types):
+			return [], []
+
+		def query_1hop_from_secondary(self, ctx, entity_type, entity_value):
+			return [], []
+
+		def query_secondary_users_risk(self, ctx, entity_type, entity_value):
+			return []
+
+	fake_engine = _FakeAgeQueueEngine()
+	project_id = uuid4()
+	with dependencies._session_factory() as session:
+		actor_id = SqlUserRepository(session).get_by_username("admin").user_id
+		_seed_network_project(session, get_storage(), actor_id, project_id, name="Queue JobId Proj")
+		session.commit()
+
+	queue_holder: dict[str, InlineJobQueue] = {}
+	queue = InlineJobQueue(
+		lambda: WorkerContext(
+			session_factory=dependencies._session_factory,
+			storage=dependencies.get_storage(),
+			job_queue=queue_holder.get("q"),
+			graph_engine="apache_age",
+			graph_engine_override=fake_engine,
+		)
+	)
+	queue_holder["q"] = queue
+	dependencies._job_queue = queue
+
+	app.dependency_overrides[get_active_graph_engine] = lambda: fake_engine
+	try:
+		# 1. Incremental sync queues 1 job with colon-free job_id
+		r1 = client_queue_mode.post("/api/v1/network/sync", json={"project_id": str(project_id), "mode": "incremental"})
+		assert r1.status_code == 200, r1.text
+		assert r1.json()["data"]["queued"] is True
+		assert len(queue.jobs) == 1
+
+		# 2. Repeat incremental sync when already SYNCED -> returns early (queued=False), no no-op job enqueued (RISK 3)
+		r2 = client_queue_mode.post("/api/v1/network/sync", json={"project_id": str(project_id), "mode": "incremental"})
+		assert r2.status_code == 200, r2.text
+		assert r2.json()["data"]["queued"] is False
+		assert len(queue.jobs) == 1
+
+		# 3. Two consecutive full_rebuild dispatches produce unique, colon-free BullMQ job_ids (BLOCKER 2)
+		r3 = client_queue_mode.post("/api/v1/network/sync", json={"project_id": str(project_id), "mode": "full_rebuild"})
+		r4 = client_queue_mode.post("/api/v1/network/sync", json={"project_id": str(project_id), "mode": "full_rebuild"})
+		assert r3.status_code == 200 and r3.json()["data"]["queued"] is True
+		assert r4.status_code == 200 and r4.json()["data"]["queued"] is True
+		assert len(queue.jobs) == 3
+
+		job_ids = [j["job_id"] for j in queue.jobs]
+		assert all(j["queue"] == QUEUE_ANALYTICS and j["name"] == JOB_GRAPH_SYNC for j in queue.jobs)
+		assert all(isinstance(jid, str) and jid and ":" not in jid for jid in job_ids)
+		assert len(set(job_ids)) == 3
+	finally:
+		app.dependency_overrides.pop(get_active_graph_engine, None)
 
 
 def test_detection_completion_triggers_non_blocking_graph_sync_in_queue_mode(client_queue_mode, server_settings, monkeypatch):
@@ -500,10 +634,11 @@ def test_detection_completion_triggers_non_blocking_graph_sync_in_queue_mode(cli
 		}
 		handle_batch_inference(_make_ctx(), payload)
 
-		# JOB_GRAPH_SYNC must be enqueued on QUEUE_ANALYTICS
+		# JOB_GRAPH_SYNC must be enqueued on QUEUE_ANALYTICS with a colon-free job_id
 		graph_jobs = [j for j in inline_q.jobs if j["name"] == JOB_GRAPH_SYNC]
 		assert len(graph_jobs) == 1
 		assert graph_jobs[0]["queue"] == QUEUE_ANALYTICS
+		assert graph_jobs[0]["job_id"] and ":" not in graph_jobs[0]["job_id"]
 
 		with dependencies._session_factory() as session:
 			det_job = SqliteDetectionJobRepository(session).get_by_id(job_id)

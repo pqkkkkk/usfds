@@ -122,11 +122,15 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 			)
 		assert self._db_url is not None
 		conninfo = to_psycopg_conninfo(self._db_url)
-		if self._connection_factory is not None:
-			return self._connection_factory(conninfo)
-		import psycopg
+		try:
+			if self._connection_factory is not None:
+				return self._connection_factory(conninfo)
+			import psycopg
 
-		return psycopg.connect(conninfo)
+			return psycopg.connect(conninfo)
+		except Exception as exc:
+			# INV-004: strip any embedded DSN credentials before propagating to callers/sync state.
+			raise RuntimeError(_sanitize_error_message(exc)) from None
 
 	@contextmanager
 	def _open_age_connection(self) -> Iterator[Any]:
@@ -138,11 +142,14 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 				cur.execute('SET search_path = ag_catalog, "$user", public')
 			yield conn
 			conn.commit()
-		except Exception:
+		except Exception as exc:
 			try:
 				conn.rollback()
 			except Exception:
 				pass
+			sanitized = _sanitize_error_message(exc)
+			if sanitized != str(exc):
+				raise RuntimeError(sanitized) from None
 			raise
 		finally:
 			conn.close()
@@ -155,8 +162,9 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 		columns: Sequence[str],
 	) -> list[tuple[Any, ...]]:
 		col_defs = ", ".join(f"{col} agtype" for col in columns)
+		# Apache AGE 1.7.0 requires a bare PostgreSQL Param (%s) for the 3rd argument (never %s::agtype).
 		sql = (
-			f"SELECT * FROM cypher('{self._graph_name}', $$ {cypher_body} $$, %s::agtype) "
+			f"SELECT * FROM cypher('{self._graph_name}', $$ {cypher_body} $$, %s) "
 			f"AS ({col_defs})"
 		)
 		payload = json.dumps(params, ensure_ascii=False)
@@ -251,6 +259,37 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 					columns=("cnt",),
 				)
 				nodes_synced += len(chunk)
+
+			for chunk in _chunked(batch.user_days, self._batch_size):
+				rows_param = [
+					{
+						"user_id": ud.user_id,
+						"day_bucket": ud.day_bucket,
+						"tx_count": int(ud.tx_count),
+						"flagged_tx_count": int(ud.flagged_tx_count),
+						"total_amount": float(ud.total_amount),
+						"max_model_score": float(ud.max_model_score),
+						"first_tx_at": ud.first_tx_at,
+						"last_tx_at": ud.last_tx_at,
+					}
+					for ud in chunk
+				]
+				self._exec_cypher(
+					conn,
+					"""
+					UNWIND $rows AS row
+					MERGE (ud:UserDay {project_id: $project_id, user_id: row.user_id, day_bucket: row.day_bucket})
+					SET ud.tx_count = row.tx_count,
+					    ud.flagged_tx_count = row.flagged_tx_count,
+					    ud.total_amount = row.total_amount,
+					    ud.max_model_score = row.max_model_score,
+					    ud.first_tx_at = row.first_tx_at,
+					    ud.last_tx_at = row.last_tx_at
+					RETURN count(ud)
+					""",
+					{"project_id": project_id_str, "rows": rows_param},
+					columns=("cnt",),
+				)
 
 			for etype, (_col, label, _rel) in SECONDARY_ENTITY_SPECS.items():
 				items = batch.secondary_nodes.get(etype, [])
@@ -375,13 +414,26 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 	def prepare_query(self, ctx: GraphQueryContext) -> GraphSnapshotInfo:
 		project_id_str = str(ctx.project_id)
 		with self._open_age_connection() as conn:
+			with conn.cursor() as cur:
+				cur.execute("SELECT 1 FROM ag_catalog.ag_graph WHERE name = %s", (self._graph_name,))
+				if cur.fetchone() is None:
+					return GraphSnapshotInfo(
+						available=False,
+						message=(
+							f"Đồ thị Apache AGE '{self._graph_name}' chưa được khởi tạo. "
+							"Hãy chạy phát hiện hoặc nhấn 'Đồng bộ đồ thị' để tạo và nạp dữ liệu."
+						),
+						total_nodes=0,
+						total_edges=0,
+					)
 			cutoff_day = self._resolve_cutoff_day(conn, project_id_str, ctx.days)
 			rows = self._exec_cypher(
 				conn,
 				"""
 				MATCH (u:User {project_id: $project_id})-[r {project_id: $project_id}]->(e {project_id: $project_id})
 				WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-				RETURN count(DISTINCT u) + count(DISTINCT e), count(r)
+				WITH DISTINCT u, e
+				RETURN count(DISTINCT u) + count(DISTINCT e), count(*)
 				""",
 				{"project_id": project_id_str, "cutoff_day": cutoff_day},
 				columns=("total_nodes", "total_edges"),
@@ -478,15 +530,14 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 				rows = self._exec_cypher(
 					conn,
 					"""
-					MATCH (u:User {project_id: $project_id, id: $id})-[r {project_id: $project_id}]->()
-					WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-					RETURN u.id, u.tx_count, u.flagged_tx_count, u.total_amount, u.max_model_score
-					LIMIT 1
+					MATCH (ud:UserDay {project_id: $project_id, user_id: $id})
+					WHERE $cutoff_day = '' OR ud.day_bucket = '' OR ud.day_bucket >= $cutoff_day
+					RETURN ud.user_id, sum(ud.tx_count), sum(ud.flagged_tx_count), sum(ud.total_amount), max(ud.max_model_score)
 					""",
 					{"project_id": project_id_str, "id": entity_value, "cutoff_day": cutoff_day},
 					columns=("id", "tx_count", "flagged_tx_count", "total_amount", "max_model_score"),
 				)
-				if not rows:
+				if not rows or rows[0][0] is None:
 					return None
 				r = rows[0]
 				return GraphUserRecord(
@@ -564,8 +615,18 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 						f"""
 						MATCH (u:User {{project_id: $project_id, id: $id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id}})
 						WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-						RETURN e.id, e.merchant_category, e.tx_count, e.flagged_tx_count, e.distinct_users, e.max_model_score,
-						       sum(r.tx_count), sum(r.flagged_tx_count), sum(r.total_amount), max(r.max_model_score), min(r.first_tx_at), max(r.last_tx_at)
+						WITH e,
+						     sum(r.tx_count) AS r_tx,
+						     sum(r.flagged_tx_count) AS r_flg,
+						     sum(r.total_amount) AS r_amt,
+						     max(r.max_model_score) AS r_score,
+						     min(r.first_tx_at) AS r_first,
+						     max(r.last_tx_at) AS r_last
+						MATCH (u2:User {{project_id: $project_id}})-[r2:{rel} {{project_id: $project_id}}]->(e)
+						WHERE $cutoff_day = '' OR r2.day_bucket = '' OR r2.day_bucket >= $cutoff_day
+						RETURN e.id, e.merchant_category,
+						       sum(r2.tx_count), sum(r2.flagged_tx_count), count(DISTINCT u2.id), max(r2.max_model_score),
+						       r_tx, r_flg, r_amt, r_score, r_first, r_last
 						""",
 						{"project_id": project_id_str, "id": user_id, "cutoff_day": cutoff_day},
 						columns=(
@@ -607,8 +668,18 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 						f"""
 						MATCH (u:User {{project_id: $project_id, id: $id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id}})
 						WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-						RETURN e.id, e.tx_count, e.flagged_tx_count, e.distinct_users, e.max_model_score,
-						       sum(r.tx_count), sum(r.flagged_tx_count), sum(r.total_amount), max(r.max_model_score), min(r.first_tx_at), max(r.last_tx_at)
+						WITH e,
+						     sum(r.tx_count) AS r_tx,
+						     sum(r.flagged_tx_count) AS r_flg,
+						     sum(r.total_amount) AS r_amt,
+						     max(r.max_model_score) AS r_score,
+						     min(r.first_tx_at) AS r_first,
+						     max(r.last_tx_at) AS r_last
+						MATCH (u2:User {{project_id: $project_id}})-[r2:{rel} {{project_id: $project_id}}]->(e)
+						WHERE $cutoff_day = '' OR r2.day_bucket = '' OR r2.day_bucket >= $cutoff_day
+						RETURN e.id,
+						       sum(r2.tx_count), sum(r2.flagged_tx_count), count(DISTINCT u2.id), max(r2.max_model_score),
+						       r_tx, r_flg, r_amt, r_score, r_first, r_last
 						""",
 						{"project_id": project_id_str, "id": user_id, "cutoff_day": cutoff_day},
 						columns=(
@@ -661,8 +732,18 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 				f"""
 				MATCH (u:User {{project_id: $project_id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id, id: $id}})
 				WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-				RETURN u.id, u.tx_count, u.flagged_tx_count, u.total_amount, u.max_model_score,
-				       sum(r.tx_count), sum(r.flagged_tx_count), sum(r.total_amount), max(r.max_model_score), min(r.first_tx_at), max(r.last_tx_at)
+				WITH u,
+				     sum(r.tx_count) AS r_tx,
+				     sum(r.flagged_tx_count) AS r_flg,
+				     sum(r.total_amount) AS r_amt,
+				     max(r.max_model_score) AS r_score,
+				     min(r.first_tx_at) AS r_first,
+				     max(r.last_tx_at) AS r_last
+				MATCH (ud:UserDay {{project_id: $project_id, user_id: u.id}})
+				WHERE $cutoff_day = '' OR ud.day_bucket = '' OR ud.day_bucket >= $cutoff_day
+				RETURN u.id,
+				       sum(ud.tx_count), sum(ud.flagged_tx_count), sum(ud.total_amount), max(ud.max_model_score),
+				       r_tx, r_flg, r_amt, r_score, r_first, r_last
 				""",
 				{"project_id": project_id_str, "id": entity_value, "cutoff_day": cutoff_day},
 				columns=(
@@ -712,7 +793,10 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 				f"""
 				MATCH (u:User {{project_id: $project_id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id, id: $id}})
 				WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-				RETURN u.id, u.flagged_tx_count, sum(r.flagged_tx_count)
+				WITH u, sum(r.flagged_tx_count) AS r_flg
+				MATCH (ud:UserDay {{project_id: $project_id, user_id: u.id}})
+				WHERE $cutoff_day = '' OR ud.day_bucket = '' OR ud.day_bucket >= $cutoff_day
+				RETURN u.id, sum(ud.flagged_tx_count), r_flg
 				""",
 				{"project_id": project_id_str, "id": entity_value, "cutoff_day": cutoff_day},
 				columns=("uid", "u_flg", "r_flg"),

@@ -80,6 +80,20 @@ class GraphUserRecord:
 
 
 @dataclass(frozen=True)
+class GraphUserDayRecord:
+	"""Daily-bucketed User aggregate for exact days-windowed queries on persistent graph engines."""
+
+	user_id: str
+	day_bucket: str
+	tx_count: int
+	flagged_tx_count: int
+	total_amount: float = 0.0
+	max_model_score: float = 0.0
+	first_tx_at: str = ""
+	last_tx_at: str = ""
+
+
+@dataclass(frozen=True)
 class GraphSecondaryRecord:
 	"""Engine-agnostic secondary entity (Device/IpAddress/Card/Merchant) aggregate."""
 
@@ -124,6 +138,7 @@ class GraphSyncBatch:
 
 	project_id: UUID
 	users: List[GraphUserRecord] = field(default_factory=list)
+	user_days: List[GraphUserDayRecord] = field(default_factory=list)
 	secondary_nodes: Dict[str, List[GraphSecondaryRecord]] = field(default_factory=dict)
 	edges: List[GraphEdgeRecord] = field(default_factory=list)
 	source_fingerprint: str = ""

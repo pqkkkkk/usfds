@@ -7,7 +7,7 @@ import io
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pandas as pd
 from sqlalchemy.orm import Session, sessionmaker
@@ -256,7 +256,7 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 						QUEUE_ANALYTICS,
 						JOB_GRAPH_SYNC,
 						sync_payload,
-						job_id=f"graph-sync:{completed_job.project_id}:{engine.engine_id}:incremental:{completed_job.job_id}",
+						job_id=f"graph-sync-{uuid4().hex}",
 						attempts=3,
 					)
 				else:

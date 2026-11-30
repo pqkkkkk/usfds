@@ -195,6 +195,11 @@ def test_fact_source_extract_sync_batch_deduplicates_rescan_across_daily_buckets
 	assert [u.id for u in batch.users] == ["U1"]
 	assert batch.users[0].tx_count == 1
 	assert batch.users[0].flagged_tx_count == 1
+	assert len(batch.user_days) == 1
+	assert batch.user_days[0].user_id == "U1"
+	assert batch.user_days[0].day_bucket == "2026-11-10"
+	assert batch.user_days[0].tx_count == 1
+	assert batch.user_days[0].flagged_tx_count == 1
 
 	dev_edges = [e for e in batch.edges if e.user_id == "U1" and e.entity_type == "DEVICE_ID" and e.entity_value == "DEV-1"]
 	assert len(dev_edges) == 1

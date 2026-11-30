@@ -15,6 +15,7 @@ from usfds_core.services.investigation.graph_ports import (
 	GraphEdgeRecord,
 	GraphSecondaryRecord,
 	GraphSyncBatch,
+	GraphUserDayRecord,
 	GraphUserRecord,
 	IGraphFactSource,
 	MISSING_ENTITY_MESSAGE,
@@ -515,6 +516,65 @@ class DuckDBGraphFactSource(IGraphFactSource):
 				for row in user_rows
 			]
 
+			if target_job_str is not None:
+				duck.execute(
+					"""
+					CREATE OR REPLACE TEMP TABLE affected_user_days AS
+					SELECT DISTINCT clean_user_id AS user_id, day_bucket
+					FROM bucketed_facts
+					WHERE CAST(job_id AS VARCHAR) = ?
+					""",
+					[target_job_str],
+				)
+				user_day_rows = duck.execute(
+					"""
+					SELECT
+						b.clean_user_id AS user_id,
+						b.day_bucket AS day_bucket,
+						CAST(COUNT(*) AS BIGINT) AS tx_count,
+						CAST(COALESCE(SUM(b.is_flagged), 0) AS BIGINT) AS flagged_tx_count,
+						CAST(COALESCE(SUM(b.amount), 0.0) AS DOUBLE) AS total_amount,
+						CAST(COALESCE(MAX(b.model_score), 0.0) AS DOUBLE) AS max_model_score,
+						COALESCE(CAST(MIN(b.tx_timestamp) AS VARCHAR), '') AS first_tx_at,
+						COALESCE(CAST(MAX(b.tx_timestamp) AS VARCHAR), '') AS last_tx_at
+					FROM bucketed_facts b
+					INNER JOIN affected_user_days a
+						ON a.user_id = b.clean_user_id
+					   AND a.day_bucket = b.day_bucket
+					GROUP BY 1, 2
+					"""
+				).fetchall()
+			else:
+				user_day_rows = duck.execute(
+					"""
+					SELECT
+						clean_user_id AS user_id,
+						day_bucket,
+						CAST(COUNT(*) AS BIGINT) AS tx_count,
+						CAST(COALESCE(SUM(is_flagged), 0) AS BIGINT) AS flagged_tx_count,
+						CAST(COALESCE(SUM(amount), 0.0) AS DOUBLE) AS total_amount,
+						CAST(COALESCE(MAX(model_score), 0.0) AS DOUBLE) AS max_model_score,
+						COALESCE(CAST(MIN(tx_timestamp) AS VARCHAR), '') AS first_tx_at,
+						COALESCE(CAST(MAX(tx_timestamp) AS VARCHAR), '') AS last_tx_at
+					FROM bucketed_facts
+					GROUP BY 1, 2
+					"""
+				).fetchall()
+
+			user_days = [
+				GraphUserDayRecord(
+					user_id=str(row[0]),
+					day_bucket=str(row[1] or ""),
+					tx_count=int(row[2]),
+					flagged_tx_count=int(row[3]),
+					total_amount=float(row[4]),
+					max_model_score=float(row[5]),
+					first_tx_at=str(row[6] or ""),
+					last_tx_at=str(row[7] or ""),
+				)
+				for row in user_day_rows
+			]
+
 			secondary_nodes: dict[str, list[GraphSecondaryRecord]] = {}
 			edges: list[GraphEdgeRecord] = []
 
@@ -668,6 +728,7 @@ class DuckDBGraphFactSource(IGraphFactSource):
 			return GraphSyncBatch(
 				project_id=project_id,
 				users=users,
+				user_days=user_days,
 				secondary_nodes=secondary_nodes,
 				edges=edges,
 				source_fingerprint=fingerprint,
