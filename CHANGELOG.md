@@ -2,6 +2,16 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-11-30 — ISS-068: Thesis Models as Built-in Models (FFNN, CNN, LSTM, GNN) + Single Built-in Catalog
+Plan: `.plan/experiment_builtin_models.md` · Board: `.plan/BOARD.md`
+
+- Core (`usfds-core/.../training/models/builtin_catalog.py`): `BUILTIN_MODEL_CATALOG` is the single source for built-in seeding, `ModelTrainerFactory`, `register_builtin_model` and compute routing (`P-02`); trainers are imported lazily so torch is optional.
+- Core (`.../training/models/deep/**`, `inference/executor.py`): new `frame_model_joblib` artifact format (`C3`): five deep built-ins ported from `usfds-experiments` (`ffnn`, `cnn` behavior-window 2D CNN, `lstm` per-user sequences with tabular fallback, `gnn_temporal` GraphSAGE/GAT/GCN, `gnn_bipartite`) that own their preprocessing and score the whole FEATURE_ENGINEERED batch with identifiers kept and the label dropped. Train/test only (no validation split, fixed epochs); registry metrics are computed like Detection (no train history). pandas only in `deep/frame_features.py` (user-approved `INV-016` exception, tracked in `ISS-055`).
+- Core (`builtin_trainer.py`): opt-in `scale_pos_weight="auto"` (XGBoost) and `class_weight="auto"` (Random Forest); defaults unchanged.
+- Server / deploy: `seed_builtin_models` iterates the catalog (RF/XGB keep their UUIDs; existing databases get only the missing built-ins, so old RF/XGB rows keep their old hyperparameter schema); `deploy/Dockerfile.{server,worker}` install CPU torch + torch-geometric; `usfds-core` extras `dl` / `gnn` and torch in the core/server dev groups.
+- Docs: `docs/arch/{02-data-and-lifecycle-flows,03-system-invariants,modules/training-and-models}.md` synced (`INV-015`).
+- Verified: `core` (`278 passed, 15 skipped`), `infra` (`63 passed`), `server` (`80 passed`), `worker` (`14 passed`), `web` (`120 passed`); independent review passed with notes (online inference not supported for frame models; manual parity vs `usfds-experiments`, Modal and BullMQ E2E not yet run).
+
 ## 2026-11-29 — ISS-060: Thesis Experiment Runner (`usfds-experiments`)
 Plan: `.plan/thesis_experiment_runner.md` · Board: `.plan/BOARD.md`
 
