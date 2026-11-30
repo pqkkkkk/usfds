@@ -192,7 +192,6 @@ PANDAS_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/inference/inference_service.py",
 	"usfds-core/src/usfds_core/services/inference/prediction_results.py",
 	"usfds-core/src/usfds_core/services/inference/scoring_service.py",
-	"usfds-core/src/usfds_core/services/insight_report/engine.py",
 	"usfds-core/src/usfds_core/services/investigation/behavior_profile.py",
 	"usfds-core/src/usfds_core/services/investigation/duckdb_engine.py",
 	"usfds-core/src/usfds_core/services/investigation/explainability.py",
@@ -233,7 +232,6 @@ CORE_ENGINE_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/data_management/duckdb_io.py",
 	"usfds-core/src/usfds_core/services/features/compiler.py",
 	"usfds-core/src/usfds_core/services/inference/prediction_results.py",
-	"usfds-core/src/usfds_core/services/insight_report/engine.py",
 	"usfds-core/src/usfds_core/services/investigation/behavior_profile.py",
 	"usfds-core/src/usfds_core/services/investigation/duckdb_engine.py",
 	"usfds-core/src/usfds_core/services/investigation/network_graph.py",
@@ -298,6 +296,16 @@ def test_core_engine_imports_limited_to_allowlist():
 	stale = CORE_ENGINE_IMPORT_ALLOWLIST - actual
 	assert not new_files, "Direct duckdb/ladybug import in usfds-core (P-04); put it behind a port:\n" + "\n".join(sorted(new_files))
 	assert not stale, "Remove from CORE_ENGINE_IMPORT_ALLOWLIST (no longer import duckdb/ladybug):\n" + "\n".join(sorted(stale))
+
+
+def test_core_engine_and_pandas_allowlists_shrink_after_insight_engine_extraction():
+	"""ISS-057 / ISS-067 / P-04 / INV-016: insight_report/engine.py is port-based with zero duckdb/pandas imports."""
+	target = "usfds-core/src/usfds_core/services/insight_report/engine.py"
+	assert target not in CORE_ENGINE_IMPORT_ALLOWLIST
+	assert target not in PANDAS_IMPORT_ALLOWLIST
+	assert target not in _files_importing(("usfds-core/src",), CORE_ENGINE_LIBS)
+	assert target not in _files_using_pandas()
+
 
 
 def test_claude_and_agents_skills_stay_identical():
