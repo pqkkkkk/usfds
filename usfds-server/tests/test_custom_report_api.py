@@ -213,3 +213,76 @@ def test_saved_report_crud_permissions_and_cross_project_404(server_settings, mo
 
 		assert client.delete(f"/api/v1/reports/custom/{report_id}", params={"project_id": ids["p1"]}, headers=bob).status_code == 200
 		assert client.get(f"/api/v1/reports/custom/{report_id}", params={"project_id": ids["p1"]}, headers=bob).status_code == 404
+
+
+def test_saved_report_own_scope_isolation(server_settings, monkeypatch):
+	"""INV-003: GrantScope.OWN restricts custom report list/get/update/delete to the report owner."""
+	from usfds_server import dependencies
+
+	with _required_mode(server_settings, monkeypatch) as client:
+		ids = _seed_users_and_projects()
+		hasher = PasswordHasher()
+		own_role_id = uuid4()
+		with dependencies._session_factory() as session:
+			users, roles, members = SqlUserRepository(session), SqlRoleRepository(session), SqlProjectMemberRepository(session)
+			own_role = roles.save(Role(role_id=own_role_id, name="own_custom_reporter", display_name="Own Reporter", scope=RoleScope.PROJECT))
+			system_member = roles.get_by_scope_and_name(RoleScope.SYSTEM, "system_member")
+			dave_id = uuid4()
+			users.save(User(
+				user_id=dave_id, username="dave", email="dave@usfds.local", full_name="Dave",
+				password_hash=hasher.hash("DavePass123!"), status=UserStatus.ACTIVE,
+			))
+			roles.set_system_user_roles(dave_id, [system_member.role_id])
+			members.add_member(UUID(ids["p1"]), dave_id, own_role.role_id)
+			session.commit()
+
+		admin_res = client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+		assert admin_res.status_code == 200, admin_res.text
+		admin_hdr = {"Authorization": f"Bearer {admin_res.json()['data']['access_token']}"}
+		perm_res = client.put(
+			f"/api/v1/rbac/roles/{own_role_id}/permissions",
+			json={"grants": [
+				{"permission_code": "report:read", "grant_scope": "OWN"},
+				{"permission_code": "report:create", "grant_scope": "OWN"},
+			]},
+			headers=admin_hdr,
+		)
+		assert perm_res.status_code == 200, perm_res.text
+
+		bob, dave = _login(client, "bob"), _login(client, "dave")
+		bob_rep = client.post(
+			"/api/v1/reports/custom",
+			json={"project_id": ids["p1"], "name": "Bob Report", "description": "", "spec": _SPEC},
+			headers=bob,
+		)
+		assert bob_rep.status_code == 201, bob_rep.text
+		bob_id = bob_rep.json()["data"]["custom_report_id"]
+
+		dave_rep = client.post(
+			"/api/v1/reports/custom",
+			json={"project_id": ids["p1"], "name": "Dave Report", "description": "", "spec": _SPEC},
+			headers=dave,
+		)
+		assert dave_rep.status_code == 201, dave_rep.text
+		dave_id_rep = dave_rep.json()["data"]["custom_report_id"]
+
+		# Dave (OWN scope) sees only Dave Report, cannot read/update/delete Bob Report
+		listed = client.get("/api/v1/reports/custom", params={"project_id": ids["p1"]}, headers=dave)
+		assert listed.status_code == 200
+		assert [r["name"] for r in listed.json()["data"]] == ["Dave Report"]
+		assert client.get(f"/api/v1/reports/custom/{bob_id}", params={"project_id": ids["p1"]}, headers=dave).status_code == 403
+		assert client.put(
+			f"/api/v1/reports/custom/{bob_id}",
+			json={"project_id": ids["p1"], "name": "Hijack", "description": "", "spec": _SPEC},
+			headers=dave,
+		).status_code == 403
+		assert client.delete(f"/api/v1/reports/custom/{bob_id}", params={"project_id": ids["p1"]}, headers=dave).status_code == 403
+
+		# Dave can read/update/delete his own report
+		assert client.get(f"/api/v1/reports/custom/{dave_id_rep}", params={"project_id": ids["p1"]}, headers=dave).status_code == 200
+		assert client.put(
+			f"/api/v1/reports/custom/{dave_id_rep}",
+			json={"project_id": ids["p1"], "name": "Dave Updated", "description": "", "spec": _SPEC},
+			headers=dave,
+		).status_code == 200
+		assert client.delete(f"/api/v1/reports/custom/{dave_id_rep}", params={"project_id": ids["p1"]}, headers=dave).status_code == 200

@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import math
 from typing import Any, Iterator, Optional
 from uuid import UUID
 
@@ -362,7 +363,7 @@ class InsightReportService:
 					record[key] = self._custom_dimension_value(key, record[key], engine.model_labels)
 				for key, value in record.items():
 					if isinstance(value, float):
-						record[key] = round(value, 6)
+						record[key] = round(value, 6) if math.isfinite(value) else None
 				record["is_small_sample"] = is_small_sample
 				rows.append(record)
 			return {
@@ -389,8 +390,8 @@ class InsightReportService:
 			raise RuntimeError("custom_report_repo is not configured for InsightReportService.")
 		return self.custom_report_repo
 
-	def list_custom_reports(self, project_id: UUID) -> list[CustomReport]:
-		return self._require_custom_report_repo().list_by_project(project_id)
+	def list_custom_reports(self, project_id: UUID, owner_id: Optional[UUID] = None) -> list[CustomReport]:
+		return self._require_custom_report_repo().list_by_project(project_id, owner_id=owner_id)
 
 	def get_custom_report(self, project_id: UUID, custom_report_id: UUID) -> CustomReport:
 		report = self._require_custom_report_repo().get_by_id(project_id, custom_report_id)

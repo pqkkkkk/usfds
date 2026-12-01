@@ -460,8 +460,8 @@ def list_custom_reports(
 	authz: AuthzService = Depends(get_authz_service),
 	service: InsightReportService = Depends(get_insight_report_service),
 ) -> ApiResponse[list[CustomReportResponse]]:
-	authz.require_project_permission(actor, "report:read", project_id)
-	reports = [_to_custom_report_response(r) for r in service.list_custom_reports(project_id)]
+	owner_filter = authz.resolve_project_list_owner(actor, "report:read", project_id)
+	reports = [_to_custom_report_response(r) for r in service.list_custom_reports(project_id, owner_id=owner_filter)]
 	return ApiResponse.ok(data=reports, message="Saved custom reports")
 
 
@@ -477,9 +477,10 @@ def get_custom_report(
 	authz: AuthzService = Depends(get_authz_service),
 	service: InsightReportService = Depends(get_insight_report_service),
 ) -> ApiResponse[CustomReportResponse]:
-	authz.require_project_permission(actor, "report:read", project_id)
+	authz.require_project_scope(actor, "report:read", project_id)
 	try:
 		report = service.get_custom_report(project_id, custom_report_id)
+		authz.require_project_permission(actor, "report:read", project_id, owner_id=report.owner_id)
 		return ApiResponse.ok(data=_to_custom_report_response(report), message="Saved custom report")
 	except (AnalyticEngineUnavailableError, LookupError, ValueError) as err:
 		_handle_service_error(err)
@@ -527,8 +528,12 @@ def update_custom_report(
 	authz: AuthzService = Depends(get_authz_service),
 	service: InsightReportService = Depends(get_insight_report_service),
 ) -> ApiResponse[CustomReportResponse]:
-	authz.require_project_permission(actor, "report:create", request.project_id, action="create")
+	authz.require_project_scope(actor, "report:create", request.project_id)
 	try:
+		existing = service.get_custom_report(request.project_id, custom_report_id)
+		authz.require_project_permission(
+			actor, "report:create", request.project_id, owner_id=existing.owner_id, action="mutate"
+		)
 		report = service.update_custom_report(
 			project_id=request.project_id,
 			custom_report_id=custom_report_id,
@@ -553,8 +558,12 @@ def delete_custom_report(
 	authz: AuthzService = Depends(get_authz_service),
 	service: InsightReportService = Depends(get_insight_report_service),
 ) -> ApiResponse[dict[str, Any]]:
-	authz.require_project_permission(actor, "report:create", project_id, action="create")
+	authz.require_project_scope(actor, "report:create", project_id)
 	try:
+		existing = service.get_custom_report(project_id, custom_report_id)
+		authz.require_project_permission(
+			actor, "report:create", project_id, owner_id=existing.owner_id, action="mutate"
+		)
 		service.delete_custom_report(project_id, custom_report_id)
 		return ApiResponse.ok(data={"custom_report_id": str(custom_report_id)}, message="Custom report deleted")
 	except (AnalyticEngineUnavailableError, LookupError, ValueError) as err:

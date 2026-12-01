@@ -24,7 +24,7 @@ class ICustomReportRepository(ABC):
 		pass
 
 	@abstractmethod
-	def list_by_project(self, project_id: UUID) -> List[CustomReport]:
+	def list_by_project(self, project_id: UUID, owner_id: Optional[UUID] = None) -> List[CustomReport]:
 		"""List reports of a project, newest first."""
 		pass
 

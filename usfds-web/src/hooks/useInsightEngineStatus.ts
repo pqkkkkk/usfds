@@ -43,6 +43,7 @@ export function useInsightEngineStatus(projectId: string | null | undefined): Us
 				queryClient.invalidateQueries({ queryKey: ['insight-overview', projectId] }),
 				queryClient.invalidateQueries({ queryKey: ['insight-effectiveness', projectId] }),
 				queryClient.invalidateQueries({ queryKey: ['insight-patterns', projectId] }),
+				queryClient.invalidateQueries({ queryKey: ['custom-report-query', projectId] }),
 			]);
 		},
 	});

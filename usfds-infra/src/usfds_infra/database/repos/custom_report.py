@@ -63,11 +63,12 @@ class SqlCustomReportRepository(ICustomReportRepository):
 		).first()
 		return self._to_entity(model) if model else None
 
-	def list_by_project(self, project_id: UUID) -> List[CustomReport]:
+	def list_by_project(self, project_id: UUID, owner_id: Optional[UUID] = None) -> List[CustomReport]:
+		stmt = select(CustomReportModel).where(CustomReportModel.project_id == str(project_id))
+		if owner_id is not None:
+			stmt = stmt.where(CustomReportModel.owner_id == str(owner_id))
 		models = self.session.scalars(
-			select(CustomReportModel)
-			.where(CustomReportModel.project_id == str(project_id))
-			.order_by(CustomReportModel.created_at.desc(), CustomReportModel.name)
+			stmt.order_by(CustomReportModel.created_at.desc(), CustomReportModel.name)
 		).all()
 		return [self._to_entity(m) for m in models]
 
