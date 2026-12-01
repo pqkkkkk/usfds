@@ -901,7 +901,7 @@ export const TrainingWizardView: React.FC = () => {
 
 								<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2">
 									<div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-										Hyperparameters (`hyperparameters`)
+										Hyperparameters (hyperparameters)
 									</div>
 									<pre className="text-[11px] font-mono text-slate-200 overflow-x-auto max-h-36">
 										{jsonEditMode

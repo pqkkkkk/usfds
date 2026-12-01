@@ -280,7 +280,7 @@ export function DetectionResultExplorerView() {
 						<div className="text-xl font-bold font-mono text-amber-400 mt-1">
 							{job?.fraud_records?.toLocaleString() ?? '—'}
 						</div>
-						<div className="text-[10px] text-slate-400 font-mono mt-0.5 flex items-center justify-between gap-2">
+						<div className="text-[10px] text-slate-400 font-mono mt-0.5 flex flex-wrap items-center justify-between gap-1.5 min-w-0">
 							<span>Tỷ lệ: {flagRatePct}%</span>
 							{job && <OwnerBadge owner={job.owner} userId={job.user_id} />}
 						</div>
