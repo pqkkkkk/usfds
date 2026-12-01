@@ -272,7 +272,7 @@ export const InsightReportModule: React.FC = () => {
 						<ReportScopeToolbar
 							scope={scope}
 							onChange={setScope}
-							scannedJobsCount={overviewData?.available_jobs?.length}
+							scannedJobsCount={overviewData?.available_jobs?.length ?? engineStatus?.sync_summary?.total_completed_jobs}
 						/>
 
 						{effectiveTab === 'overview' && (

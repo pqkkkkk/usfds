@@ -38,9 +38,9 @@ export const PageHeader = ({
 	};
 
 	return (
-		<div className="border-b border-dark-700/80 bg-dark-900/40 px-6 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 select-none shrink-0">
+		<div className="border-b border-dark-700/80 bg-dark-900/40 px-6 py-4 flex flex-wrap items-start justify-between gap-4 select-none shrink-0">
 			{/* Left: Breadcrumbs & Page Titles */}
-			<div className="space-y-1.5">
+			<div className="space-y-1.5 min-w-0 flex-1">
 				{/* Breadcrumb line */}
 				<nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[11px] text-slate-400">
 					<button 
@@ -114,7 +114,7 @@ export const PageHeader = ({
 
 			{/* Right: Actions / Buttons */}
 			{actions && (
-				<div className="flex items-center gap-2.5 shrink-0">
+				<div className="flex flex-wrap items-center gap-2.5 max-w-full">
 					{actions}
 				</div>
 			)}

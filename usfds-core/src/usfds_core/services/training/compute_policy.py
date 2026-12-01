@@ -132,7 +132,7 @@ class ComputeSelectionPolicy:
 					for p in registry.list_providers():
 						ok, reason = p.is_available()
 						if not ok and reason:
-							reasons.append(f"{p.display_name}: {reason}")
+							reasons.append(f"{p.display_name}: {reason.rstrip('.')}")
 				suffix = f" ({'; '.join(reasons)})" if reasons else ""
 				return ComputeRecommendation(
 					requested_target="auto",

@@ -247,7 +247,7 @@ export function NetworkGraphExplorer({
 						event.preventDefault();
 						searchSeed();
 					}}
-					className="grid gap-3 md:grid-cols-[160px_minmax(0,1fr)_auto_auto_auto]"
+					className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-[150px_minmax(180px,1fr)_auto_auto_auto]"
 				>
 					<select
 						aria-label="Loại thực thể hạt giống"
