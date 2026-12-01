@@ -1,5 +1,5 @@
 # 01 — System Context, Packages & Runtime (As-Built)
-<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLTP table count, and BullMQ analytics queue for pluggable Graph Engine & Apache AGE (ISS-066). -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine (pluggable DuckDB/ClickHouse), OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. -->
 
 Three views of the running system: **system boundary**, **package structure (Clean Architecture)**, and **runtime & deployment**.
 
@@ -61,7 +61,7 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 |---|---|---|
 | OLTP DB | PostgreSQL (SQLite locally), 28 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). <!-- [26-11-30] --> |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
-| Analytic DB (OLAP) | **Bounded DuckDB** (`:memory:`, CPU/RAM capped) over `ProjectWarehouse` Parquet | No separate warehouse server; each completed `DetectionJob` writes one append-only fact file. |
+| Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`USFDS_OLAP_ENGINE=duckdb\|clickhouse`): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
 | Graph DB | **Pluggable `IGraphEngineProvider`** (`USFDS_GRAPH_ENGINE=ladybug\|apache_age`) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
 | Job queue | **BullMQ on PostgreSQL** (`bullmq` schema) | No Redis / RabbitMQ. |
 
@@ -111,6 +111,7 @@ flowchart LR
 | `usfds-data-pipeline` (`data_pipeline`) | `dataset_ingestion`, `schema_mapping`, `feature_engineering` | Request/reply | 300 s, `attempts=1` |
 | `usfds-analytics` (`analytics`) | `insight_report` | Request/reply | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`** |
 | `usfds-analytics` (`analytics`) | `graph_sync` | Fire-and-forget (`enqueue`) | **`attempts=3`**, exponential backoff; 3-phase DB hygiene (`INV-008`), non-blocking post-inference sync (`ISS-066`) <!-- [26-11-30] --> |
+| `usfds-analytics` (`analytics`) | `olap_sync` | Fire-and-forget post-inference / request-reply manual sync | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`**, 3-phase DB hygiene (`INV-008`, `ISS-067`) <!-- [26-11-30] --> |
 
 Failure semantics (`ISS-021`, `INV-008`):
 - Deterministic errors (`ValueError`, `LookupError`, `FileNotFoundError`, `TypeError`, `MemoryError`) are wrapped in `bullmq.UnrecoverableError` → no retry; the server re-raises the original exception.

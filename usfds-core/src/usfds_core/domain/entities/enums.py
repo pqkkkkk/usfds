@@ -259,3 +259,11 @@ class GraphSyncStatus(StrEnum):
     SYNCING = "SYNCING"
     SYNCED = "SYNCED"
     FAILED = "FAILED"
+
+
+class OlapSyncStatus(StrEnum):
+    """Synchronization status of a DetectionJob into an external OLAP engine (ISS-067)."""
+    PENDING = "PENDING"
+    SYNCING = "SYNCING"
+    SYNCED = "SYNCED"
+    FAILED = "FAILED"

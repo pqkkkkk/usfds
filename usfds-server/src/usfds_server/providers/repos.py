@@ -5,6 +5,7 @@ from usfds_infra.database import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
 	SqlGraphSyncRepository,
+	SqlOlapSyncRepository,
 	SqlSystemColumnMetadataRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
@@ -86,3 +87,7 @@ def get_feature_set_repo(session: Session = Depends(get_db)) -> SqlFeatureSetRep
 
 def get_graph_sync_repo(session: Session = Depends(get_db)) -> SqlGraphSyncRepository:
 	return SqlGraphSyncRepository(session)
+
+
+def get_olap_sync_repo(session: Session = Depends(get_db)) -> SqlOlapSyncRepository:
+	return SqlOlapSyncRepository(session)

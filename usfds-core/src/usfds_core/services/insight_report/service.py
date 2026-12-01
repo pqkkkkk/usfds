@@ -1,7 +1,8 @@
 """Insight & Report Domain Service (SUC-22, SUC-23, SUC-24, SUC-25)."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from uuid import UUID
 
 from usfds_core.domain.entities.case import Case, EntityBlacklist
@@ -17,7 +18,12 @@ from usfds_core.repositories.base_model_repo import IModelRepository
 from usfds_core.repositories.base_model_version_repo import IModelVersionRepository, format_model_version_label
 from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_rule_repo import IRuleRepository, IRuleVersionRepository
-from usfds_core.services.insight_report.engine import DuckDBInsightEngine
+from usfds_core.services.insight_report.engine import SqlInsightEngine
+from usfds_core.services.insight_report.olap_ports import (
+	AnalyticEngineUnavailableError,
+	IAnalyticEngineProvider,
+	IInsightEngine,
+)
 from usfds_core.services.insight_report.report_builder import ComplianceReportBuilder
 from usfds_core.storage.base_storage import IFileStorage
 
@@ -43,6 +49,7 @@ class InsightReportService:
 		file_storage: Optional[IFileStorage] = None,
 		model_version_repo: Optional[IModelVersionRepository] = None,
 		model_repo: Optional[IModelRepository] = None,
+		analytic_engine: Optional[IAnalyticEngineProvider] = None,
 	):
 		self.project_repo = project_repo
 		self.detection_job_repo = detection_job_repo
@@ -54,6 +61,7 @@ class InsightReportService:
 		self.file_storage = file_storage
 		self.model_version_repo = model_version_repo
 		self.model_repo = model_repo
+		self.analytic_engine = analytic_engine
 
 	def _validate_project(self, project_id: UUID) -> str:
 		if not self.project_repo:
@@ -190,7 +198,8 @@ class InsightReportService:
 			}
 		return labels
 
-	def _build_engine(
+	@contextmanager
+	def _open_engine(
 		self,
 		project_id: UUID,
 		job_ids: Optional[list[UUID]] = None,
@@ -198,7 +207,14 @@ class InsightReportService:
 		date_from: Optional[datetime] = None,
 		date_to: Optional[datetime] = None,
 		label_source: str = "VERIFIED_WITH_DATASET_FALLBACK",
-	) -> tuple[DuckDBInsightEngine, list[DetectionJob]]:
+	) -> Iterator[tuple[IInsightEngine, list[DetectionJob]]]:
+		if self.analytic_engine is None:
+			raise AnalyticEngineUnavailableError("OLAP analytic engine provider is not configured.")
+		ok, reason = self.analytic_engine.is_available()
+		if not ok:
+			raise AnalyticEngineUnavailableError(
+				reason or f"OLAP analytic engine '{self.analytic_engine.engine_id}' is not available."
+			)
 		completed_jobs, filtered_jobs, filtered_cases, rules_with_ver, blacklist_entries = self._collect_scoped_data(
 			project_id=project_id,
 			job_ids=job_ids,
@@ -207,18 +223,24 @@ class InsightReportService:
 			date_to=date_to,
 		)
 		model_labels = self._resolve_model_labels(filtered_jobs, filtered_cases)
-		engine = DuckDBInsightEngine(
-			file_storage=self.file_storage,
+		with self.analytic_engine.open_query_session(
+			project_id=project_id,
 			jobs=filtered_jobs,
 			cases=filtered_cases,
-			rules=rules_with_ver,
-			blacklist=blacklist_entries,
 			label_source=label_source,
 			date_from=date_from,
 			date_to=date_to,
-			model_labels=model_labels,
-		)
-		return engine, completed_jobs
+		) as session:
+			engine = SqlInsightEngine(
+				session=session,
+				jobs=filtered_jobs,
+				cases=filtered_cases,
+				rules=rules_with_ver,
+				blacklist=blacklist_entries,
+				label_source=label_source,
+				model_labels=model_labels,
+			)
+			yield engine, completed_jobs
 
 	def get_executive_overview(
 		self,
@@ -229,27 +251,27 @@ class InsightReportService:
 		label_source: str = "VERIFIED_WITH_DATASET_FALLBACK",
 	) -> dict[str, Any]:
 		"""SUC-22: Executive Financial & Case Operations Dashboard."""
-		engine, completed_jobs = self._build_engine(
+		with self._open_engine(
 			project_id=project_id,
 			job_ids=job_ids,
 			date_from=date_from,
 			date_to=date_to,
 			label_source=label_source,
-		)
-		overview = engine.compute_executive_overview()
-		overview["available_jobs"] = [
-			{
-				"job_id": str(j.job_id),
-				"job_name": j.job_name or f"Job-{str(j.job_id)[:8]}",
-				"model_version_id": str(j.model_version_id) if j.model_version_id else None,
-				"total_records": j.total_records or 0,
-				"fraud_records": j.fraud_records or 0,
-				"score_threshold": j.score_threshold,
-				"created_at": j.created_at.isoformat(),
-			}
-			for j in completed_jobs
-		]
-		return overview
+		) as (engine, completed_jobs):
+			overview = engine.compute_executive_overview()
+			overview["available_jobs"] = [
+				{
+					"job_id": str(j.job_id),
+					"job_name": j.job_name or f"Job-{str(j.job_id)[:8]}",
+					"model_version_id": str(j.model_version_id) if j.model_version_id else None,
+					"total_records": j.total_records or 0,
+					"fraud_records": j.fraud_records or 0,
+					"score_threshold": j.score_threshold,
+					"created_at": j.created_at.isoformat(),
+				}
+				for j in completed_jobs
+			]
+			return overview
 
 	def get_effectiveness_analysis(
 		self,
@@ -261,15 +283,15 @@ class InsightReportService:
 		label_source: str = "VERIFIED_WITH_DATASET_FALLBACK",
 	) -> dict[str, Any]:
 		"""SUC-23: Rule & Model Ground-Truth Performance Analysis."""
-		engine, _ = self._build_engine(
+		with self._open_engine(
 			project_id=project_id,
 			job_ids=job_ids,
 			model_version_id=model_version_id,
 			date_from=date_from,
 			date_to=date_to,
 			label_source=label_source,
-		)
-		return engine.compute_effectiveness_analysis()
+		) as (engine, _):
+			return engine.compute_effectiveness_analysis()
 
 	def get_typology_and_patterns(
 		self,
@@ -280,14 +302,14 @@ class InsightReportService:
 		label_source: str = "VERIFIED_WITH_DATASET_FALLBACK",
 	) -> dict[str, Any]:
 		"""SUC-24: Fraud Typologies & Temporal-Behavioral Patterns."""
-		engine, _ = self._build_engine(
+		with self._open_engine(
 			project_id=project_id,
 			job_ids=job_ids,
 			date_from=date_from,
 			date_to=date_to,
 			label_source=label_source,
-		)
-		return engine.compute_typology_and_patterns()
+		) as (engine, _):
+			return engine.compute_typology_and_patterns()
 
 	def generate_sar_dossier(
 		self,
@@ -341,16 +363,16 @@ class InsightReportService:
 	) -> dict[str, Any]:
 		"""SUC-25 (Template 2): Generates an Executive Fraud & Policy Audit Report."""
 		project_name = self._validate_project(project_id)
-		engine, _ = self._build_engine(
+		with self._open_engine(
 			project_id=project_id,
 			job_ids=job_ids,
 			date_from=date_from,
 			date_to=date_to,
 			label_source=label_source,
-		)
-		overview = engine.compute_executive_overview()
-		effectiveness = engine.compute_effectiveness_analysis()
-		patterns = engine.compute_typology_and_patterns()
+		) as (engine, _):
+			overview = engine.compute_executive_overview()
+			effectiveness = engine.compute_effectiveness_analysis()
+			patterns = engine.compute_typology_and_patterns()
 
 		report = ComplianceReportBuilder.build_executive_audit_report(
 			project_id=str(project_id),

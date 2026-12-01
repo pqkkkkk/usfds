@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import io
 import json
@@ -23,8 +24,213 @@ from usfds_core.repositories.in_memory_repos import (
 	InMemoryRuleRepository,
 	InMemoryRuleVersionRepository,
 )
+from usfds_core.services.insight_report.olap_ports import (
+	IAnalyticEngineProvider,
+	IAnalyticQuerySession,
+	ISqlDialect,
+	build_case_row_records,
+	render_named_params,
+)
 from usfds_core.services.insight_report.service import InsightReportService
+from usfds_core.services.warehouse.project_warehouse import ProjectWarehouse, create_bounded_duckdb_connection
 from usfds_core.storage.base_storage import IFileStorage
+
+
+class _TestDuckDBDialect(ISqlDialect):
+	def format_date_day(self, col: str) -> str:
+		return f"strftime({col}, '%Y-%m-%d')"
+
+	def cast_float(self, expr: str) -> str:
+		return f"CAST({expr} AS DOUBLE)"
+
+	def cast_str(self, expr: str) -> str:
+		return f"CAST({expr} AS VARCHAR)"
+
+	def cast_int(self, expr: str) -> str:
+		return f"CAST({expr} AS INTEGER)"
+
+	def safe_cast_timestamp(self, expr: str) -> str:
+		return f"TRY_CAST({expr} AS TIMESTAMP)"
+
+	def array_length(self, col: str) -> str:
+		return f"COALESCE(len({col}), 0)"
+
+	def array_first(self, col: str) -> str:
+		return f"list_extract({col}, 1)"
+
+	def unnest_rule_codes_subquery(self, table: str, cols, where=None) -> str:
+		col_list = ", ".join(cols)
+		where_sql = f" WHERE {where}" if where else ""
+		return f"(SELECT unnest(rule_codes) AS code, {col_list} FROM {table}{where_sql})"
+
+
+class _TestDuckDBSession(IAnalyticQuerySession):
+	def __init__(self, conn, has_dataset_labels: bool):
+		self._conn = conn
+		self._dialect = _TestDuckDBDialect()
+		self._has_dataset_labels = has_dataset_labels
+
+	@property
+	def dialect(self) -> ISqlDialect:
+		return self._dialect
+
+	@property
+	def has_dataset_labels(self) -> bool:
+		return self._has_dataset_labels
+
+	def _exec(self, sql: str, params=None):
+		if params:
+			rendered = render_named_params(sql, params, lambda name, _val: f"${name}")
+			return self._conn.execute(rendered, params)
+		return self._conn.execute(sql)
+
+	def fetch_one(self, sql: str, params=None):
+		return self._exec(sql, params).fetchone()
+
+	def fetch_all(self, sql: str, params=None):
+		return self._exec(sql, params).fetchall()
+
+	def close(self) -> None:
+		self._conn.close()
+
+
+class _TestDuckDBAnalyticEngine(IAnalyticEngineProvider):
+	"""Lightweight in-core test adapter backed by ProjectWarehouse + bounded DuckDB."""
+
+	def __init__(self, file_storage: IFileStorage):
+		self._storage = file_storage
+
+	@property
+	def engine_id(self) -> str:
+		return "duckdb"
+
+	@property
+	def display_name(self) -> str:
+		return "DuckDB (Test)"
+
+	@property
+	def requires_sync(self) -> bool:
+		return False
+
+	def is_available(self):
+		return True, None
+
+	def ensure_schema(self) -> None:
+		pass
+
+	def sync_job_facts(self, job, file_storage) -> int:
+		ProjectWarehouse(file_storage).write_job_facts(job)
+		return int(job.total_records or 0)
+
+	def purge_project(self, project_id) -> None:
+		pass
+
+	@contextmanager
+	def open_query_session(
+		self,
+		project_id,
+		jobs,
+		cases,
+		label_source: str = "VERIFIED_WITH_DATASET_FALLBACK",
+		date_from=None,
+		date_to=None,
+	):
+		conn = create_bounded_duckdb_connection()
+		try:
+			warehouse = ProjectWarehouse(self._storage)
+			warehouse.sync_missing_jobs(jobs)
+			warehouse.load_fact_table(conn, jobs, date_from=date_from, date_to=date_to, table="facts")
+			has_lbl_row = conn.execute("SELECT MAX(CASE WHEN has_label_col THEN 1 ELSE 0 END) FROM facts").fetchone()
+			has_dataset_labels = bool(has_lbl_row and has_lbl_row[0])
+
+			conn.execute("""
+				CREATE OR REPLACE TABLE v_cases (
+					event_id VARCHAR, c_user_id VARCHAR, c_tx_timestamp TIMESTAMP, c_hour INTEGER, c_amount DOUBLE, c_model_score DOUBLE,
+					c_final_action VARCHAR, c_rule_codes VARCHAR[], case_id VARCHAR, case_status VARCHAR,
+					case_priority VARCHAR, resolution_reason VARCHAR, verified_label INTEGER,
+					fb_job_id VARCHAR, fb_job_name VARCHAR, fb_job_created_at VARCHAR, fb_model_version_id VARCHAR,
+					fb_amount DOUBLE, fb_model_score DOUBLE, fb_rule_action VARCHAR, fb_has_rule_hit INTEGER, fb_has_ai_hit INTEGER,
+					c_device_id VARCHAR, c_ip_address VARCHAR, c_card_id VARCHAR, c_merchant_id VARCHAR, c_merchant_category VARCHAR
+				)
+			""")
+			case_rows = build_case_row_records(cases)
+			if case_rows:
+				conn.executemany(
+					"INSERT INTO v_cases VALUES (" + ", ".join(["?"] * 27) + ")",
+					[
+						(
+							r.event_id, r.c_user_id, r.c_tx_timestamp, r.c_hour, r.c_amount, r.c_model_score,
+							r.c_final_action, list(r.c_rule_codes), r.case_id, r.case_status,
+							r.case_priority, r.resolution_reason, r.verified_label,
+							r.fb_job_id, r.fb_job_name, r.fb_job_created_at, r.fb_model_version_id,
+							r.fb_amount, r.fb_model_score, r.fb_rule_action, r.fb_has_rule_hit, r.fb_has_ai_hit,
+							r.c_device_id, r.c_ip_address, r.c_card_id, r.c_merchant_id, r.c_merchant_category,
+						)
+						for r in case_rows
+					],
+				)
+
+			fallback = str(label_source).upper() != "VERIFIED_ONLY"
+			conn.execute(f"""
+				CREATE OR REPLACE TABLE v_transactions AS
+				SELECT
+					f.job_id, f.job_name, f.job_created_at, f.model_version_id, f.score_threshold, f.event_id,
+					COALESCE(c.c_user_id, f.user_id) AS user_id,
+					COALESCE(c.c_tx_timestamp, f.tx_timestamp) AS tx_timestamp,
+					COALESCE(c.c_hour, f.hour_utc) AS hour_utc,
+					COALESCE(c.c_amount, f.amount) AS amount,
+					COALESCE(c.c_model_score, f.model_score) AS model_score,
+					f.rule_action,
+					COALESCE(c.c_final_action, f.final_action) AS final_action,
+					CASE WHEN c.event_id IS NOT NULL THEN 1 ELSE f.is_flagged END AS is_flagged,
+					CASE WHEN COALESCE(len(c.c_rule_codes), 0) > 0 THEN 1 ELSE f.has_rule_hit END AS has_rule_hit,
+					f.has_ai_hit,
+					list_sort(list_distinct(list_concat(
+						COALESCE(f.rule_codes, []::VARCHAR[]), COALESCE(c.c_rule_codes, []::VARCHAR[])
+					))) AS rule_codes,
+					CASE WHEN c.event_id IS NULL THEN 0 ELSE 1 END AS has_case,
+					COALESCE(c.case_id, '') AS case_id,
+					COALESCE(c.case_status, '') AS case_status,
+					COALESCE(c.case_priority, '') AS case_priority,
+					COALESCE(c.resolution_reason, '') AS resolution_reason,
+					COALESCE(c.verified_label, -1) AS verified_label,
+					f.dataset_label AS dataset_label,
+					CASE
+						WHEN c.verified_label IS NOT NULL THEN c.verified_label
+						WHEN {fallback} AND f.dataset_label <> -1 THEN f.dataset_label
+						ELSE -1
+					END AS effective_label,
+					CASE
+						WHEN c.verified_label IS NOT NULL THEN 'VERIFIED_CASE'
+						WHEN {fallback} AND f.dataset_label <> -1 THEN 'DATASET_FALLBACK'
+						ELSE 'UNVERIFIED'
+					END AS label_origin,
+					NULLIF(TRIM(COALESCE(f.device_id, c.c_device_id, '')), '') AS device_id,
+					NULLIF(TRIM(COALESCE(f.ip_address, c.c_ip_address, '')), '') AS ip_address,
+					NULLIF(TRIM(COALESCE(f.card_id, c.c_card_id, '')), '') AS card_id,
+					NULLIF(TRIM(COALESCE(f.merchant_id, c.c_merchant_id, '')), '') AS merchant_id,
+					NULLIF(TRIM(COALESCE(f.merchant_category, c.c_merchant_category, '')), '') AS merchant_category
+				FROM facts f
+				LEFT JOIN v_cases c ON c.event_id = f.event_id
+				UNION ALL
+				SELECT
+					c.fb_job_id, c.fb_job_name, c.fb_job_created_at, c.fb_model_version_id, CAST(0.5 AS DOUBLE), c.event_id,
+					c.c_user_id, c.c_tx_timestamp, c.c_hour, c.fb_amount, c.fb_model_score, c.fb_rule_action, c.c_final_action,
+					1, c.fb_has_rule_hit, c.fb_has_ai_hit, c.c_rule_codes,
+					1, c.case_id, c.case_status, c.case_priority, c.resolution_reason,
+					COALESCE(c.verified_label, -1), -1, COALESCE(c.verified_label, -1),
+					CASE WHEN c.verified_label IS NOT NULL THEN 'VERIFIED_CASE' ELSE 'UNVERIFIED' END,
+					NULLIF(TRIM(COALESCE(c.c_device_id, '')), ''),
+					NULLIF(TRIM(COALESCE(c.c_ip_address, '')), ''),
+					NULLIF(TRIM(COALESCE(c.c_card_id, '')), ''),
+					NULLIF(TRIM(COALESCE(c.c_merchant_id, '')), ''),
+					NULLIF(TRIM(COALESCE(c.c_merchant_category, '')), '')
+				FROM v_cases c
+				WHERE c.event_id NOT IN (SELECT event_id FROM facts)
+			""")
+			yield _TestDuckDBSession(conn, has_dataset_labels)
+		finally:
+			conn.close()
 
 
 class _MemoryStorage(IFileStorage):
@@ -204,6 +410,7 @@ def test_insight_report_end_to_end_metrics_and_sar_export():
 		rule_repo=rule_repo,
 		rule_version_repo=rule_ver_repo,
 		file_storage=storage,
+		analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 
 	# 1. SUC-22: Overview with VERIFIED_ONLY vs VERIFIED_WITH_DATASET_FALLBACK (BR-IR-02) & BR-IR-01 isolation
@@ -292,7 +499,7 @@ def test_insight_report_filters_by_tx_timestamp_on_warehouse_without_pandas(monk
 	))
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
-		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage,
+		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 	window = {"date_from": datetime(2026, 11, 1, tzinfo=timezone.utc), "date_to": datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc)}
 
@@ -419,7 +626,7 @@ def test_overview_missed_fraud_vdr_bps_and_insult_rate_separation():
 	))
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
-		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage,
+		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 
 	ov = service.get_executive_overview(project_id, label_source="VERIFIED_WITH_DATASET_FALLBACK")
@@ -486,7 +693,7 @@ def test_overview_verified_only_returns_null_for_fn_tn_metrics_and_monotonic_fun
 
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
-		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage,
+		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 	ov = service.get_executive_overview(project_id, label_source="VERIFIED_ONLY")
 	kpis = ov["kpis"]
@@ -563,7 +770,7 @@ def test_overview_case_sla_mttr_aging_and_daily_trends():
 
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
-		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage,
+		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 	ov = service.get_executive_overview(project_id)
 
@@ -643,7 +850,7 @@ def test_effectiveness_rule_unique_catch_far_small_sample_and_fp_fn_samples():
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
 		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store,
-		rule_repo=rule_repo, rule_version_repo=rule_ver_repo, file_storage=storage,
+		rule_repo=rule_repo, rule_version_repo=rule_ver_repo, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 	eff = service.get_effectiveness_analysis(project_id)
 	by_code = {r["rule_code"]: r for r in eff["rule_leaderboard"]}
@@ -707,7 +914,7 @@ def test_effectiveness_calibration_lift_ks_psi_and_dual_threshold_simulator():
 
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
-		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage,
+		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 	eff = service.get_effectiveness_analysis(project_id)
 
@@ -790,7 +997,7 @@ def test_patterns_consistent_24h_segments_true_user_totals_and_watchlist_impact(
 	)
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
-		blacklist_repo=_MemoryBlacklistRepo([bl]), audit_repo=case_store, file_storage=storage,
+		blacklist_repo=_MemoryBlacklistRepo([bl]), audit_repo=case_store, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 	pat = service.get_typology_and_patterns(project_id)
 
@@ -853,7 +1060,7 @@ def test_compliance_html_export_renders_structured_report_without_raw_pre():
 	case_store.cases.append(case)
 	service = InsightReportService(
 		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
-		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage,
+		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage, analytic_engine=_TestDuckDBAnalyticEngine(storage),
 	)
 
 	exec_html, _, exec_mime = service.export_report(project_id, "executive", "html")
@@ -871,4 +1078,203 @@ def test_compliance_html_export_renders_structured_report_without_raw_pre():
 	assert "@media print" in sar_text
 	assert "<pre>" not in sar_text
 	assert "CASE-HTML-01" in sar_text
+
+
+def test_analytic_engine_registry_resolves_and_rejects_unknown():
+	"""ISS-067 / P-02: AnalyticEngineRegistry resolves registered engines and raises ValueError for unknown ids."""
+	from contextlib import nullcontext
+	from usfds_core.services.insight_report.olap_ports import (
+		AnalyticEngineRegistry,
+		IAnalyticEngineProvider,
+	)
+
+	class _FakeEngine(IAnalyticEngineProvider):
+		def __init__(self, eid: str, name: str, sync: bool = False):
+			self._eid = eid
+			self._name = name
+			self._sync = sync
+
+		@property
+		def engine_id(self) -> str:
+			return self._eid
+
+		@property
+		def display_name(self) -> str:
+			return self._name
+
+		@property
+		def requires_sync(self) -> bool:
+			return self._sync
+
+		def is_available(self):
+			return True, None
+
+		def ensure_schema(self) -> None:
+			pass
+
+		def sync_job_facts(self, job, file_storage) -> int:
+			return 0
+
+		def purge_project(self, project_id) -> None:
+			pass
+
+		def open_query_session(self, project_id, jobs, cases, label_source="VERIFIED_WITH_DATASET_FALLBACK", date_from=None, date_to=None):
+			return nullcontext(None)
+
+	registry = AnalyticEngineRegistry()
+	duck = _FakeEngine("duckdb", "DuckDB", sync=False)
+	ch = _FakeEngine("clickhouse", "ClickHouse", sync=True)
+	registry.register(duck)
+	registry.register(ch)
+
+	assert registry.get("duckdb") is duck
+	assert registry.get("ClickHouse") is ch
+	assert registry.get("bigquery") is None
+	assert registry.resolve("duckdb") is duck
+	assert registry.resolve("clickhouse") is ch
+	with pytest.raises(ValueError, match="Unknown OLAP analytic engine"):
+		registry.resolve("bigquery")
+
+
+def test_olap_sync_service_incremental_and_full_rebuild_updates_state():
+	"""ISS-067: Incremental sync pushes only unsynced jobs; full_rebuild purges project and reloads all jobs."""
+	from contextlib import nullcontext
+	from usfds_core.domain.entities.enums import OlapSyncStatus
+	from usfds_core.domain.entities.olap_sync import OlapSyncRecord
+	from usfds_core.repositories.base_olap_sync_repo import IOlapSyncRepository
+	from usfds_core.services.insight_report.olap_ports import IAnalyticEngineProvider
+	from usfds_core.services.insight_report.olap_sync_service import OlapSyncService
+
+	class _InMemoryOlapSyncRepo(IOlapSyncRepository):
+		def __init__(self):
+			self._rows: dict[tuple, OlapSyncRecord] = {}
+
+		def upsert(self, record: OlapSyncRecord) -> OlapSyncRecord:
+			key = (record.project_id, record.engine_id, record.detection_job_id)
+			existing = self._rows.get(key)
+			if existing is not None:
+				record.sync_id = existing.sync_id
+				record.created_at = existing.created_at
+			self._rows[key] = record
+			return record
+
+		def get_by_project_engine_job(self, project_id, engine_id: str, detection_job_id):
+			return self._rows.get((project_id, engine_id, detection_job_id))
+
+		def list_by_project(self, project_id, engine_id=None):
+			return [
+				r for r in self._rows.values()
+				if r.project_id == project_id and (engine_id is None or r.engine_id == engine_id)
+			]
+
+		def delete_by_project(self, project_id, engine_id=None) -> int:
+			keys = [
+				k for k in self._rows
+				if k[0] == project_id and (engine_id is None or k[1] == engine_id)
+			]
+			for k in keys:
+				del self._rows[k]
+			return len(keys)
+
+	class _FakePushEngine(IAnalyticEngineProvider):
+		def __init__(self):
+			self.synced_job_ids: list = []
+			self.purged_projects: list = []
+			self.schema_ensured = 0
+
+		@property
+		def engine_id(self) -> str:
+			return "clickhouse"
+
+		@property
+		def display_name(self) -> str:
+			return "ClickHouse"
+
+		@property
+		def requires_sync(self) -> bool:
+			return True
+
+		def is_available(self):
+			return True, None
+
+		def ensure_schema(self) -> None:
+			self.schema_ensured += 1
+
+		def sync_job_facts(self, job, file_storage) -> int:
+			self.synced_job_ids.append(job.job_id)
+			return int(job.total_records or 10)
+
+		def purge_project(self, project_id) -> None:
+			self.purged_projects.append(project_id)
+
+		def open_query_session(self, project_id, jobs, cases, label_source="VERIFIED_WITH_DATASET_FALLBACK", date_from=None, date_to=None):
+			return nullcontext(None)
+
+	project_repo = InMemoryProjectRepository()
+	job_repo = InMemoryDetectionJobRepository()
+	sync_repo = _InMemoryOlapSyncRepo()
+	storage = _MemoryStorage()
+	engine = _FakePushEngine()
+
+	project_id = uuid4()
+	project_repo.save(Project(project_id=project_id, user_id=uuid4(), project_name="OLAP Sync Test"))
+
+	job1 = DetectionJob(
+		job_id=uuid4(), project_id=project_id, job_name="Job 1",
+		output_path=f"datasets/{project_id}/inferences/j1/predictions.parquet",
+		score_threshold=0.5, status=DetectionJobStatus.COMPLETED, total_records=25,
+	)
+	job2 = DetectionJob(
+		job_id=uuid4(), project_id=project_id, job_name="Job 2",
+		output_path=f"datasets/{project_id}/inferences/j2/predictions.parquet",
+		score_threshold=0.5, status=DetectionJobStatus.COMPLETED, total_records=40,
+	)
+	job_repo.save(job1)
+	job_repo.save(job2)
+
+	# Pre-mark job1 as already SYNCED with matching fingerprint
+	sync_repo.upsert(OlapSyncRecord(
+		project_id=project_id,
+		engine_id="clickhouse",
+		detection_job_id=job1.job_id,
+		status=OlapSyncStatus.SYNCED,
+		records_synced=25,
+		source_fingerprint=job1.output_path,
+	))
+
+	svc = OlapSyncService(
+		analytic_engine=engine,
+		olap_sync_repo=sync_repo,
+		detection_job_repo=job_repo,
+		project_repo=project_repo,
+		file_storage=storage,
+	)
+
+	# 1. Incremental sync should only push job2
+	inc_res = svc.sync_project(project_id, mode="incremental")
+	assert inc_res.jobs_targeted == 1
+	assert inc_res.jobs_synced == 1
+	assert inc_res.records_synced == 40
+	assert engine.synced_job_ids == [job2.job_id]
+	assert engine.purged_projects == []
+
+	rec2 = sync_repo.get_by_project_engine_job(project_id, "clickhouse", job2.job_id)
+	assert rec2 is not None and rec2.status == OlapSyncStatus.SYNCED and rec2.records_synced == 40
+
+	# 2. Full rebuild should purge project and reload both jobs
+	engine.synced_job_ids.clear()
+	full_res = svc.sync_project(project_id, mode="full_rebuild")
+	assert engine.purged_projects == [project_id]
+	assert full_res.jobs_targeted == 2
+	assert full_res.jobs_synced == 2
+	assert full_res.records_synced == 65
+	assert set(engine.synced_job_ids) == {job1.job_id, job2.job_id}
+
+	status = svc.get_engine_status(project_id)
+	assert status.engine_id == "clickhouse"
+	assert status.available is True
+	assert status.synced_jobs == 2
+	assert status.pending_jobs == 0
+	assert status.total_records_synced == 65
+
 

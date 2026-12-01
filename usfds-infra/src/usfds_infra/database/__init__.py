@@ -28,11 +28,13 @@ from usfds_infra.database.models import (
 	TrainingRunModel,
 	UserModel,
 	UserSessionModel,
+	OlapSyncStateModel,
 )
 from usfds_infra.database.repositories import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
 	SqlGraphSyncRepository,
+	SqlOlapSyncRepository,
 	SqlPermissionRepository,
 	SqlProjectMemberRepository,
 	SqlRoleRepository,
@@ -111,4 +113,6 @@ __all__ = [
 	"SqlFeatureSetRepository",
 	"GraphSyncStateModel",
 	"SqlGraphSyncRepository",
+	"OlapSyncStateModel",
+	"SqlOlapSyncRepository",
 ]

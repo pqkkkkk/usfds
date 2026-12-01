@@ -96,6 +96,7 @@ class InferenceService:
         case_repo: Optional[ICaseRepository] = None,
         feature_repo: Optional[IFeatureRepository] = None,
         on_graph_sync: Optional[Callable[[DetectionJob], None]] = None,
+        on_olap_sync: Optional[Callable[[DetectionJob], None]] = None,
     ):
         self.pipeline_repo = pipeline_repo
         self.file_storage = file_storage
@@ -111,6 +112,7 @@ class InferenceService:
         self.case_repo = case_repo
         self.feature_repo = feature_repo
         self.on_graph_sync = on_graph_sync
+        self.on_olap_sync = on_olap_sync
         self.schema_validator = ProjectSchemaValidator()
 
     def _read_bytes(self, file_path_or_storage: Union[str, Path]) -> bytes:
@@ -490,6 +492,13 @@ class InferenceService:
                 self.on_graph_sync(job)
             except Exception as graph_sync_error:
                 logger.warning(f"Graph sync trigger failed for job {job.job_id}: {graph_sync_error}")
+
+        if result.is_success and self.on_olap_sync is not None:
+            # External OLAP sync must never fail a completed DetectionJob (INV-008 / ISS-067).
+            try:
+                self.on_olap_sync(job)
+            except Exception as olap_sync_error:
+                logger.warning(f"OLAP sync trigger failed for job {job.job_id}: {olap_sync_error}")
 
         return job
 

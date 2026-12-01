@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added graph_sync_state table in §5 Investigation (ISS-066). -->
+<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added graph_sync_state (§5 Investigation, ISS-066) and olap_sync_state (§6 Insight & warehouse, ISS-067). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -234,4 +234,20 @@ erDiagram
 
 ## 6. Insight & warehouse — [module 6](modules/insight-and-warehouse.md)
 
-No OLTP tables. The warehouse is Parquet files (`C5`) read by DuckDB; it joins `fraud_cases` (module 5) for ground truth.
+```mermaid
+erDiagram
+    projects ||--o{ olap_sync_state : "cascade"
+    detection_jobs ||--o{ olap_sync_state : "cascade"
+
+    olap_sync_state {
+        string sync_id PK
+        string project_id FK "UQ(project_id, engine_id, detection_job_id)"
+        string engine_id "duckdb | clickhouse"
+        string detection_job_id FK
+        string status "PENDING | SYNCING | SYNCED | FAILED"
+        int records_synced
+        datetime synced_at "nullable"
+    }
+```
+
+The warehouse facts (`C5`) are stored as per-job Parquet files (read on demand by `DuckDBAnalyticEngine`) and optionally materialized into an external OLAP store (e.g. ClickHouse `fact_transactions` via `ClickHouseAnalyticEngine`), tracked per job in `olap_sync_state`; analytics sessions join OLTP `fraud_cases` (module 5) in real time for `VERIFIED_CASE` ground truth. <!-- [26-11-30] -->
