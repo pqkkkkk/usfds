@@ -20,6 +20,7 @@ JOB_DATASET_INGESTION = "dataset_ingestion"
 JOB_SCHEMA_MAPPING = "schema_mapping"
 JOB_FEATURE_ENGINEERING = "feature_engineering"
 JOB_INSIGHT_REPORT = "insight_report"
+JOB_GRAPH_SYNC = "graph_sync"
 
 DEFAULT_SCHEMA = "bullmq"
 

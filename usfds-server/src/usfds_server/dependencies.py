@@ -163,6 +163,7 @@ from usfds_server.providers.repos import (  # noqa: E402
 	get_detection_job_repo,
 	get_feature_repo,
 	get_feature_set_repo,
+	get_graph_sync_repo,
 	get_model_repo,
 	get_model_version_repo,
 	get_project_repo,
@@ -211,4 +212,5 @@ __all__ = [
 	"get_insight_report_service",
 	"get_system_metadata_repo",
 	"get_system_metadata_service",
+	"get_graph_sync_repo",
 ]

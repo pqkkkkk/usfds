@@ -1,317 +1,487 @@
-"""ISS-041 / SUC-19: Embedded LadybugDB (:memory:) Network Graph Link Analysis tests."""
-from datetime import datetime, timedelta, timezone
-import io
-import json
-from uuid import uuid4
+"""ISS-066 / SUC-19: Engine-agnostic NetworkGraphService, GraphEngineRegistry & GraphSyncService tests."""
+from datetime import datetime, timezone
+from typing import Any, Optional, Sequence
+from uuid import UUID, uuid4
 
-import pandas as pd
 import pytest
 
 from usfds_core.domain.entities.detection import DetectionJob
-from usfds_core.domain.entities.enums import DetectionJobStatus
-from usfds_core.services.investigation.network_graph import (
-	LadybugNetworkGraphService,
-	LiveRiskOverlay,
+from usfds_core.domain.entities.enums import DetectionJobStatus, GraphSyncStatus
+from usfds_core.domain.entities.graph_sync import GraphSyncRecord
+from usfds_core.repositories.base_graph_sync_repo import IGraphSyncRepository
+from usfds_core.services.investigation.graph_ports import (
+	GraphEdgeRecord,
+	GraphEngineRegistry,
+	GraphEngineStatus,
+	GraphQueryContext,
+	GraphSecondaryRecord,
+	GraphSnapshotInfo,
+	GraphSyncBatch,
+	GraphSyncStats,
+	GraphUserRecord,
+	GraphUserRiskBrief,
+	IGraphEngineProvider,
+	IGraphFactSource,
 )
-from usfds_core.services.warehouse.project_warehouse import ProjectWarehouse
-from usfds_core.storage.base_storage import IFileStorage
+from usfds_core.services.investigation.graph_sync_service import GraphSyncService
+from usfds_core.services.investigation.network_graph import (
+	LiveRiskOverlay,
+	NetworkGraphService,
+)
 
 
-class _MemoryStorage(IFileStorage):
+class _FakeGraphEngine(IGraphEngineProvider):
+	def __init__(
+		self,
+		engine_id: str = "fake",
+		display_name: str = "Fake Engine",
+		requires_sync: bool = False,
+		available: bool = True,
+		unavailable_reason: Optional[str] = None,
+	):
+		self._engine_id = engine_id
+		self._display_name = display_name
+		self._requires_sync = requires_sync
+		self._available = available
+		self._unavailable_reason = unavailable_reason
+		self.users: dict[str, GraphUserRecord] = {}
+		self.secondaries: dict[tuple[str, str], GraphSecondaryRecord] = {}
+		self.edges: list[GraphEdgeRecord] = []
+		self.synced_batches: list[GraphSyncBatch] = []
+		self.purged_projects: list[UUID] = []
+		self.schema_ensured = False
+
+	@property
+	def engine_id(self) -> str:
+		return self._engine_id
+
+	@property
+	def display_name(self) -> str:
+		return self._display_name
+
+	@property
+	def requires_sync(self) -> bool:
+		return self._requires_sync
+
+	def is_available(self) -> tuple[bool, Optional[str]]:
+		return self._available, self._unavailable_reason
+
+	def health_check(self) -> GraphEngineStatus:
+		ok, reason = self.is_available()
+		return GraphEngineStatus(
+			engine_id=self._engine_id,
+			display_name=self._display_name,
+			requires_sync=self._requires_sync,
+			available=ok,
+			unavailable_reason=reason,
+		)
+
+	def ensure_schema(self) -> None:
+		self.schema_ensured = True
+
+	def sync_batch(self, batch: GraphSyncBatch) -> GraphSyncStats:
+		self.synced_batches.append(batch)
+		nodes = len(batch.users) + sum(len(v) for v in batch.secondary_nodes.values())
+		edges = len(batch.edges)
+		return GraphSyncStats(nodes_synced=nodes, edges_synced=edges)
+
+	def purge_project(self, project_id: UUID) -> None:
+		self.purged_projects.append(project_id)
+
+	def prepare_query(self, ctx: GraphQueryContext) -> GraphSnapshotInfo:
+		if not self.secondaries:
+			return GraphSnapshotInfo(available=False, message="No secondary entities", total_nodes=0, total_edges=0)
+		return GraphSnapshotInfo(
+			available=True,
+			message=None,
+			total_nodes=len(self.users) + len(self.secondaries),
+			total_edges=len(self.edges),
+		)
+
+	def query_hub_candidates(self, ctx: GraphQueryContext, limit: int) -> list[GraphSecondaryRecord]:
+		return [
+			rec for rec in self.secondaries.values()
+			if rec.distinct_users >= 2 or rec.flagged_tx_count > 0
+		]
+
+	def query_node(
+		self,
+		ctx: GraphQueryContext,
+		entity_type: str,
+		entity_value: str,
+	) -> Optional[GraphUserRecord | GraphSecondaryRecord]:
+		if entity_type == "USER_ID":
+			return self.users.get(entity_value)
+		return self.secondaries.get((entity_type, entity_value))
+
+	def query_1hop_from_user(
+		self,
+		ctx: GraphQueryContext,
+		user_id: str,
+		allowed_types: Sequence[str],
+	) -> tuple[list[GraphSecondaryRecord], list[GraphEdgeRecord]]:
+		allowed = set(allowed_types)
+		edges = [e for e in self.edges if e.user_id == user_id and e.entity_type in allowed]
+		nodes = [
+			self.secondaries[(e.entity_type, e.entity_value)]
+			for e in edges
+			if (e.entity_type, e.entity_value) in self.secondaries
+		]
+		return nodes, edges
+
+	def query_1hop_from_secondary(
+		self,
+		ctx: GraphQueryContext,
+		entity_type: str,
+		entity_value: str,
+	) -> tuple[list[GraphUserRecord], list[GraphEdgeRecord]]:
+		edges = [e for e in self.edges if e.entity_type == entity_type and e.entity_value == entity_value]
+		nodes = [self.users[e.user_id] for e in edges if e.user_id in self.users]
+		return nodes, edges
+
+	def query_secondary_users_risk(
+		self,
+		ctx: GraphQueryContext,
+		entity_type: str,
+		entity_value: str,
+	) -> list[GraphUserRiskBrief]:
+		result: list[GraphUserRiskBrief] = []
+		for e in self.edges:
+			if e.entity_type == entity_type and e.entity_value == entity_value:
+				user = self.users.get(e.user_id)
+				result.append(
+					GraphUserRiskBrief(
+						user_id=e.user_id,
+						user_flagged_tx_count=user.flagged_tx_count if user else 0,
+						edge_flagged_tx_count=e.flagged_tx_count,
+					)
+				)
+		return result
+
+
+class _FakeFactSource(IGraphFactSource):
 	def __init__(self):
-		self.files: dict[str, bytes] = {}
+		self.synced_missing_calls = 0
+		self.extract_calls: list[tuple[UUID, Optional[UUID]]] = []
+		self.edge_tx_rows: list[dict[str, Any]] = []
 
-	def save_bytes(self, file_path, data):
-		self.files[file_path] = data
-		return file_path
+	def sync_missing_jobs(self, jobs: Sequence[DetectionJob]) -> None:
+		self.synced_missing_calls += 1
 
-	def read_bytes(self, file_path):
-		return self.files[file_path]
+	def extract_sync_batch(
+		self,
+		project_id: UUID,
+		jobs: Sequence[DetectionJob],
+		target_job_id: Optional[UUID] = None,
+		artifact_path: Optional[str] = None,
+		days: int = 0,
+	) -> GraphSyncBatch:
+		self.extract_calls.append((project_id, target_job_id))
+		uid = f"U-{target_job_id}" if target_job_id else "U-ALL"
+		return GraphSyncBatch(
+			project_id=project_id,
+			users=[GraphUserRecord(id=uid, tx_count=2, flagged_tx_count=1, total_amount=100.0, max_model_score=0.8)],
+			secondary_nodes={
+				"DEVICE_ID": [
+					GraphSecondaryRecord(
+						entity_type="DEVICE_ID",
+						id="DEV-1",
+						tx_count=2,
+						flagged_tx_count=1,
+						distinct_users=1,
+						max_model_score=0.8,
+					)
+				]
+			},
+			edges=[
+				GraphEdgeRecord(
+					user_id=uid,
+					entity_type="DEVICE_ID",
+					entity_value="DEV-1",
+					rel_type="USED_DEVICE",
+					tx_count=2,
+					flagged_tx_count=1,
+					total_amount=100.0,
+					max_model_score=0.8,
+					first_tx_at="2026-11-10T10:00:00+00:00",
+					last_tx_at="2026-11-10T10:05:00+00:00",
+					day_bucket="2026-11-10",
+				)
+			],
+			source_fingerprint=f"fp:{target_job_id or 'full'}",
+			has_secondary_entities=True,
+		)
 
-	def exists(self, file_path):
-		return file_path in self.files
-
-
-def _to_parquet_bytes(rows: list[dict]) -> bytes:
-	buf = io.BytesIO()
-	pd.DataFrame(rows).to_parquet(buf, index=False)
-	return buf.getvalue()
-
-
-def _make_job(project_id, storage: _MemoryStorage, rows: list[dict], created_at: datetime, name: str = "scan") -> DetectionJob:
-	job_id = uuid4()
-	path = f"datasets/{project_id}/inferences/{job_id}/predictions.parquet"
-	storage.save_bytes(path, _to_parquet_bytes(rows))
-	job = DetectionJob(
-		job_id=job_id,
-		project_id=project_id,
-		job_name=name,
-		output_path=path,
-		score_threshold=0.5,
-		status=DetectionJobStatus.COMPLETED,
-		created_at=created_at,
-	)
-	ProjectWarehouse(storage).write_job_facts(job)
-	return job
-
-
-def _tx(
-	event_id: str,
-	user_id: str,
-	*,
-	ts: str = "2026-11-10T10:00:00Z",
-	amount: float = 250.0,
-	score: float = 0.1,
-	final_action: str = "ALLOW",
-	device_id: str | None = None,
-	ip_address: str | None = None,
-	card_id: str | None = None,
-	merchant_id: str | None = None,
-	merchant_category: str | None = None,
-	rules: list[str] | None = None,
-) -> dict:
-	return {
-		"event_id": event_id,
-		"user_id": user_id,
-		"timestamp": ts,
-		"amount": amount,
-		"model_score": score,
-		"rule_action": "REJECT" if rules else "ALLOW",
-		"final_action": final_action,
-		"triggered_rules": json.dumps(rules or []),
-		"device_id": device_id,
-		"ip_address": ip_address,
-		"card_id": card_id,
-		"merchant_id": merchant_id,
-		"merchant_category": merchant_category,
-	}
+	def query_edge_transactions(
+		self,
+		project_id: UUID,
+		jobs: Sequence[DetectionJob],
+		user_id: str,
+		entity_type: str,
+		entity_value: str,
+		days: int = 90,
+		limit: int = 100,
+		artifact_path: Optional[str] = None,
+	) -> tuple[bool, Optional[str], int, list[dict[str, Any]]]:
+		return True, None, len(self.edge_tx_rows), list(self.edge_tx_rows[:limit])
 
 
-@pytest.fixture
-def no_pandas_parquet_read(monkeypatch):
-	def _blocked(*args, **kwargs):
-		raise AssertionError("pd.read_parquet must not be used (ISS-012 / ISS-041)")
+class _FakeSyncRepo(IGraphSyncRepository):
+	def __init__(self):
+		self._records: dict[tuple[UUID, str, UUID], GraphSyncRecord] = {}
 
-	monkeypatch.setattr(pd, "read_parquet", _blocked)
+	def get_by_key(self, project_id: UUID, engine_id: str, detection_job_id: UUID) -> Optional[GraphSyncRecord]:
+		return self._records.get((project_id, engine_id, detection_job_id))
+
+	def list_by_project(self, project_id: UUID, engine_id: Optional[str] = None) -> list[GraphSyncRecord]:
+		return [
+			rec for rec in self._records.values()
+			if rec.project_id == project_id and (engine_id is None or rec.engine_id == engine_id)
+		]
+
+	def upsert(self, record: GraphSyncRecord) -> GraphSyncRecord:
+		key = (record.project_id, record.engine_id, record.detection_job_id)
+		existing = self._records.get(key)
+		if existing is not None:
+			record.sync_id = existing.sync_id
+			record.created_at = existing.created_at
+		self._records[key] = record
+		return record
+
+	def delete_by_project(self, project_id: UUID, engine_id: Optional[str] = None) -> int:
+		keys = [
+			k for k in self._records
+			if k[0] == project_id and (engine_id is None or k[1] == engine_id)
+		]
+		for k in keys:
+			del self._records[k]
+		return len(keys)
 
 
-def test_ladybug_graph_builds_1hop_2hop_and_detects_hub_and_merchant_ring(no_pandas_parquet_read):
-	"""ISS-041 / SUC-19: 1-hop vs 2-hop traversal + DEVICE_IP_CARD_HUB and MERCHANT_RING detection without pd.read_parquet."""
-	storage = _MemoryStorage()
+def test_graph_engine_registry_resolves_registered_and_rejects_unknown():
+	"""ISS-066 / P-02: GraphEngineRegistry resolves registered engines case-insensitively and rejects unknown IDs."""
+	registry = GraphEngineRegistry()
+	eng_a = _FakeGraphEngine(engine_id="ladybug", display_name="LadybugDB")
+	eng_b = _FakeGraphEngine(engine_id="apache_age", display_name="PostgreSQL Apache AGE", requires_sync=True)
+	registry.register(eng_a)
+	registry.register(eng_b)
+
+	assert registry.get("ladybug") is eng_a
+	assert registry.get("APACHE_AGE") is eng_b
+	assert registry.get("unknown") is None
+	assert registry.resolve("apache_age") is eng_b
+	assert len(registry.list_engines()) == 2
+
+	with pytest.raises(ValueError, match="unknown"):
+		registry.resolve("unknown")
+
+
+def test_network_graph_service_applies_live_overlay_and_patterns_independently_of_engine():
+	"""ISS-066 / SUC-19: NetworkGraphService computes LiveRiskOverlay, patterns, super-node and caps via IGraphEngineProvider."""
+	engine = _FakeGraphEngine(engine_id="fake")
+	fact_source = _FakeFactSource()
 	project_id = uuid4()
-	t0 = datetime(2026, 11, 10, tzinfo=timezone.utc)
-	rows = [
-		# 3 users sharing DEV-HUB (1 flagged)
-		_tx("E1", "U1", score=0.92, final_action="REJECT", device_id="DEV-HUB", ip_address="10.0.0.1"),
-		_tx("E2", "U2", score=0.25, final_action="ALLOW", device_id="DEV-HUB"),
-		_tx("E3", "U3", score=0.30, final_action="ALLOW", device_id="DEV-HUB"),
-		# 3 flagged users transacting at MERCH-RING
-		_tx("E4", "U1", score=0.88, final_action="REVIEW", merchant_id="MERCH-RING", merchant_category="CRYPTO"),
-		_tx("E5", "U4", score=0.91, final_action="REJECT", merchant_id="MERCH-RING", merchant_category="CRYPTO"),
-		_tx("E6", "U5", score=0.84, final_action="REVIEW", merchant_id="MERCH-RING", merchant_category="CRYPTO"),
-	]
-	job = _make_job(project_id, storage, rows, t0)
-	service = LadybugNetworkGraphService(storage)
 
-	sub_1hop = service.get_subgraph(project_id, [job], "USER_ID", "U1", hops=1, days=90)
-	assert sub_1hop["available"] is True
-	node_ids_1 = {n["id"] for n in sub_1hop["nodes"]}
-	assert node_ids_1 == {
-		"USER_ID:U1",
-		"DEVICE_ID:DEV-HUB",
-		"IP_ADDRESS:10.0.0.1",
-		"MERCHANT_ID:MERCH-RING",
-	}
-
-	sub_2hop = service.get_subgraph(project_id, [job], "USER_ID", "U1", hops=2, days=90)
-	node_ids_2 = {n["id"] for n in sub_2hop["nodes"]}
-	assert {"USER_ID:U2", "USER_ID:U3", "USER_ID:U4", "USER_ID:U5"}.issubset(node_ids_2)
-
-	patterns_by_node = {(p["pattern_type"], p["node_id"]) for p in sub_2hop["patterns"]}
-	assert ("DEVICE_IP_CARD_HUB", "DEVICE_ID:DEV-HUB") in patterns_by_node
-	assert ("MERCHANT_RING", "MERCHANT_ID:MERCH-RING") in patterns_by_node
-
-	hubs = service.list_hubs(project_id, [job], days=90)
-	assert hubs["available"] is True
-	hub_ids = {h["id"] for h in hubs["hubs"]}
-	assert {"DEVICE_ID:DEV-HUB", "MERCHANT_ID:MERCH-RING"}.issubset(hub_ids)
-
-
-def test_ladybug_graph_enforces_top50_expand_cap_200_canvas_limit_and_super_node_filter(no_pandas_parquet_read):
-	"""ISS-041 / SUC-19 4a / BR-IV-05: expand caps at Top 50 riskiest neighbors, honors 200-node canvas limit, and filters super-nodes."""
-	storage = _MemoryStorage()
-	project_id = uuid4()
-	t0 = datetime(2026, 11, 10, tzinfo=timezone.utc)
-	rows = []
-	for idx in range(80):
-		uid = f"U-{idx:03d}"
-		is_high = idx < 10
-		rows.append(
-			_tx(
-				f"EV-{idx:03d}",
-				uid,
-				score=0.95 if is_high else 0.05 + idx * 0.001,
-				final_action="REJECT" if is_high else "ALLOW",
-				merchant_id="MERCH-SUPER",
-				merchant_category="RETAIL",
+	# Seed 65 users connected to MERCH-SUPER (super-node degree > 50) + DEV-HUB (2 users, 1 blacklisted) + MERCH-RING (3 flagged users)
+	for i in range(65):
+		uid = f"U-{i:03d}"
+		flagged = 1 if i < 5 else 0
+		score = 0.9 if i < 5 else 0.1 + i * 0.001
+		engine.users[uid] = GraphUserRecord(
+			id=uid,
+			tx_count=1,
+			flagged_tx_count=flagged,
+			total_amount=200.0,
+			max_model_score=score,
+		)
+		engine.edges.append(
+			GraphEdgeRecord(
+				user_id=uid,
+				entity_type="MERCHANT_ID",
+				entity_value="MERCH-SUPER",
+				rel_type="TRANSACTED_AT",
+				tx_count=1,
+				flagged_tx_count=flagged,
+				total_amount=200.0,
+				max_model_score=score,
 			)
 		)
-	# Also connect U-000 to a normal device so subgraph(hide_super_nodes=True) has non-super links
-	rows.append(_tx("EV-DEV", "U-000", score=0.90, final_action="REJECT", device_id="DEV-SMALL"))
-	job = _make_job(project_id, storage, rows, t0)
-	service = LadybugNetworkGraphService(storage, super_node_degree_threshold=50)
+
+	engine.secondaries[("MERCHANT_ID", "MERCH-SUPER")] = GraphSecondaryRecord(
+		entity_type="MERCHANT_ID",
+		id="MERCH-SUPER",
+		tx_count=65,
+		flagged_tx_count=5,
+		distinct_users=65,
+		max_model_score=0.9,
+		merchant_category="RETAIL",
+	)
+	engine.secondaries[("DEVICE_ID", "DEV-HUB")] = GraphSecondaryRecord(
+		entity_type="DEVICE_ID",
+		id="DEV-HUB",
+		tx_count=2,
+		flagged_tx_count=0,
+		distinct_users=2,
+		max_model_score=0.4,
+	)
+	for uid in ("U-000", "U-064"):
+		engine.edges.append(
+			GraphEdgeRecord(
+				user_id=uid,
+				entity_type="DEVICE_ID",
+				entity_value="DEV-HUB",
+				rel_type="USED_DEVICE",
+				tx_count=1,
+				flagged_tx_count=0,
+				total_amount=50.0,
+				max_model_score=0.4,
+			)
+		)
+
+	engine.secondaries[("MERCHANT_ID", "MERCH-RING")] = GraphSecondaryRecord(
+		entity_type="MERCHANT_ID",
+		id="MERCH-RING",
+		tx_count=3,
+		flagged_tx_count=3,
+		distinct_users=3,
+		max_model_score=0.9,
+		merchant_category="CRYPTO",
+	)
+	for uid in ("U-000", "U-001", "U-002"):
+		engine.edges.append(
+			GraphEdgeRecord(
+				user_id=uid,
+				entity_type="MERCHANT_ID",
+				entity_value="MERCH-RING",
+				rel_type="TRANSACTED_AT",
+				tx_count=1,
+				flagged_tx_count=1,
+				total_amount=500.0,
+				max_model_score=0.9,
+			)
+		)
 
 	overlay = LiveRiskOverlay(
-		blacklisted={("USER_ID", "U-079")},
-		open_case_counts={"U-078": 1},
+		blacklisted={("USER_ID", "U-064")},
+		open_case_counts={"U-063": 1},
+		resolved_fraud_counts={"U-000": 1},
+		user_case_ids={"U-063": ["case-63"]},
+		event_case_ids={"EV-1": "case-ev-1"},
 	)
+	service = NetworkGraphService(engine=engine, fact_source=fact_source, super_node_degree_threshold=50)
+
+	# 1. list_hubs detects both DEVICE_IP_CARD_HUB (via live blacklist overlay on U-064!) and MERCHANT_RING
+	hubs = service.list_hubs(project_id, [], overlay=overlay, days=90, limit=20)
+	assert hubs["available"] is True
+	hub_by_id = {h["id"]: h for h in hubs["hubs"]}
+	assert hub_by_id["DEVICE_ID:DEV-HUB"]["pattern_type"] == "DEVICE_IP_CARD_HUB"
+	assert hub_by_id["MERCHANT_ID:MERCH-RING"]["pattern_type"] == "MERCHANT_RING"
+	assert hub_by_id["MERCHANT_ID:MERCH-SUPER"]["is_super_node"] is True
+
+	# 2. get_subgraph applies live overlay, hides super nodes when requested, detects patterns
+	sub = service.get_subgraph(
+		project_id,
+		[],
+		"USER_ID",
+		"U-000",
+		overlay=overlay,
+		hops=2,
+		hide_super_nodes=True,
+	)
+	assert sub["available"] is True
+	nodes_by_id = {n["id"]: n for n in sub["nodes"]}
+	assert "MERCHANT_ID:MERCH-SUPER" not in nodes_by_id
+	assert nodes_by_id["USER_ID:U-000"]["risk_status"] == "CRITICAL"
+	assert nodes_by_id["USER_ID:U-064"]["risk_status"] == "CRITICAL"
+	assert nodes_by_id["USER_ID:U-064"]["is_blacklisted"] is True
+	pattern_pairs = {(p["pattern_type"], p["node_id"]) for p in sub["patterns"]}
+	assert ("DEVICE_IP_CARD_HUB", "DEVICE_ID:DEV-HUB") in pattern_pairs
+	assert ("MERCHANT_RING", "MERCHANT_ID:MERCH-RING") in pattern_pairs
+
+	# 3. expand_node caps at Top 50 and enforces 200-node canvas limit
 	expanded = service.expand_node(
 		project_id,
-		[job],
+		[],
 		"MERCHANT_ID",
 		"MERCH-SUPER",
 		existing_node_ids=["MERCHANT_ID:MERCH-SUPER"],
 		overlay=overlay,
-		hide_super_nodes=False,
 	)
 	assert len(expanded["added_nodes"]) == 50
 	assert expanded["truncated_neighbors"] is True
-	assert expanded["total_neighbors"] == 80
 	added_ids = {n["id"] for n in expanded["added_nodes"]}
-	assert "USER_ID:U-079" in added_ids  # CRITICAL blacklisted user kept first
-	assert "USER_ID:U-078" in added_ids  # WARNING open-case user kept near top
-	assert "USER_ID:U-000" in added_ids  # flagged user kept over normal low-score users
+	assert "USER_ID:U-064" in added_ids
+	assert "USER_ID:U-063" in added_ids
 
-	# Canvas cap 200: 190 existing nodes -> at most 10 new nodes added
-	existing_190 = ["MERCHANT_ID:MERCH-SUPER"] + [f"USER_ID:DUMMY-{i}" for i in range(189)]
+	existing_195 = ["MERCHANT_ID:MERCH-SUPER"] + [f"USER_ID:DUMMY-{i}" for i in range(194)]
 	capped = service.expand_node(
 		project_id,
-		[job],
+		[],
 		"MERCHANT_ID",
 		"MERCH-SUPER",
-		existing_node_ids=existing_190,
+		existing_node_ids=existing_195,
 		overlay=overlay,
-		hide_super_nodes=False,
 	)
-	assert len(capped["added_nodes"]) == 10
+	assert len(capped["added_nodes"]) == 5
 	assert capped["canvas_limit_reached"] is True
 
-	# Super-node filter hides MERCH-SUPER (degree 80 > 50) from U-000's 2-hop subgraph
-	filtered = service.get_subgraph(
-		project_id,
-		[job],
-		"USER_ID",
-		"U-000",
-		hops=2,
-		hide_super_nodes=True,
-	)
-	filtered_ids = {n["id"] for n in filtered["nodes"]}
-	assert "MERCHANT_ID:MERCH-SUPER" not in filtered_ids
-	assert "DEVICE_ID:DEV-SMALL" in filtered_ids
 
-
-def test_ladybug_graph_handles_missing_entity_columns_and_lru_cache_invalidation(no_pandas_parquet_read):
-	"""ISS-041 / SUC-19 2a: missing secondary entity columns return available=False; cache hits reuse DB and new job invalidates."""
-	storage = _MemoryStorage()
-	service = LadybugNetworkGraphService(storage)
-
-	# (a) Project with only core columns (no device/ip/card/merchant)
-	p_empty = uuid4()
-	t0 = datetime(2026, 11, 10, tzinfo=timezone.utc)
-	job_empty = _make_job(p_empty, storage, [_tx("E0", "U0", score=0.8, final_action="REVIEW")], t0)
-	res_empty = service.get_subgraph(p_empty, [job_empty], "USER_ID", "U0")
-	assert res_empty["available"] is False
-	assert "user_id" in res_empty["message"]
-
-	# (b) Cache hit & invalidation on new job
-	p_live = uuid4()
-	builds_before = service.cache_builds
-	hits_before = service.cache_hits
-	job_1 = _make_job(p_live, storage, [_tx("E1", "U1", device_id="DEV-1")], t0, name="j1")
-	first = service.get_subgraph(p_live, [job_1], "USER_ID", "U1")
-	assert first["available"] is True
-	assert service.cache_builds == builds_before + 1
-	assert service.cache_hits == hits_before
-
-	second = service.get_subgraph(p_live, [job_1], "USER_ID", "U1")
-	assert second["available"] is True
-	assert service.cache_builds == builds_before + 1
-	assert service.cache_hits == hits_before + 1
-
-	job_2 = _make_job(
-		p_live,
-		storage,
-		[_tx("E2", "U1", ip_address="8.8.8.8")],
-		t0 + timedelta(hours=1),
-		name="j2",
-	)
-	third = service.get_subgraph(p_live, [job_1, job_2], "USER_ID", "U1")
-	assert service.cache_builds == builds_before + 2
-	assert "IP_ADDRESS:8.8.8.8" in {n["id"] for n in third["nodes"]}
-
-
-def test_ladybug_graph_edge_transactions_and_artifact_fallback(no_pandas_parquet_read):
-	"""ISS-041 / SUC-19: edge inspector returns deduplicated transactions with job_id & case_id; legacy artifact fallback builds graph."""
-	storage = _MemoryStorage()
+def test_graph_sync_service_incremental_and_full_rebuild_updates_sync_state():
+	"""ISS-066: GraphSyncService syncs only unsynced jobs in incremental mode, purges and resyncs all in full_rebuild."""
 	project_id = uuid4()
-	t0 = datetime(2026, 11, 10, tzinfo=timezone.utc)
+	now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+	job1 = DetectionJob(
+		job_id=uuid4(),
+		project_id=project_id,
+		job_name="scan-1",
+		output_path="datasets/p/j1.parquet",
+		score_threshold=0.5,
+		status=DetectionJobStatus.COMPLETED,
+		created_at=now,
+	)
+	job2 = DetectionJob(
+		job_id=uuid4(),
+		project_id=project_id,
+		job_name="scan-2",
+		output_path="datasets/p/j2.parquet",
+		score_threshold=0.5,
+		status=DetectionJobStatus.COMPLETED,
+		created_at=now,
+	)
 
-	# (a) Same event_id scanned by old & new job -> latest scan wins; 2 distinct events on edge (U1, DEV-1)
-	job_old = _make_job(
-		project_id,
-		storage,
-		[
-			_tx("EV-1", "U1", ts="2026-11-09T10:00:00Z", amount=100.0, score=0.2, final_action="ALLOW", device_id="DEV-1"),
-			_tx("EV-2", "U1", ts="2026-11-10T11:00:00Z", amount=550.0, score=0.9, final_action="REJECT", device_id="DEV-1", rules=["R_VEL"]),
-		],
-		t0,
-		name="old",
-	)
-	job_new = _make_job(
-		project_id,
-		storage,
-		[
-			_tx("EV-1", "U1", ts="2026-11-09T10:00:00Z", amount=100.0, score=0.85, final_action="REVIEW", device_id="DEV-1"),
-		],
-		t0 + timedelta(hours=2),
-		name="new",
-	)
-	service = LadybugNetworkGraphService(storage)
-	overlay = LiveRiskOverlay(event_case_ids={"EV-2": "case-uuid-2"})
-	edge_res = service.get_edge_transactions(
-		project_id,
-		[job_old, job_new],
-		"U1",
-		"DEVICE_ID",
-		"DEV-1",
-		overlay=overlay,
-		days=90,
-	)
-	assert edge_res["available"] is True
-	assert edge_res["total"] == 2
-	by_ev = {item["event_id"]: item for item in edge_res["transactions"]}
-	assert by_ev["EV-1"]["job_id"] == str(job_new.job_id)
-	assert by_ev["EV-1"]["model_score"] == pytest.approx(0.85)
-	assert by_ev["EV-2"]["case_id"] == "case-uuid-2"
-	assert by_ev["EV-2"]["rule_codes"] == ["R_VEL"]
+	engine = _FakeGraphEngine(engine_id="apache_age", display_name="PostgreSQL Apache AGE", requires_sync=True)
+	fact_source = _FakeFactSource()
+	sync_repo = _FakeSyncRepo()
+	sync_service = GraphSyncService(engine=engine, fact_source=fact_source, sync_repo=sync_repo)
 
-	# (b) Artifact fallback when project has no COMPLETED DetectionJob
-	p_legacy = uuid4()
-	artifact_key = f"datasets/{p_legacy}/mapped.parquet"
-	storage.save_bytes(
-		artifact_key,
-		_to_parquet_bytes([
-			{"event_id": "A1", "user_id": "U-LEG-1", "timestamp": "2026-11-01T00:00:00Z", "amount": 200.0, "device": "DEV-LEG"},
-			{"event_id": "A2", "user_id": "U-LEG-2", "timestamp": "2026-11-02T00:00:00Z", "amount": 300.0, "device": "DEV-LEG"},
-		]),
-	)
-	fallback_sub = service.get_subgraph(
-		p_legacy,
-		[],
-		"USER_ID",
-		"U-LEG-1",
-		hops=2,
-		artifact_path=artifact_key,
-	)
-	assert fallback_sub["available"] is True
-	assert {"USER_ID:U-LEG-1", "DEVICE_ID:DEV-LEG", "USER_ID:U-LEG-2"}.issubset({n["id"] for n in fallback_sub["nodes"]})
+	# First incremental sync with only job1
+	res1 = sync_service.sync_project(project_id, [job1], mode="incremental")
+	assert res1["synced_jobs"] == 1
+	assert engine.schema_ensured is True
+	assert engine.purged_projects == []
+	rec1 = sync_repo.get_by_key(project_id, "apache_age", job1.job_id)
+	assert rec1 is not None
+	assert rec1.status == GraphSyncStatus.SYNCED
+	assert rec1.nodes_synced == 2
+	assert rec1.edges_synced == 1
+
+	# Second incremental sync with [job1, job2] should ONLY sync job2
+	res2 = sync_service.sync_project(project_id, [job1, job2], mode="incremental")
+	assert res2["synced_jobs"] == 1
+	assert fact_source.extract_calls[-1] == (project_id, job2.job_id)
+	rec2 = sync_repo.get_by_key(project_id, "apache_age", job2.job_id)
+	assert rec2 is not None and rec2.status == GraphSyncStatus.SYNCED
+
+	# Third incremental sync when all are already synced -> 0 jobs synced
+	res3 = sync_service.sync_project(project_id, [job1, job2], mode="incremental")
+	assert res3["synced_jobs"] == 0
+
+	# Full rebuild purges project and resyncs all completed jobs
+	res_full = sync_service.sync_project(project_id, [job1, job2], mode="full_rebuild")
+	assert res_full["synced_jobs"] == 2
+	assert engine.purged_projects == [project_id]
+	assert fact_source.extract_calls[-1] == (project_id, None)
+	status = sync_service.get_engine_status(project_id, [job1, job2])
+	assert status["engine_id"] == "apache_age"
+	assert status["sync_summary"]["synced_jobs"] == 2
+	assert status["sync_summary"]["pending_jobs"] == 0

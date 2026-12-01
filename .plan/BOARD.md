@@ -43,3 +43,4 @@
 | [`runtime_pipeline_bugfixes`](runtime_pipeline_bugfixes.md) | ISS-061, ISS-062, ISS-063, ISS-064 | Done (26-11-29) | M1–M3 | — | per plan §3 <!-- [26-11-29] --> |
 | [`archive_only_lifecycle`](archive_only_lifecycle.md) | ISS-065 | Done (26-11-29) | M1–M5 | `runtime_pipeline_bugfixes` | per plan §3 <!-- [26-11-29] --> |
 | [`experiment_builtin_models`](experiment_builtin_models.md) | ISS-068 | Done (26-11-30) | M1–M4 | — | per plan §3 <!-- [26-11-30] --> |
+| [`pluggable_graph_engine_and_age`](pluggable_graph_engine_and_age.md) | ISS-066 | Done (26-11-30) | M1–M4 | — | per plan §3 (`usfds-infra/graph/**`, `network_graph*`, `graph_sync_state`) <!-- [26-11-30] --> |

@@ -7,6 +7,7 @@ import type {
 	NetworkEdge,
 	NetworkNode,
 	NetworkPattern,
+	NetworkSyncMode,
 } from '@/types/investigation';
 
 export const NETWORK_GRAPH_QUERY_KEY = ['investigation', 'network'] as const;
@@ -49,6 +50,20 @@ export function useNetworkGraph({
 	const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
 	const [selectedEdge, setSelectedEdge] = useState<NetworkEdge | null>(null);
 	const [selectedEdgeTxKeys, setSelectedEdgeTxKeys] = useState<string[]>([]);
+
+	const engineStatusQuery = useQuery({
+		queryKey: [...NETWORK_GRAPH_QUERY_KEY, projectId, 'engine-status'],
+		queryFn: () => investigationApi.networkEngineStatus(projectId),
+		enabled: Boolean(projectId),
+		refetchInterval: (query) => {
+			const data = query.state.data;
+			if (!data?.requires_sync) {
+				return false;
+			}
+			const { pending_jobs, syncing_jobs } = data.sync_summary;
+			return pending_jobs > 0 || syncing_jobs > 0 ? 3000 : false;
+		},
+	});
 
 	const hubsQuery = useQuery({
 		queryKey: [...NETWORK_GRAPH_QUERY_KEY, projectId, 'hubs', days, caseId],
@@ -193,6 +208,19 @@ export function useNetworkGraph({
 		},
 	});
 
+	const syncGraphMutation = useMutation({
+		mutationFn: ({ mode, jobId }: { mode: NetworkSyncMode; jobId?: string | null }) =>
+			investigationApi.networkSync({
+				project_id: projectId,
+				mode,
+				...(jobId ? { job_id: jobId } : {}),
+			}),
+		onSuccess: async (res) => {
+			setActionFeedback(res.message);
+			await queryClient.invalidateQueries({ queryKey: NETWORK_GRAPH_QUERY_KEY });
+		},
+	});
+
 	const searchSeed = useCallback(
 		(nextType?: EntityType, nextValue?: string) => {
 			const finalType = nextType ?? seedType;
@@ -253,6 +281,7 @@ export function useNetworkGraph({
 		toggleEntityType,
 		hideSuperNodes,
 		setHideSuperNodes,
+		engineStatusQuery,
 		hubsQuery,
 		subgraphQuery,
 		edgeTransactionsQuery,
@@ -279,5 +308,8 @@ export function useNetworkGraph({
 		bulkCaseIntake: bulkCaseIntakeMutation.mutateAsync,
 		isBulkIntaking: bulkCaseIntakeMutation.isPending,
 		bulkCaseIntakeError: bulkCaseIntakeMutation.error,
+		syncGraph: syncGraphMutation.mutateAsync,
+		isSyncingGraph: syncGraphMutation.isPending,
+		syncGraphError: syncGraphMutation.error,
 	};
 }

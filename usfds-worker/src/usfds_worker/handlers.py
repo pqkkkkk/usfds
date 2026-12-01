@@ -7,7 +7,7 @@ import io
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pandas as pd
 from sqlalchemy.orm import Session, sessionmaker
@@ -29,6 +29,8 @@ from usfds_core.services.data_management.service import DataManagementService
 from usfds_core.services.inference.executor import BatchInferenceExecutor
 from usfds_core.services.inference.inference_service import InferenceService
 from usfds_core.services.insight_report.service import InsightReportService
+from usfds_core.services.investigation.graph_ports import IGraphEngineProvider
+from usfds_core.services.investigation.graph_sync_service import GraphSyncService, filter_completed_jobs
 from usfds_core.services.project_management.project_service import ProjectManagementService
 from usfds_core.services.rule_engine.executor import RuleExecutor
 from usfds_core.services.rule_engine.manager import RuleManager
@@ -40,6 +42,7 @@ from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.database import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
+	SqlGraphSyncRepository,
 	SqlSystemColumnMetadataRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
@@ -52,6 +55,8 @@ from usfds_infra.database import (
 	SqliteTrainingRunRepository,
 )
 from usfds_infra.database.case_repositories import SqliteAuditRepository, SqliteBlacklistRepository, SqliteCaseRepository
+from usfds_infra.graph import DuckDBGraphFactSource, build_graph_engine_registry
+from usfds_infra.job_queue import JOB_GRAPH_SYNC, QUEUE_ANALYTICS
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +65,31 @@ logger = logging.getLogger(__name__)
 class WorkerContext:
 	session_factory: sessionmaker[Session]
 	storage: IFileStorage
+	job_queue: Optional[Any] = None
+	graph_engine: str = "ladybug"
+	age_db_url: Optional[str] = None
+	db_url: Optional[str] = None
+	age_graph_name: str = "usfds_graph"
+	graph_sync_batch_size: int = 500
+	graph_sync_auto: bool = True
+	graph_engine_override: Optional[IGraphEngineProvider] = None
+
+
+def _resolve_worker_graph_engine(
+	ctx: WorkerContext,
+	engine_id_override: Optional[str] = None,
+) -> tuple[IGraphEngineProvider, DuckDBGraphFactSource]:
+	registry, fact_source = build_graph_engine_registry(
+		file_storage=ctx.storage,
+		age_db_url=ctx.age_db_url,
+		fallback_db_url=ctx.db_url,
+		age_graph_name=ctx.age_graph_name,
+		graph_sync_batch_size=ctx.graph_sync_batch_size,
+	)
+	if ctx.graph_engine_override is not None:
+		return ctx.graph_engine_override, fact_source
+	engine_id = (engine_id_override or ctx.graph_engine or "ladybug").strip().lower()
+	return registry.resolve(engine_id), fact_source
 
 
 def _build_data_management_service(session: Session, storage: IFileStorage) -> DataManagementService:
@@ -190,6 +220,7 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 		try:
 			executor.run(payload)
 			session.commit()
+			completed_job = job_repo.get_by_id(payload.job_id)
 		except Exception as e:
 			session.rollback()
 			failed_job = job_repo.get_by_id(payload.job_id)
@@ -200,6 +231,38 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 				job_repo.save(failed_job)
 				session.commit()
 			raise
+
+	# Post-completion non-blocking graph sync trigger (ISS-066 / INV-008): never fails DetectionJob.
+	if completed_job is not None and completed_job.status == DetectionJobStatus.COMPLETED and ctx.graph_sync_auto:
+		try:
+			engine, fact_source = _resolve_worker_graph_engine(ctx)
+			if engine.requires_sync:
+				with ctx.session_factory() as sync_session:
+					GraphSyncService(
+						engine=engine,
+						fact_source=fact_source,
+						sync_repo=SqlGraphSyncRepository(sync_session),
+					).mark_pending(completed_job.project_id, completed_job.job_id)
+					sync_session.commit()
+
+				sync_payload = {
+					"project_id": str(completed_job.project_id),
+					"mode": "incremental",
+					"job_id": str(completed_job.job_id),
+					"engine_id": engine.engine_id,
+				}
+				if ctx.job_queue is not None:
+					ctx.job_queue.enqueue(
+						QUEUE_ANALYTICS,
+						JOB_GRAPH_SYNC,
+						sync_payload,
+						job_id=f"graph-sync-{uuid4().hex}",
+						attempts=3,
+					)
+				else:
+					handle_graph_sync(ctx, sync_payload)
+		except Exception as graph_err:
+			logger.warning(f"Post-inference graph sync trigger failed for job {payload.job_id}: {graph_err}")
 
 
 def handle_dataset_ingestion(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -412,3 +475,92 @@ def handle_insight_report(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str,
 		file_bytes, filename, media_type = result
 		return {"content_base64": base64.b64encode(file_bytes).decode("ascii"), "filename": filename, "media_type": media_type}
 	return result
+
+
+def handle_graph_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
+	"""Synchronize deduplicated project facts into the configured external Graph Engine with 3-phase DB hygiene (ISS-066 / INV-008)."""
+	project_id = UUID(str(data["project_id"]))
+	mode = str(data.get("mode") or "incremental")
+	raw_job_id = data.get("job_id")
+	job_id = UUID(str(raw_job_id)) if raw_job_id else None
+	engine_id_override = data.get("engine_id")
+
+	engine, fact_source = _resolve_worker_graph_engine(ctx, engine_id_override=engine_id_override)
+	if not engine.requires_sync:
+		return {
+			"engine_id": engine.engine_id,
+			"mode": mode,
+			"skipped": True,
+			"synced_jobs": 0,
+			"nodes_synced": 0,
+			"edges_synced": 0,
+		}
+
+	# Phase 1: short OLTP DB session to read jobs & mark target jobs SYNCING, then CLOSE session before S3/DuckDB/AGE I/O.
+	with ctx.session_factory() as session:
+		jobs = SqliteDetectionJobRepository(session).list_by_project(project_id)
+		completed_jobs = filter_completed_jobs(jobs)
+		sync_svc = GraphSyncService(
+			engine=engine,
+			fact_source=fact_source,
+			sync_repo=SqlGraphSyncRepository(session),
+		)
+		target_jobs = sync_svc.select_target_jobs(project_id, completed_jobs, mode=mode, job_id=job_id)
+		if mode == "incremental" and not target_jobs:
+			return {
+				"engine_id": engine.engine_id,
+				"mode": mode,
+				"skipped": False,
+				"synced_jobs": 0,
+				"nodes_synced": 0,
+				"edges_synced": 0,
+			}
+		if target_jobs:
+			sync_svc.mark_jobs_syncing(project_id, target_jobs)
+		session.commit()
+
+	# Phase 2: pure S3 / DuckDB / Apache AGE I/O — zero OLTP DB session held open.
+	try:
+		job_results, nodes_synced, edges_synced = GraphSyncService.execute_sync_io(
+			engine=engine,
+			fact_source=fact_source,
+			project_id=project_id,
+			completed_jobs=completed_jobs,
+			mode=mode,
+			target_jobs=target_jobs,
+		)
+	except Exception as exc:
+		# Phase 3 (error): open short DB session to record FAILED status.
+		with ctx.session_factory() as session:
+			sync_svc = GraphSyncService(
+				engine=engine,
+				fact_source=fact_source,
+				sync_repo=SqlGraphSyncRepository(session),
+			)
+			if target_jobs:
+				sync_svc.mark_jobs_failed(project_id, target_jobs, str(exc))
+			session.commit()
+		raise
+
+	# Phase 3 (success): open short DB session to record SYNCED counts & timestamp.
+	with ctx.session_factory() as session:
+		sync_repo = SqlGraphSyncRepository(session)
+		sync_svc = GraphSyncService(
+			engine=engine,
+			fact_source=fact_source,
+			sync_repo=sync_repo,
+		)
+		if mode == "full_rebuild" and not completed_jobs:
+			sync_repo.delete_by_project(project_id, engine_id=engine.engine_id)
+		else:
+			sync_svc.mark_jobs_synced(project_id, job_results)
+		session.commit()
+
+	return {
+		"engine_id": engine.engine_id,
+		"mode": mode,
+		"skipped": False,
+		"synced_jobs": len(job_results),
+		"nodes_synced": nodes_synced,
+		"edges_synced": edges_synced,
+	}

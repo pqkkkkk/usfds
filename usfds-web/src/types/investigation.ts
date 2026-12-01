@@ -259,3 +259,37 @@ export interface BulkCaseIntakeResult {
 	accepted_count: number;
 	skipped_event_ids: string[];
 }
+
+export type NetworkSyncMode = 'incremental' | 'full_rebuild';
+
+export interface NetworkSyncSummary {
+	total_completed_jobs: number;
+	synced_jobs: number;
+	pending_jobs: number;
+	syncing_jobs: number;
+	failed_jobs: number;
+	last_synced_at: string | null;
+	total_nodes_synced: number;
+	total_edges_synced: number;
+}
+
+export interface NetworkEngineStatus {
+	engine_id: string;
+	display_name: string;
+	requires_sync: boolean;
+	available: boolean;
+	unavailable_reason: string | null;
+	graph_name: string | null;
+	sync_summary: NetworkSyncSummary;
+}
+
+export interface NetworkSyncResult {
+	engine_id: string;
+	mode: NetworkSyncMode;
+	queued: boolean;
+	skipped: boolean;
+	synced_jobs: number;
+	nodes_synced: number;
+	edges_synced: number;
+	message: string;
+}

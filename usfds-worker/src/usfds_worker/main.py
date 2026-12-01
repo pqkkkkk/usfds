@@ -22,6 +22,7 @@ from usfds_infra.job_queue import (
 	JOB_BATCH_INFERENCE,
 	JOB_DATASET_INGESTION,
 	JOB_FEATURE_ENGINEERING,
+	JOB_GRAPH_SYNC,
 	JOB_INSIGHT_REPORT,
 	JOB_PLUGIN_DRY_RUN,
 	JOB_RULE_BACKTEST,
@@ -31,6 +32,7 @@ from usfds_infra.job_queue import (
 	QUEUE_BATCH_INFERENCE,
 	QUEUE_DATA_PIPELINE,
 	QUEUE_TRAINING,
+	BullMQJobQueue,
 	build_bullmq_opts,
 )
 from usfds_infra.storage.s3_storage import S3FileStorage
@@ -41,6 +43,7 @@ from usfds_worker.handlers import (
 	handle_batch_inference,
 	handle_dataset_ingestion,
 	handle_feature_engineering,
+	handle_graph_sync,
 	handle_insight_report,
 	handle_plugin_dry_run,
 	handle_rule_backtest,
@@ -70,6 +73,7 @@ DATA_PIPELINE_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
 
 ANALYTICS_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
 	JOB_INSIGHT_REPORT: handle_insight_report,
+	JOB_GRAPH_SYNC: handle_graph_sync,
 }
 
 _QUEUE_NAME_BY_KEY = {
@@ -237,6 +241,13 @@ async def _serve(settings: WorkerSettings) -> None:
 			secret_key=settings.s3_secret_key,
 			region=settings.s3_region,
 		),
+		job_queue=BullMQJobQueue(settings.db_url, schema=settings.bullmq_schema),
+		graph_engine=settings.graph_engine,
+		age_db_url=settings.age_db_url,
+		db_url=settings.db_url,
+		age_graph_name=settings.age_graph_name,
+		graph_sync_batch_size=settings.graph_sync_batch_size,
+		graph_sync_auto=settings.graph_sync_auto,
 	)
 	opts = {
 		**build_bullmq_opts(settings.db_url, settings.bullmq_schema),

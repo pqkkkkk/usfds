@@ -71,7 +71,7 @@ class InlineJobQueue:
 		# Serialization errors still raise, as `queue.add` would.
 		json.dumps(data, allow_nan=False)
 		try:
-			self._run(queue_name, job_name, data)
+			self._run(queue_name, job_name, data, job_id=job_id, attempts=attempts)
 		except Exception:
 			pass
 

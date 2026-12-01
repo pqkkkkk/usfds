@@ -196,7 +196,6 @@ PANDAS_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/investigation/behavior_profile.py",
 	"usfds-core/src/usfds_core/services/investigation/duckdb_engine.py",
 	"usfds-core/src/usfds_core/services/investigation/explainability.py",
-	"usfds-core/src/usfds_core/services/investigation/network_graph.py",
 	"usfds-core/src/usfds_core/services/preprocessing/cleansers/base_cleanser.py",
 	"usfds-core/src/usfds_core/services/preprocessing/cleansers/standard_cleanser.py",
 	"usfds-core/src/usfds_core/services/preprocessing/cleansers/timestamp_normalizer.py",
@@ -238,7 +237,6 @@ CORE_ENGINE_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/insight_report/engine.py",
 	"usfds-core/src/usfds_core/services/investigation/behavior_profile.py",
 	"usfds-core/src/usfds_core/services/investigation/duckdb_engine.py",
-	"usfds-core/src/usfds_core/services/investigation/network_graph.py",
 	"usfds-core/src/usfds_core/services/warehouse/project_warehouse.py",
 })
 
@@ -300,6 +298,15 @@ def test_core_engine_imports_limited_to_allowlist():
 	stale = CORE_ENGINE_IMPORT_ALLOWLIST - actual
 	assert not new_files, "Direct duckdb/ladybug import in usfds-core (P-04); put it behind a port:\n" + "\n".join(sorted(new_files))
 	assert not stale, "Remove from CORE_ENGINE_IMPORT_ALLOWLIST (no longer import duckdb/ladybug):\n" + "\n".join(sorted(stale))
+
+
+def test_core_engine_and_pandas_allowlists_shrink_after_network_graph_extraction():
+	"""ISS-057 / P-04 / INV-016: network_graph.py is removed from both allowlists and has zero duckdb/ladybug/pandas usage."""
+	target = "usfds-core/src/usfds_core/services/investigation/network_graph.py"
+	assert target not in CORE_ENGINE_IMPORT_ALLOWLIST
+	assert target not in PANDAS_IMPORT_ALLOWLIST
+	assert target not in _files_importing(("usfds-core/src",), CORE_ENGINE_LIBS)
+	assert target not in _files_using_pandas()
 
 
 def test_claude_and_agents_skills_stay_identical():

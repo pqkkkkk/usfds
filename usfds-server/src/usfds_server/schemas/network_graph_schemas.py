@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,3 +17,10 @@ class ExpandNodeRequest(BaseModel):
 	entity_types: list[BlacklistEntityType] | None = None
 	hide_super_nodes: bool = False
 	case_id: UUID | None = None
+
+
+class SyncNetworkGraphRequest(BaseModel):
+	model_config = ConfigDict(extra="forbid")
+	project_id: UUID
+	mode: Literal["incremental", "full_rebuild"] = "incremental"
+	job_id: UUID | None = None

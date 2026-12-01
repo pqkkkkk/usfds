@@ -197,5 +197,27 @@ class Settings(BaseModel):
         description="Polling interval in seconds for in-server remote training poller",
     )
 
+    # Pluggable Graph Engine (ISS-066)
+    graph_engine: str = Field(
+        default_factory=lambda: os.getenv("USFDS_GRAPH_ENGINE", "ladybug").strip().lower(),
+        description="Active graph engine adapter: 'ladybug' (in-memory) or 'apache_age' (PostgreSQL + Apache AGE)",
+    )
+    age_db_url: Optional[str] = Field(
+        default_factory=lambda: os.getenv("USFDS_AGE_DB_URL") or None,
+        description="Optional PostgreSQL URL for Apache AGE (falls back to USFDS_DB_URL when unset)",
+    )
+    age_graph_name: str = Field(
+        default_factory=lambda: os.getenv("USFDS_AGE_GRAPH_NAME", "usfds_graph"),
+        description="Apache AGE graph catalog name",
+    )
+    graph_sync_batch_size: int = Field(
+        default_factory=lambda: int(os.getenv("USFDS_GRAPH_SYNC_BATCH_SIZE", "500")),
+        description="UNWIND batch size when synchronizing nodes/edges into an external graph engine",
+    )
+    graph_sync_auto: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_GRAPH_SYNC_AUTO", "true").lower() == "true",
+        description="Automatically trigger graph sync after a DetectionJob completes when engine requires_sync",
+    )
+
 
 settings = Settings()
