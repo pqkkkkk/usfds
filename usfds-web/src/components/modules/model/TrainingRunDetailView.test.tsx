@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { Route, Routes } from 'react-router-dom';
 import { http, HttpResponse } from 'msw';
@@ -182,5 +182,110 @@ describe('TrainingRunDetailView', () => {
 
 		expect(await screen.findByText('Training run không tồn tại')).toBeInTheDocument();
 		expect(screen.getByText('Không thể tải kết quả huấn luyện')).toBeInTheDocument();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('test_training_run_detail_polling_does_not_overlap_inflight_requests', async () => {
+		let callCount = 0;
+		let releaseSecondPoll: (() => void) | null = null;
+
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [{ project_id: 'proj-1', project_name: 'Project One', status: 'ACTIVE', created_at: '2026-12-01T00:00:00Z' }],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-poll`, async () => {
+				callCount += 1;
+				if (callCount === 1) {
+					return HttpResponse.json({
+						success: true,
+						data: {
+							run_id: 'run-poll',
+							project_id: 'proj-1',
+							model_id: 'm1',
+							run_name: 'Polling Run',
+							status: 'RUNNING',
+							created_at: '2026-12-01T00:00:00Z',
+						},
+					});
+				}
+				if (callCount === 2) {
+					await new Promise<void>((resolve) => {
+						releaseSecondPoll = resolve;
+					});
+					return HttpResponse.json({
+						success: true,
+						data: {
+							run_id: 'run-poll',
+							project_id: 'proj-1',
+							model_id: 'm1',
+							run_name: 'Polling Run',
+							status: 'COMPLETED',
+							f1_score: 0.91,
+							created_at: '2026-12-01T00:00:00Z',
+						},
+					});
+				}
+				return HttpResponse.json({
+					success: true,
+					data: {
+						run_id: 'run-poll',
+						project_id: 'proj-1',
+						model_id: 'm1',
+						run_name: 'Polling Run',
+						status: 'COMPLETED',
+						f1_score: 0.91,
+						created_at: '2026-12-01T00:00:00Z',
+					},
+				});
+			}),
+			http.get(`${API}/v1/training/models/m1`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						model_id: 'm1',
+						model_name: 'random_forest',
+						display_name: 'Random Forest',
+						execution_type: 'BUILTIN',
+						created_at: '2026-12-01T00:00:00Z',
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-poll/lineage`, () =>
+				HttpResponse.json({ success: true, data: { nodes: [], edges: [] } })
+			)
+		);
+
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		renderRunDetail('run-poll');
+
+		await vi.waitFor(() => {
+			expect(callCount).toBe(1);
+		});
+
+		// Advance past 2500ms to trigger the 2nd poll (held in-flight)
+		await vi.advanceTimersByTimeAsync(2600);
+		expect(callCount).toBe(2);
+		expect(releaseSecondPoll).not.toBeNull();
+
+		// While 2nd poll is still in-flight, advancing another 6000ms must NOT start overlapping polls
+		await vi.advanceTimersByTimeAsync(6000);
+		expect(callCount).toBe(2);
+
+		// Resolve 2nd poll with COMPLETED and verify polling stops cleanly
+		releaseSecondPoll!();
+		await vi.waitFor(() => {
+			expect(screen.getByText('COMPLETED')).toBeInTheDocument();
+		});
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(callCount).toBe(2);
 	});
 });

@@ -39,6 +39,7 @@ from usfds_core.repositories.base_detection_job_repo import IDetectionJobReposit
 from usfds_core.repositories.base_model_repo import IModelRepository
 from usfds_core.repositories.base_model_version_repo import (
     DuplicateModelVersionError,
+    DuplicateRunModelVersionError,
     IModelVersionRepository,
     format_model_version_label,
     parse_version_sort_key,
@@ -408,7 +409,7 @@ class TrainingOrchestrationService:
 
     def apply_remote_status(self, run_id: UUID, remote_status: RemoteJobStatus) -> TrainingRun:
         """Apply a polled RemoteJobStatus to a TrainingRun atomically and idempotently (ISS-009)."""
-        run = self.training_run_repo.get_by_id(run_id)
+        run = self.training_run_repo.get_by_id_for_update(run_id)
         if not run:
             raise ValueError(f"TrainingRun with ID {run_id} not found.")
 
@@ -468,7 +469,7 @@ class TrainingOrchestrationService:
 
     def handle_training_completion(self, result: TrainingRunResult) -> TrainingRun:
         """Post-execution of training run. Handle worker results and register candidate ModelVersion if succeeded."""
-        run = self.training_run_repo.get_by_id(result.run_id)
+        run = self.training_run_repo.get_by_id_for_update(result.run_id)
         if not run:
             raise ValueError(f"TrainingRun with ID {result.run_id} not found.")
 
@@ -494,36 +495,53 @@ class TrainingOrchestrationService:
             if isinstance(rec, dict) and "best_f1" in rec and isinstance(rec["best_f1"], dict):
                 run.recommended_threshold = rec["best_f1"].get("threshold")
 
-
-            # Auto-increment version (v1, v2, v3...) scoped by (project_id, model_id) with retry on concurrent duplicate
-            max_attempts = 5
-            model_version: Optional[ModelVersion] = None
-            next_semver = "v1"
-            for attempt in range(max_attempts):
-                next_semver = self._resolve_next_semver(run.model_id, project_id=run.project_id)
-                candidate = ModelVersion(
-                    model_id=run.model_id,
-                    project_id=run.project_id,
-                    user_id=run.user_id,
-                    run_id=run.run_id,
-                    semver=next_semver,
-                    artifact_uri=result.artifact_uri or "",
-                    checksum_sha256=result.checksum_sha256,
-                    framework=result.framework,
-                    decision_threshold=run.recommended_threshold if run.recommended_threshold is not None else 0.5,
-                    status=ModelVersionStatus.CANDIDATE,
-                    registered_by=run.created_by,
-                )
-                try:
-                    model_version = self.model_version_repo.save(candidate)
-                    break
-                except DuplicateModelVersionError:
-                    if attempt == max_attempts - 1:
-                        raise
-                    logger.warning(
-                        f"Duplicate model version '{next_semver}' for model {run.model_id} "
-                        f"(attempt {attempt + 1}/{max_attempts}); retrying."
+            # Guarantee 1 TrainingRun <-> at most 1 ModelVersion even under concurrent completion writers.
+            existing_for_run = self.model_version_repo.get_by_run_id(run.run_id)
+            if existing_for_run is not None:
+                model_version = existing_for_run
+                next_semver = existing_for_run.semver
+            else:
+                # Auto-increment version (v1, v2, v3...) scoped by (project_id, model_id) with retry on concurrent distinct runs
+                max_attempts = 5
+                model_version = None
+                next_semver = "v1"
+                for attempt in range(max_attempts):
+                    next_semver = self._resolve_next_semver(run.model_id, project_id=run.project_id)
+                    candidate = ModelVersion(
+                        model_id=run.model_id,
+                        project_id=run.project_id,
+                        user_id=run.user_id,
+                        run_id=run.run_id,
+                        semver=next_semver,
+                        artifact_uri=result.artifact_uri or "",
+                        checksum_sha256=result.checksum_sha256,
+                        framework=result.framework,
+                        decision_threshold=run.recommended_threshold if run.recommended_threshold is not None else 0.5,
+                        status=ModelVersionStatus.CANDIDATE,
+                        registered_by=run.created_by,
                     )
+                    try:
+                        model_version = self.model_version_repo.save(candidate)
+                        break
+                    except DuplicateRunModelVersionError:
+                        existing_for_run = self.model_version_repo.get_by_run_id(run.run_id)
+                        if existing_for_run is not None:
+                            model_version = existing_for_run
+                            next_semver = existing_for_run.semver
+                            break
+                        raise
+                    except DuplicateModelVersionError:
+                        existing_for_run = self.model_version_repo.get_by_run_id(run.run_id)
+                        if existing_for_run is not None:
+                            model_version = existing_for_run
+                            next_semver = existing_for_run.semver
+                            break
+                        if attempt == max_attempts - 1:
+                            raise
+                        logger.warning(
+                            f"Duplicate model version '{next_semver}' for model {run.model_id} "
+                            f"(attempt {attempt + 1}/{max_attempts}); retrying."
+                        )
 
             assert model_version is not None
             run.version_id = model_version.version_id

@@ -17,6 +17,7 @@ from usfds_core.domain.entities.model import Model, ModelVersion, RunDataset, Tr
 from usfds_core.repositories.base_model_repo import IModelRepository
 from usfds_core.repositories.base_model_version_repo import (
     DuplicateModelVersionError,
+    DuplicateRunModelVersionError,
     IModelVersionRepository,
     parse_version_sort_key,
 )
@@ -271,6 +272,10 @@ class SqliteModelVersionRepository(IModelVersionRepository):
                 self.session.flush()
         except IntegrityError as exc:
             err_msg = str(exc.orig or exc)
+            if "uq_model_versions_run_id" in err_msg or "model_versions.run_id" in err_msg:
+                raise DuplicateRunModelVersionError(
+                    f"ModelVersion already exists for training run {version.run_id}."
+                ) from exc
             if (
                 "uq_model_versions_project_model_semver" in err_msg
                 or "uq_model_versions_null_project_model_semver" in err_msg
@@ -287,6 +292,15 @@ class SqliteModelVersionRepository(IModelVersionRepository):
 
     def get_by_id(self, version_id: UUID) -> Optional[ModelVersion]:
         record = self.session.get(ModelVersionModel, str(version_id))
+        return self._to_entity(record) if record else None
+
+    def get_by_run_id(self, run_id: UUID) -> Optional[ModelVersion]:
+        stmt = (
+            select(ModelVersionModel)
+            .where(ModelVersionModel.run_id == str(run_id))
+            .execution_options(populate_existing=True)
+        )
+        record = self.session.execute(stmt).scalar_one_or_none()
         return self._to_entity(record) if record else None
 
     def get_latest_version(
@@ -471,6 +485,17 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
 
     def get_by_id(self, run_id: UUID) -> Optional[TrainingRun]:
         record = self.session.get(TrainingRunModel, str(run_id))
+        return self._to_entity(record) if record else None
+
+    def get_by_id_for_update(self, run_id: UUID) -> Optional[TrainingRun]:
+        stmt = (
+            select(TrainingRunModel)
+            .where(TrainingRunModel.run_id == str(run_id))
+            .execution_options(populate_existing=True)
+        )
+        if self.session.bind is not None and self.session.bind.dialect.name != "sqlite":
+            stmt = stmt.with_for_update()
+        record = self.session.execute(stmt).scalar_one_or_none()
         return self._to_entity(record) if record else None
 
     def link_dataset(

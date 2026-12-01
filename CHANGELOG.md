@@ -2,6 +2,16 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-12-01 — Remote Training Poll Concurrency & 1:1 ModelVersion Uniqueness Fix
+Plan: `.plan/remote_training_poll_concurrency_fix.md` · Board: `.plan/BOARD.md`
+
+- Core (`usfds-core/repositories/{base_model_version_repo,base_training_run_repo,in_memory_repos}.py`, `services/training/training_service.py`): added `DuplicateRunModelVersionError`, `IModelVersionRepository.get_by_run_id()`, and `ITrainingRunRepository.get_by_id_for_update()`; updated `apply_remote_status()` and `handle_training_completion()` to lock the `TrainingRun` row and reuse an existing `ModelVersion` for the same `run_id` instead of retrying semver `v+1` on concurrent completion.
+- Infra (`usfds-infra/database/{tables/model,repos/model}.py`, Alembic rev `5d6e9064f70b`): added partial unique index `uq_model_versions_run_id` (`WHERE run_id IS NOT NULL`), `.with_for_update()` on non-SQLite backends, and `IntegrityError` mapping to `DuplicateRunModelVersionError`.
+- Server (`usfds-server/routers/training_router.py`, `tests/test_route_security_guard.py`): made `GET /api/v1/training/runs/{run_id}` pure-read with standard FastAPI `Depends(...)` (removed from `MANUAL_SESSION_AUTH_ALLOWLIST`), leaving `RemoteTrainingPoller` as the sole background writer for remote runs.
+- Web (`usfds-web/src/hooks/useTrainingRunDetail.ts`): replaced `window.setInterval(..., 2500)` with sequential `window.setTimeout` chaining after `await loadRunDetails(true)` settles to prevent overlapping in-flight requests.
+- Docs: `docs/arch/{03-system-invariants,modules/training-and-models}.md` synced (`INV-015`).
+- Verified: `core` (`300 passed, 9 skipped`), `infra` (`77 passed`), `server` (`94 passed, 1 skipped`), `worker` (`16 passed`), `web` (`build`/`lint`/`pretest` PASS, `TrainingRunDetailView.test.tsx` `4/4` PASS; 2 pre-existing `Blob`/`undici` timeouts in `projectScopedApi.test.ts` & `DatasetHubView.test.tsx`); independent `usfds-review` `PASS WITH NOTES` (`0` blockers); live Modal + PostgreSQL (`usfds-pg` rev `5d6e9064f70b`) + RustFS (`ngrok`) + `usfds-web` E2E verified 1:1 `ModelVersion` (`v4`) with `0` duplicate warnings.
+
 ## 2026-11-30 — ISS-068: Thesis Models as Built-in Models (FFNN, CNN, LSTM, GNN) + Single Built-in Catalog
 Plan: `.plan/experiment_builtin_models.md` · Board: `.plan/BOARD.md`
 

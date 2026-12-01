@@ -14,6 +14,10 @@ class DuplicateModelVersionError(ValueError):
     """Raised when saving a ModelVersion whose (project_id, model_id, semver) already exists."""
 
 
+class DuplicateRunModelVersionError(ValueError):
+    """Raised when saving a ModelVersion whose non-null run_id already has a registered ModelVersion."""
+
+
 def parse_version_sort_key(semver: Optional[str]) -> Tuple[int, ...]:
     """Return a comparable tuple so v10 > v2 > legacy 1.0.0 > malformed strings."""
     if not semver:
@@ -48,6 +52,10 @@ class IModelVersionRepository(ABC):
     def get_by_id(self, version_id: UUID) -> Optional[ModelVersion]:
         """Retrieve a ModelVersion by its ID."""
         pass
+
+    def get_by_run_id(self, run_id: UUID) -> Optional[ModelVersion]:
+        """Retrieve the ModelVersion produced by a given TrainingRun ID, if any."""
+        return None
 
     @abstractmethod
     def get_latest_version(

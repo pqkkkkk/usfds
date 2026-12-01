@@ -1,12 +1,12 @@
 # Module 3 — Model Training, Registry & Remote Compute
-<!-- [26-11-27] Created. [26-11-28] English rewrite; P-02 / P-03 reference module; bug details moved to issues. [26-11-29] Updated Model and ModelVersion archive-only lifecycle (ISS-065). [26-11-30] Built-in catalog + deep built-ins (ISS-068). -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; P-02 / P-03 reference module; bug details moved to issues. [26-11-29] Updated Model and ModelVersion archive-only lifecycle (ISS-065). [26-11-30] Built-in catalog + deep built-ins (ISS-068). [26-12-01] Clarified single-writer RemoteTrainingPoller, pure-read GET /runs/{run_id}, and uq_model_versions_run_id. -->
 
 ## 1. Responsibility & boundary
 - **Does:**
   - Manages the model catalog: `BUILTIN` (`random_forest`, `xgboost`, and deep `ffnn`, `cnn`, `lstm`, `gnn_temporal`, `gnn_bipartite` ported from `usfds-experiments`) and `SCRIPT` (user-uploaded plugins with AST validator + synthetic dry run). This is the reference implementation of `P-02`.
   - `BUILTIN_MODEL_CATALOG` (`services/training/models/builtin_catalog.py`) is the single source for built-in seeding, `ModelTrainerFactory`, `register_builtin_model` and the compute-routing framework (`pytorch` → `dl-pytorch-gpu`, `pyg` → `dl-pyg-gpu`). Adding a built-in = adding one catalog entry. <!-- [26-11-30] -->
   - Orchestrates `TrainingRun` on 3 compute targets — **in-process**, **BullMQ worker** (`usfds-training`), **remote** (Modal CPU / GPU T4) — via `ComputeSelectionPolicy` + `RoutingTrainingDispatcher` + `RemoteTrainingPoller`. This is the reference implementation of `P-03`.
-  - Manages `ModelVersion` (monotonic `v1, v2, ...` unique per `(project_id, model_id)`), SHA-256 check on `APPROVED`, lineage `DatasetArtifact → TrainingRun → ModelVersion`.
+  - Manages `ModelVersion` (monotonic `v1, v2, ...` unique per `(project_id, model_id)` and at most 1 version per `run_id` via `uq_model_versions_run_id`), SHA-256 check on `APPROVED`, lineage `DatasetArtifact → TrainingRun → ModelVersion`. <!-- [26-12-01] -->
 - **Does not:** score transactions (module 4). `TrainingRunExecutor` never touches the DB (`INV-005`).
 
 ## 2. Data ownership
@@ -50,7 +50,7 @@ sequenceDiagram
 ```
 
 - **`ModelStatus`:** `ACTIVE ↔ ARCHIVED` via `POST /v1/training/models/{id}/{archive,unarchive}` (`model:archive`, or `model_builtin:manage` for global built-ins); blocked `409` for active training runs, active detection jobs, or models with any `APPROVED` version; hidden from default list (`include_archived=false`). <!-- [26-11-29] -->
-- **`TrainingRunStatus`:** `PENDING → RUNNING → COMPLETED | FAILED | CANCELLED` (immutable execution/audit history; terminal immutable, idempotent on redelivery). <!-- [26-11-29] -->
+- **`TrainingRunStatus`:** `PENDING → RUNNING → COMPLETED | FAILED | CANCELLED` (immutable execution/audit history; terminal immutable, idempotent on redelivery). `RemoteTrainingPoller` is the sole background writer for remote runs while `GET /api/v1/training/runs/{run_id}` is pure-read (`INV-008`, `INV-012`). <!-- [26-11-29] [26-12-01] -->
 - **`ModelVersionStatus`:** `DRAFT | CANDIDATE → APPROVED → DEPRECATED`; non-`APPROVED` `↔ ARCHIVED` via `POST /v1/training/models/{mid}/versions/{vid}/{archive,unarchive}` (`model:archive`) saving/restoring `archived_from_status` (`APPROVED` verifies file exists + SHA-256 and blocks archiving `409` until deprecated; preserves S3 artifacts; archived versions/models/datasets/projects blocked from training/activation). <!-- [26-11-29] -->
 
 ## 5. Known traps & code / spec map

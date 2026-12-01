@@ -83,6 +83,13 @@ class ModelVersionModel(Base):
             sqlite_where=(project_id.is_(None)),
             postgresql_where=(project_id.is_(None)),
         ),
+        Index(
+            "uq_model_versions_run_id",
+            "run_id",
+            unique=True,
+            sqlite_where=(run_id.is_not(None)),
+            postgresql_where=(run_id.is_not(None)),
+        ),
     )
 
 

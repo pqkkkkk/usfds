@@ -95,10 +95,26 @@ export function useTrainingRunDetail({
 		if (run?.status !== 'PENDING' && run?.status !== 'RUNNING') {
 			return;
 		}
-		const timer = window.setInterval(() => {
-			void loadRunDetails(true);
-		}, 2500);
-		return () => window.clearInterval(timer);
+		let cancelled = false;
+		let timerId: number | undefined;
+
+		const scheduleNext = () => {
+			if (cancelled) {
+				return;
+			}
+			timerId = window.setTimeout(async () => {
+				await loadRunDetails(true);
+				scheduleNext();
+			}, 2500);
+		};
+
+		scheduleNext();
+		return () => {
+			cancelled = true;
+			if (timerId !== undefined) {
+				window.clearTimeout(timerId);
+			}
+		};
 	}, [run?.status, loadRunDetails]);
 
 	return {

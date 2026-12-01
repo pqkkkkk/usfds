@@ -832,3 +832,70 @@ def test_training_executor_propagates_timeout_seconds_to_script_trainer(monkeypa
 	assert len(recorded_calls) == 1
 	assert recorded_calls[0]["timeout_seconds"] == 1800
 
+
+def test_handle_training_completion_reuses_existing_version_on_duplicate_run_id_race():
+	"""Concurrent completion hitting DuplicateRunModelVersionError reuses existing version without bumping semver."""
+	from usfds_core.domain.entities.model import ModelVersion, TrainingRun
+	from usfds_core.repositories.base_model_version_repo import DuplicateRunModelVersionError
+
+	model_repo = InMemoryModelRepository()
+	version_repo = InMemoryModelVersionRepository()
+	run_repo = InMemoryTrainingRunRepository()
+	artifact_repo = InMemoryDatasetArtifactRepository()
+
+	model = Model(model_name="random_forest", execution_type=ExecutionType.BUILTIN)
+	model_repo.save(model)
+	run = TrainingRun(
+		model_id=model.model_id,
+		run_name="race-run",
+		status=TrainingRunStatus.RUNNING,
+	)
+	run_repo.save(run)
+
+	existing_version = ModelVersion(
+		model_id=model.model_id,
+		user_id=run.user_id,
+		run_id=run.run_id,
+		semver="v1",
+		artifact_uri=f"models/{model.model_id}/runs/{run.run_id}/model.joblib",
+		status=ModelVersionStatus.CANDIDATE,
+	)
+	version_repo.save(existing_version)
+
+	# Simulate a race where the initial get_by_run_id() saw None before another writer committed,
+	# then save() hits DuplicateRunModelVersionError and re-reads existing_version.
+	get_by_run_calls = {"count": 0}
+	original_get_by_run_id = version_repo.get_by_run_id
+
+	def stale_then_fresh_get_by_run_id(rid):
+		get_by_run_calls["count"] += 1
+		if get_by_run_calls["count"] == 1:
+			return None
+		return original_get_by_run_id(rid)
+
+	version_repo.get_by_run_id = stale_then_fresh_get_by_run_id
+
+	service = TrainingOrchestrationService(
+		dispatcher=_RecordingLocalDispatcher(),
+		training_run_repo=run_repo,
+		model_version_repo=version_repo,
+		model_repo=model_repo,
+		dataset_artifact_repo=artifact_repo,
+		file_storage=InMemoryFileStorage(),
+	)
+
+	completed = service.handle_training_completion(
+		TrainingRunResult(
+			run_id=run.run_id,
+			is_success=True,
+			artifact_uri=existing_version.artifact_uri,
+			metrics={"accuracy": 0.99},
+		)
+	)
+	assert completed.status == TrainingRunStatus.COMPLETED
+	assert completed.version_id == existing_version.version_id
+	versions = version_repo.list_by_model(model.model_id)
+	assert len(versions) == 1
+	assert versions[0].semver == "v1"
+
+

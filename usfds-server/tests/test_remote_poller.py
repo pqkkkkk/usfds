@@ -175,3 +175,94 @@ def test_remote_training_poller_syncs_running_jobs_without_worker(
 	polled_3 = poller.poll_once()
 	assert polled_3 == 0
 	assert len(fake_provider.poll_calls) == 2
+
+
+def test_remote_training_poller_releases_db_session_before_provider_poll(server_session_factory):
+	"""INV-008: RemoteTrainingPoller releases DB connections before calling provider.poll()."""
+	from usfds_server import dependencies
+
+	project_id = uuid4()
+	model_id = uuid4()
+	run_id = uuid4()
+	observed_checkedout: list[int] = []
+
+	class _SessionInspectingPollerProvider(IRemoteComputeProvider):
+		@property
+		def provider_id(self) -> str:
+			return "modal"
+
+		@property
+		def display_name(self) -> str:
+			return "Modal Serverless"
+
+		def is_available(self) -> Tuple[bool, Optional[str]]:
+			return True, None
+
+		def submit(self, job_spec: RemoteTrainingJobSpec) -> str:
+			return "sb-poller-1"
+
+		def poll(self, external_job_id: str, timeout_seconds: float = 5.0) -> RemoteJobStatus:
+			assert dependencies._engine is not None
+			observed_checkedout.append(dependencies._engine.pool.checkedout())
+			return RemoteJobStatus(
+				state="COMPLETED",
+				result=TrainingRunResult(
+					run_id=run_id,
+					is_success=True,
+					metrics={"accuracy": 0.96, "f1_score": 0.94},
+					artifact_uri=f"models/{model_id}/runs/{run_id}/model.joblib",
+					checksum_sha256="cafebabe",
+					framework="scikit-learn",
+					duration_seconds=8,
+				),
+			)
+
+	with session_scope(server_session_factory) as session:
+		admin = SqlUserRepository(session).get_by_username("admin")
+		assert admin is not None
+		SqliteProjectRepository(session).save(
+			Project(project_id=project_id, user_id=admin.user_id, project_name="PollerHygieneProj")
+		)
+		SqliteModelRepository(session).save(
+			Model(
+				model_id=model_id,
+				project_id=project_id,
+				user_id=admin.user_id,
+				model_name="random_forest",
+				execution_type=ExecutionType.BUILTIN,
+			)
+		)
+		SqliteTrainingRunRepository(session).save(
+			TrainingRun(
+				run_id=run_id,
+				project_id=project_id,
+				user_id=admin.user_id,
+				model_id=model_id,
+				run_name="poller-hygiene-run",
+				status=TrainingRunStatus.RUNNING,
+				compute_target="modal",
+				external_job_id="sb-poller-1",
+				compute_metadata={"provider": "modal", "resolved_target": "modal"},
+				created_by="admin",
+			)
+		)
+
+	registry = RemoteProviderRegistry()
+	registry.register(_SessionInspectingPollerProvider())
+	poller = RemoteTrainingPoller(
+		session_factory_getter=lambda: server_session_factory,
+		provider_registry_getter=lambda: registry,
+		interval_seconds=1.0,
+	)
+
+	assert poller.poll_once() == 1
+	assert observed_checkedout == [0], (
+		f"Expected 0 DB connections checked out during provider.poll(), got {observed_checkedout}"
+	)
+	with session_scope(server_session_factory) as session:
+		run = SqliteTrainingRunRepository(session).get_by_id(run_id)
+		assert run is not None and run.status == TrainingRunStatus.COMPLETED
+		versions = SqliteModelVersionRepository(session).list_by_model(model_id, project_id=project_id)
+		assert len(versions) == 1
+		assert run.version_id == versions[0].version_id
+

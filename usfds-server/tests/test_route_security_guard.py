@@ -32,9 +32,7 @@ FRAMEWORK_DOC_PATHS: frozenset[str] = frozenset({
 # Routes that intentionally manage short-lived DB sessions manually (INV-008: 3-phase DB hygiene
 # around network I/O) instead of FastAPI Depends(get_db)->Depends(get_actor_context).
 # Every entry here is still verified live below to reject unauthenticated calls with HTTP 401.
-MANUAL_SESSION_AUTH_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
-	("GET", "/api/v1/training/runs/{run_id}"),
-})
+MANUAL_SESSION_AUTH_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
 # Accepted auth dependency callable names in FastAPI route dependency trees.
 AUTH_DEPENDENCY_NAMES: frozenset[str] = frozenset({
