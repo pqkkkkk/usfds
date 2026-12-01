@@ -247,6 +247,16 @@ class ISqlDialect(ABC):
 		pass
 
 	@abstractmethod
+	def format_date_grain(self, col: str, grain: str) -> str:
+		"""Truncate timestamp column to `grain` ('day' | 'week' | 'month') and format as YYYY-MM-DD string."""
+		pass
+
+	@abstractmethod
+	def format_date_grain(self, col: str, grain: str) -> str:
+		"""Format timestamp column truncated to day, week, or month as YYYY-MM-DD string."""
+		pass
+
+	@abstractmethod
 	def cast_float(self, expr: str) -> str:
 		"""Cast SQL expression to 64-bit floating point."""
 		pass
@@ -321,6 +331,11 @@ class IAnalyticQuerySession(ABC):
 class IInsightEngine(ABC):
 	"""Top-level port for Insight & Report analytics (allows future non-SQL engines alongside SqlInsightEngine)."""
 
+	@property
+	@abstractmethod
+	def dialect(self) -> ISqlDialect:
+		pass
+
 	@abstractmethod
 	def compute_executive_overview(self) -> dict[str, Any]:
 		pass
@@ -331,6 +346,10 @@ class IInsightEngine(ABC):
 
 	@abstractmethod
 	def compute_typology_and_patterns(self) -> dict[str, Any]:
+		pass
+
+	@abstractmethod
+	def execute_custom_query(self, sql: str, params: Optional[dict[str, Any]] = None) -> list[tuple[Any, ...]]:
 		pass
 
 

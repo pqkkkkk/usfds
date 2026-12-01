@@ -59,7 +59,7 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 
 | Concept | As-built | Notes |
 |---|---|---|
-| OLTP DB | PostgreSQL (SQLite locally), 28 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). <!-- [26-11-30] --> |
+| OLTP DB | PostgreSQL (SQLite locally), 29 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). <!-- [26-11-30] --> |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
 | Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`USFDS_OLAP_ENGINE=duckdb\|clickhouse`): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
 | Graph DB | **Pluggable `IGraphEngineProvider`** (`USFDS_GRAPH_ENGINE=ladybug\|apache_age`) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |

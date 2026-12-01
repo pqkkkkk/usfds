@@ -6,8 +6,10 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from usfds_core.domain.entities.auth import ActorContext
+from usfds_core.domain.entities.custom_report import CustomReport
 from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.services.auth.authz_service import AuthzService
+from usfds_core.services.insight_report.custom_report.spec import validate_spec
 from usfds_core.services.insight_report.olap_ports import AnalyticEngineUnavailableError
 from usfds_core.services.insight_report.olap_sync_service import OlapSyncService
 from usfds_core.services.insight_report.service import InsightReportService
@@ -24,6 +26,11 @@ from usfds_server.dependencies import (
 )
 from usfds_server.schemas.base_response import ApiResponse
 from usfds_server.schemas.insight_report_api_schemas import SyncOlapEngineRequest
+from usfds_server.schemas.custom_report_api_schemas import (
+	CustomReportQueryRequest,
+	CustomReportResponse,
+	CustomReportSaveRequest,
+)
 
 router = APIRouter(prefix="/api/v1/reports", tags=["Insight & Report"])
 
@@ -52,6 +59,7 @@ _REPORT_METHODS = {
 	"patterns": "get_typology_and_patterns",
 	"executive_summary": "generate_executive_audit_report",
 	"export": "export_report",
+	"custom_query": "run_custom_report",
 }
 
 
@@ -376,6 +384,180 @@ def export_compliance_report(
 			headers={"Content-Disposition": f'attachment; filename="{filename}"'},
 		)
 	except (AnalyticEngineUnavailableError, ResourceConflictError, LookupError, ValueError) as err:
+		_handle_service_error(err)
+
+
+# ==========================================
+# ISS-069: Custom report builder (semantic layer over v_transactions)
+# `/custom/catalog` and `/custom/query` are declared before `/custom/{custom_report_id}` on purpose.
+# ==========================================
+
+def _to_custom_report_response(report: CustomReport) -> CustomReportResponse:
+	return CustomReportResponse(
+		custom_report_id=report.custom_report_id,
+		project_id=report.project_id,
+		owner_id=report.owner_id,
+		name=report.name,
+		description=report.description,
+		spec=report.spec,
+		spec_version=report.spec_version,
+		created_at=report.created_at,
+		updated_at=report.updated_at,
+	)
+
+
+@router.get(
+	"/custom/catalog",
+	response_model=ApiResponse[dict[str, Any]],
+	summary="ISS-069: Catalog of measures, dimensions, chart types and limits for the custom report builder",
+)
+def get_custom_report_catalog(
+	project_id: UUID = Query(..., description="Active Project ID"),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: InsightReportService = Depends(get_insight_report_service),
+) -> ApiResponse[dict[str, Any]]:
+	authz.require_project_permission(actor, "report:read", project_id)
+	return ApiResponse.ok(data=service.get_custom_report_catalog(), message="Custom report catalog")
+
+
+@router.post(
+	"/custom/query",
+	response_model=ApiResponse[dict[str, Any]],
+	summary="ISS-069: Run a custom report spec on the project's fact warehouse",
+)
+def run_custom_report(
+	request: CustomReportQueryRequest,
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: InsightReportService = Depends(get_insight_report_service),
+) -> ApiResponse[dict[str, Any]]:
+	authz.require_project_permission(actor, "report:read", request.project_id)
+	try:
+		validate_spec(request.spec)  # pure: reject bad specs with 400 before anything is queued
+		data = _report(
+			service, "custom_query",
+			project_id=request.project_id,
+			spec=request.spec,
+			job_ids=request.job_ids,
+			date_from=request.date_from,
+			date_to=request.date_to,
+			label_source=request.label_source,
+		)
+		return ApiResponse.ok(data=data, message="Custom report computed successfully")
+	except (AnalyticEngineUnavailableError, LookupError, ValueError) as err:
+		_handle_service_error(err)
+
+
+@router.get(
+	"/custom",
+	response_model=ApiResponse[list[CustomReportResponse]],
+	summary="ISS-069: List saved custom reports of a project",
+)
+def list_custom_reports(
+	project_id: UUID = Query(..., description="Active Project ID"),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: InsightReportService = Depends(get_insight_report_service),
+) -> ApiResponse[list[CustomReportResponse]]:
+	authz.require_project_permission(actor, "report:read", project_id)
+	reports = [_to_custom_report_response(r) for r in service.list_custom_reports(project_id)]
+	return ApiResponse.ok(data=reports, message="Saved custom reports")
+
+
+@router.get(
+	"/custom/{custom_report_id}",
+	response_model=ApiResponse[CustomReportResponse],
+	summary="ISS-069: Get a saved custom report",
+)
+def get_custom_report(
+	custom_report_id: UUID,
+	project_id: UUID = Query(..., description="Active Project ID"),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: InsightReportService = Depends(get_insight_report_service),
+) -> ApiResponse[CustomReportResponse]:
+	authz.require_project_permission(actor, "report:read", project_id)
+	try:
+		report = service.get_custom_report(project_id, custom_report_id)
+		return ApiResponse.ok(data=_to_custom_report_response(report), message="Saved custom report")
+	except (AnalyticEngineUnavailableError, LookupError, ValueError) as err:
+		_handle_service_error(err)
+
+
+@router.post(
+	"/custom",
+	response_model=ApiResponse[CustomReportResponse],
+	status_code=status.HTTP_201_CREATED,
+	summary="ISS-069: Save a custom report",
+)
+def create_custom_report(
+	request: CustomReportSaveRequest,
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: InsightReportService = Depends(get_insight_report_service),
+) -> ApiResponse[CustomReportResponse]:
+	authz.require_project_permission(actor, "report:create", request.project_id, action="create")
+	try:
+		report = service.create_custom_report(
+			project_id=request.project_id,
+			owner_id=actor.user_id,
+			name=request.name,
+			description=request.description,
+			spec=request.spec,
+		)
+		return ApiResponse.ok(
+			data=_to_custom_report_response(report),
+			message="Custom report saved",
+			status_code=status.HTTP_201_CREATED,
+		)
+	except (AnalyticEngineUnavailableError, LookupError, ValueError) as err:
+		_handle_service_error(err)
+
+
+@router.put(
+	"/custom/{custom_report_id}",
+	response_model=ApiResponse[CustomReportResponse],
+	summary="ISS-069: Update a saved custom report",
+)
+def update_custom_report(
+	custom_report_id: UUID,
+	request: CustomReportSaveRequest,
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: InsightReportService = Depends(get_insight_report_service),
+) -> ApiResponse[CustomReportResponse]:
+	authz.require_project_permission(actor, "report:create", request.project_id, action="create")
+	try:
+		report = service.update_custom_report(
+			project_id=request.project_id,
+			custom_report_id=custom_report_id,
+			name=request.name,
+			description=request.description,
+			spec=request.spec,
+		)
+		return ApiResponse.ok(data=_to_custom_report_response(report), message="Custom report updated")
+	except (AnalyticEngineUnavailableError, LookupError, ValueError) as err:
+		_handle_service_error(err)
+
+
+@router.delete(
+	"/custom/{custom_report_id}",
+	response_model=ApiResponse[dict[str, Any]],
+	summary="ISS-069: Delete a saved custom report (configuration only; not a lineage resource)",
+)
+def delete_custom_report(
+	custom_report_id: UUID,
+	project_id: UUID = Query(..., description="Active Project ID"),
+	actor: ActorContext = Depends(get_actor_context),
+	authz: AuthzService = Depends(get_authz_service),
+	service: InsightReportService = Depends(get_insight_report_service),
+) -> ApiResponse[dict[str, Any]]:
+	authz.require_project_permission(actor, "report:create", project_id, action="create")
+	try:
+		service.delete_custom_report(project_id, custom_report_id)
+		return ApiResponse.ok(data={"custom_report_id": str(custom_report_id)}, message="Custom report deleted")
+	except (AnalyticEngineUnavailableError, LookupError, ValueError) as err:
 		_handle_service_error(err)
 
 

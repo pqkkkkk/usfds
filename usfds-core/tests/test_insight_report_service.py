@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import io
 import json
+from typing import Optional
 from uuid import uuid4
 
 import pandas as pd
@@ -24,6 +25,7 @@ from usfds_core.repositories.in_memory_repos import (
 	InMemoryRuleRepository,
 	InMemoryRuleVersionRepository,
 )
+from usfds_core.services.insight_report.engine import AMOUNT_BRACKET_SPECS
 from usfds_core.services.insight_report.olap_ports import (
 	IAnalyticEngineProvider,
 	IAnalyticQuerySession,
@@ -39,6 +41,11 @@ from usfds_core.storage.base_storage import IFileStorage
 class _TestDuckDBDialect(ISqlDialect):
 	def format_date_day(self, col: str) -> str:
 		return f"strftime({col}, '%Y-%m-%d')"
+
+	def format_date_grain(self, col: str, grain: str) -> str:
+		if grain not in ("day", "week", "month"):
+			raise ValueError(f"Unsupported time grain: {grain}")
+		return f"strftime(date_trunc('{grain}', {col}), '%Y-%m-%d')"
 
 	def cast_float(self, expr: str) -> str:
 		return f"CAST({expr} AS DOUBLE)"
@@ -1278,3 +1285,129 @@ def test_olap_sync_service_incremental_and_full_rebuild_updates_state():
 	assert status.total_records_synced == 65
 
 
+def _custom_report_service(rows_by_job: dict[str, list[dict]], cases: Optional[list[Case]] = None):
+	"""Builds an InsightReportService over in-memory storage with one COMPLETED job per entry of `rows_by_job`."""
+	project_repo = InMemoryProjectRepository()
+	job_repo = InMemoryDetectionJobRepository()
+	storage = _MemoryStorage()
+	case_store = _MemoryCaseStore()
+	case_store.cases.extend(cases or [])
+	project_id = uuid4()
+	project_repo.save(Project(project_id=project_id, user_id=uuid4(), project_name="Custom Report"))
+	for job_name, rows in rows_by_job.items():
+		job_id = uuid4()
+		path = f"datasets/{project_id}/inferences/{job_id}/predictions.parquet"
+		storage.files[path] = _make_parquet_bytes(rows)
+		job_repo.save(DetectionJob(
+			job_id=job_id, project_id=project_id, job_name=job_name,
+			output_path=path, score_threshold=0.5, status=DetectionJobStatus.COMPLETED,
+		))
+	service = InsightReportService(
+		project_repo=project_repo, detection_job_repo=job_repo, case_repo=case_store,
+		blacklist_repo=_MemoryBlacklistRepo([]), audit_repo=case_store, file_storage=storage,
+		analytic_engine=_TestDuckDBAnalyticEngine(storage),
+	)
+	return service, project_id
+
+
+def _tx(event_id: str, amount: float, final_action: str = "ALLOW", label=None, hour: int = 10, flagged: int = 0) -> dict:
+	if flagged and final_action == "ALLOW":
+		final_action = "REVIEW"  # the warehouse derives is_flagged from the final action
+	return {
+		"event_id": event_id, "user_id": f"U-{event_id}", "timestamp": f"2026-11-01T{hour:02d}:00:00Z",
+		"amount": amount, "model_score": 0.5, "rule_action": "ALLOW", "final_action": final_action,
+		"is_flagged": flagged, "triggered_rules": "[]", "label": label,
+	}
+
+
+def test_custom_report_group_by_matches_hand_computed_totals():
+	"""ISS-069, C5: group-by totals equal hand-computed values and the same event scanned by 2 jobs counts once."""
+	e3 = _tx("E3", 200.0, "REVIEW", label=0, flagged=1)
+	service, project_id = _custom_report_service({
+		"Job A": [_tx("E1", 50.0, label=0), _tx("E2", 100.0, label=0), e3, _tx("E4", 300.0, "REVIEW", label=1, flagged=1)],
+		"Job B": [e3, _tx("E5", 1000.0, "REJECT", label=1, flagged=1)],
+	})
+	result = service.run_custom_report(project_id, {
+		"measures": ["tx_count", "total_amount"], "dimensions": ["final_action"], "chart_type": "BAR",
+	})
+	by_action = {r["final_action"]: r for r in result["rows"]}
+	assert by_action["ALLOW"]["tx_count"] == 2 and by_action["ALLOW"]["total_amount"] == 150.0
+	assert by_action["REVIEW"]["tx_count"] == 2 and by_action["REVIEW"]["total_amount"] == 500.0
+	assert by_action["REJECT"]["tx_count"] == 1 and by_action["REJECT"]["total_amount"] == 1000.0
+	assert sum(r["tx_count"] for r in result["rows"]) == 5  # E3 deduplicated by event_id
+	assert [c["key"] for c in result["columns"]] == ["final_action", "tx_count", "total_amount"]
+	assert result["truncated"] is False
+
+	kpi = service.run_custom_report(project_id, {"measures": ["tx_count", "flag_rate"], "dimensions": [], "chart_type": "KPI"})
+	assert kpi["rows"][0]["tx_count"] == 5
+	assert kpi["rows"][0]["flag_rate"] == pytest.approx(3 / 5)
+
+
+def test_custom_report_label_measures_stay_in_unit_interval_and_skip_unverified():
+	"""INV-013, BR-IR-04: label-based rates ignore unlabeled rows, stay in [0,1] or null, and flag small samples."""
+	rows = [_tx("S1", 5.0, label=1, flagged=1), _tx("S2", 6.0, label=0, flagged=1)]
+	rows += [_tx(f"S-U{i}", 7.0, label=None) for i in range(3)]  # MICRO band: 2 labeled + 3 unlabeled
+	rows += [_tx(f"M-U{i}", 50.0, label=None) for i in range(3)]  # SMALL band: all unlabeled
+	rows += [_tx(f"L{i}", 600.0, label=1 if i < 15 else 0, flagged=1) for i in range(30)]  # LARGE band: n = 30, all flagged
+	service, project_id = _custom_report_service({"Job": rows})
+	result = service.run_custom_report(project_id, {
+		"measures": ["labeled_fraud_rate", "verified_precision"], "dimensions": ["amount_band"], "chart_type": "BAR",
+	})
+	labels = {band_id: label for band_id, label, _, _ in AMOUNT_BRACKET_SPECS}
+	by_band = {r["amount_band"]: r for r in result["rows"]}
+	micro, small, large = by_band[labels["MICRO"]], by_band[labels["SMALL"]], by_band[labels["LARGE"]]
+
+	assert micro["labeled_fraud_rate"] == pytest.approx(0.5)  # 1 / 2 labeled, unlabeled rows excluded
+	assert micro["is_small_sample"] is True
+	assert small["labeled_fraud_rate"] is None and small["verified_precision"] is None
+	assert large["labeled_fraud_rate"] == pytest.approx(0.5)
+	assert large["verified_precision"] == pytest.approx(0.5)  # 15 of 30 flagged rows are fraud
+	assert large["is_small_sample"] is False
+	for row in result["rows"]:
+		for key in ("labeled_fraud_rate", "verified_precision"):
+			assert row[key] is None or 0.0 <= row[key] <= 1.0
+
+
+def test_custom_report_respects_label_source_verified_only():
+	"""BR-IR-02: VERIFIED_ONLY ignores dataset labels when no case exists."""
+	service, project_id = _custom_report_service({"Job": [_tx("A", 10.0, label=1), _tx("B", 20.0, label=0)]})
+	spec = {"measures": ["confirmed_fraud_count", "labeled_fraud_rate"], "dimensions": [], "chart_type": "KPI"}
+	fallback = service.run_custom_report(project_id, spec, label_source="VERIFIED_WITH_DATASET_FALLBACK")
+	assert fallback["rows"][0]["confirmed_fraud_count"] == 1
+	verified_only = service.run_custom_report(project_id, spec, label_source="VERIFIED_ONLY")
+	assert verified_only["rows"][0]["confirmed_fraud_count"] == 0
+	assert verified_only["rows"][0]["labeled_fraud_rate"] is None
+	assert verified_only["label_source"] == "VERIFIED_ONLY"
+
+
+def test_custom_report_marks_truncated_when_rows_exceed_limit():
+	"""INV-007: the engine returns at most `limit` rows and reports truncation."""
+	service, project_id = _custom_report_service({"Job": [_tx(f"H{h}", 10.0, hour=h) for h in range(8)]})
+	result = service.run_custom_report(project_id, {
+		"measures": ["tx_count"], "dimensions": ["hour_utc"], "chart_type": "LINE", "limit": 5,
+	})
+	assert len(result["rows"]) == 5
+	assert result["truncated"] is True
+	assert result["row_limit"] == 5
+
+
+def test_custom_report_unknown_project_raises_lookup_error():
+	service, _ = _custom_report_service({})
+	with pytest.raises(LookupError):
+		service.run_custom_report(uuid4(), {"measures": ["tx_count"], "dimensions": [], "chart_type": "KPI"})
+
+
+def test_custom_report_filters_run_through_duckdb_including_not_in_and_tx_date():
+	"""Review gap: filters (in / not_in / tx_date at day grain) execute against v_transactions with bound parameters."""
+	service, project_id = _custom_report_service({"Job": [
+		_tx("F1", 10.0, "ALLOW"), _tx("F2", 20.0, "REVIEW", flagged=1), _tx("F3", 30.0, "REJECT", flagged=1),
+	]})
+	base = {"measures": ["tx_count"], "dimensions": [], "chart_type": "KPI"}
+	only_review = service.run_custom_report(project_id, {**base, "filters": [{"dimension": "final_action", "op": "in", "values": ["REVIEW"]}]})
+	assert only_review["rows"][0]["tx_count"] == 1
+	not_allow = service.run_custom_report(project_id, {**base, "filters": [{"dimension": "final_action", "op": "not_in", "values": ["ALLOW"]}]})
+	assert not_allow["rows"][0]["tx_count"] == 2
+	by_day = service.run_custom_report(project_id, {**base, "time_grain": "week", "filters": [{"dimension": "tx_date", "op": "eq", "values": ["2026-11-01"]}]})
+	assert by_day["rows"][0]["tx_count"] == 3
+	no_match = service.run_custom_report(project_id, {**base, "filters": [{"dimension": "tx_date", "op": "eq", "values": ["2030-01-01"]}]})
+	assert no_match["rows"][0]["tx_count"] == 0

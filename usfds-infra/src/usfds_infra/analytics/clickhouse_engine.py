@@ -105,6 +105,15 @@ class ClickHouseSqlDialect(ISqlDialect):
 	def format_date_day(self, col: str) -> str:
 		return f"formatDateTime({col}, '%Y-%m-%d')"
 
+	def format_date_grain(self, col: str, grain: str) -> str:
+		if grain == "day":
+			return f"formatDateTime(toStartOfDay({col}), '%Y-%m-%d')"
+		if grain == "week":
+			return f"formatDateTime(toStartOfWeek({col}, 1), '%Y-%m-%d')"
+		if grain == "month":
+			return f"formatDateTime(toStartOfMonth({col}), '%Y-%m-%d')"
+		raise ValueError(f"Unsupported time grain: {grain}")
+
 	def cast_float(self, expr: str) -> str:
 		return f"CAST({expr} AS Float64)"
 

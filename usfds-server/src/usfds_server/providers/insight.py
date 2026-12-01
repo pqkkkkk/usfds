@@ -15,6 +15,7 @@ from usfds_core.services.insight_report.service import InsightReportService
 from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.analytics import ClickHouseConfig, build_analytic_engine_registry
 from usfds_infra.database import (
+	SqlCustomReportRepository,
 	SqlOlapSyncRepository,
 	SqliteDetectionJobRepository,
 	SqliteModelRepository,
@@ -35,6 +36,7 @@ from usfds_server.providers.repos import (
 	get_audit_repo,
 	get_blacklist_repo,
 	get_case_repo,
+	get_custom_report_repo,
 	get_detection_job_repo,
 	get_model_repo,
 	get_model_version_repo,
@@ -82,6 +84,7 @@ def get_insight_report_service(
 	storage: IFileStorage = Depends(get_storage),
 	model_version_repo: SqliteModelVersionRepository = Depends(get_model_version_repo),
 	model_repo: SqliteModelRepository = Depends(get_model_repo),
+	custom_report_repo: SqlCustomReportRepository = Depends(get_custom_report_repo),
 ) -> InsightReportService:
 	return InsightReportService(
 		project_repo=project_repo,
@@ -95,6 +98,7 @@ def get_insight_report_service(
 		model_version_repo=model_version_repo,
 		model_repo=model_repo,
 		analytic_engine=get_active_analytic_engine(storage=storage),
+		custom_report_repo=custom_report_repo,
 	)
 
 

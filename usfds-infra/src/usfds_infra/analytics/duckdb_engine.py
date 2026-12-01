@@ -38,6 +38,16 @@ class DuckDBSqlDialect(ISqlDialect):
 	def format_date_day(self, col: str) -> str:
 		return f"strftime({col}, '%Y-%m-%d')"
 
+	def format_date_grain(self, col: str, grain: str) -> str:
+		if grain not in ("day", "week", "month"):
+			raise ValueError(f"Unsupported time grain: {grain}")
+		return f"strftime(date_trunc('{grain}', {col}), '%Y-%m-%d')"
+
+	def format_date_grain(self, col: str, grain: str) -> str:
+		if grain not in ("day", "week", "month"):
+			raise ValueError(f"Unsupported time grain: {grain}")
+		return f"strftime(date_trunc('{grain}', {col}), '%Y-%m-%d')"
+
 	def cast_float(self, expr: str) -> str:
 		return f"CAST({expr} AS DOUBLE)"
 

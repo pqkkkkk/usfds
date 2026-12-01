@@ -17,3 +17,4 @@ export * from './useRuleCatalog';
 export * from './useModelHub';
 export * from './useTrainingRunDetail';
 export * from './useInsightEngineStatus';
+export * from './useCustomReports';

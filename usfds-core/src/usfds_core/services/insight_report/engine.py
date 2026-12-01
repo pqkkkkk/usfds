@@ -12,6 +12,7 @@ from usfds_core.domain.entities.rule import Rule, RuleVersion
 from usfds_core.services.insight_report.olap_ports import (
 	IAnalyticQuerySession,
 	IInsightEngine,
+	ISqlDialect,
 )
 
 SLA_LIMITS_HOURS: dict[str, Optional[float]] = {
@@ -103,7 +104,6 @@ class SqlInsightEngine(IInsightEngine):
 		model_labels: Optional[dict[str, dict[str, str]]] = None,
 	):
 		self.session = session
-		self.dialect = session.dialect
 		self.jobs = jobs
 		self.cases = cases
 		self.rules = rules or []
@@ -115,6 +115,21 @@ class SqlInsightEngine(IInsightEngine):
 		)
 		self.model_labels = model_labels or {}
 		self.has_dataset_labels = bool(session.has_dataset_labels)
+
+	@property
+	def dialect(self) -> ISqlDialect:
+		return self.session.dialect
+
+	def execute_custom_query(self, sql: str, params: Optional[dict[str, Any]] = None) -> list[tuple[Any, ...]]:
+		"""Runs a query compiled by the custom report semantic layer (ISS-069); returns sanitized rows.
+
+		Floats that are not finite become `None` (no NaN / Infinity in JSON payloads, INV-013).
+		"""
+		raw_rows = self.session.fetch_all(sql, params)
+		return [
+			tuple(None if isinstance(v, float) and not math.isfinite(v) else v for v in row)
+			for row in raw_rows
+		]
 
 	def _has_full_ground_truth(self, gross_count: int, flagged_count: int, unflagged_known_count: int) -> bool:
 		if self.label_source == "VERIFIED_ONLY":

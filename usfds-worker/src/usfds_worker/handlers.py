@@ -52,6 +52,7 @@ from usfds_core.services.training.training_service import TrainingOrchestrationS
 from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.analytics import DuckDBAnalyticEngine
 from usfds_infra.database import (
+	SqlCustomReportRepository,
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
 	SqlGraphSyncRepository,
@@ -502,6 +503,7 @@ _INSIGHT_OPERATIONS = {
 	"patterns": "get_typology_and_patterns",
 	"executive_summary": "generate_executive_audit_report",
 	"export": "export_report",
+	"custom_query": "run_custom_report",
 }
 
 
@@ -533,6 +535,7 @@ def handle_insight_report(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str,
 			model_version_repo=SqliteModelVersionRepository(session),
 			model_repo=SqliteModelRepository(session),
 			analytic_engine=_resolve_worker_analytic_engine(ctx),
+			custom_report_repo=SqlCustomReportRepository(session),
 		)
 		result = getattr(service, _INSIGHT_OPERATIONS[operation])(**params)
 	if operation == "export":
@@ -541,17 +544,7 @@ def handle_insight_report(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str,
 	return result
 
 
-	return {
-		"engine_id": engine.engine_id,
-		"mode": mode,
-		"skipped": False,
-		"synced_jobs": len(job_results),
-		"nodes_synced": nodes_synced,
-		"edges_synced": edges_synced,
-	}
-
-
-def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
+def handle_graph_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
 	"""Synchronize deduplicated project facts into the configured external Graph Engine with 3-phase DB hygiene (ISS-066 / INV-008)."""
 	project_id = UUID(str(data["project_id"]))
 	mode = str(data.get("mode") or "incremental")
