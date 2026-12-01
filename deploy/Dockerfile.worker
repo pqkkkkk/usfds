@@ -14,5 +14,8 @@ COPY usfds-worker ./usfds-worker
 
 WORKDIR /app/usfds-worker
 RUN poetry install --only main --no-interaction
+# ISS-068: deep-learning built-in models (usfds-core extras `dl` / `gnn`), CPU wheels.
+RUN pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2.0" \
+    && pip install "torch-geometric>=2.5.0"
 
 CMD ["usfds-worker"]

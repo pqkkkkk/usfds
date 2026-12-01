@@ -46,6 +46,7 @@ from usfds_core.repositories.base_model_version_repo import (
 from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_training_run_repo import ITrainingRunRepository
 from usfds_core.services.training.compute_policy import ComputeSelectionPolicy
+from usfds_core.services.training.models.builtin_catalog import get_builtin_spec, supported_builtin_names
 from usfds_core.services.training.dispatchers.base_dispatcher import ITrainingRunDispatcher
 from usfds_core.services.training.dispatchers.routing_dispatcher import RoutingTrainingDispatcher
 from usfds_core.services.training.plugins.register import ModelPluginRegistrationService
@@ -134,15 +135,18 @@ class TrainingOrchestrationService:
             )
 
     def _extract_plugin_framework(self, model: Optional[Model]) -> Optional[str]:
-        """Inspect a SCRIPT plugin archive's plugin_manifest.json for its declared framework (best-effort)."""
-        if model is None or not model.entrypoint_uri:
+        """Built-in framework from the catalog, or a SCRIPT plugin archive's plugin_manifest.json framework (best-effort)."""
+        if model is None:
             return None
         exec_str = (
             model.execution_type.value
             if hasattr(model.execution_type, "value")
             else str(model.execution_type)
         )
-        if exec_str.upper() != ExecutionType.SCRIPT.value:
+        if exec_str.upper() == ExecutionType.BUILTIN.value:
+            spec = get_builtin_spec(model.model_name)
+            return spec.framework if spec else None
+        if not model.entrypoint_uri or exec_str.upper() != ExecutionType.SCRIPT.value:
             return None
         try:
             if model.entrypoint_uri.lower().endswith(".zip") and self.file_storage.exists(model.entrypoint_uri):
@@ -619,10 +623,9 @@ class TrainingOrchestrationService:
     ) -> Model:
         """Register a built-in algorithm model (e.g., 'random_forest' or 'xgboost') in the Model Registry."""
         self._require_writable_project(project_id)
-        supported_builtins = {"random_forest", "rf", "xgboost", "xgb"}
-        if model_name.strip().lower() not in supported_builtins:
+        if get_builtin_spec(model_name) is None:
             raise ValueError(
-                f"Unsupported built-in model '{model_name}'. Supported built-in models: {sorted(supported_builtins)}"
+                f"Unsupported built-in model '{model_name}'. Supported built-in models: {list(supported_builtin_names())}"
             )
 
         resolved_user_id = self.plugin_registry._resolve_user_id(user_id)

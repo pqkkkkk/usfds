@@ -27,6 +27,8 @@ pytest = "^8.0.0"
 httpx = "^0.27.0"
 usfds-worker = {path = "../usfds-worker", develop = true}
 moto = {version = "^5.0", extras = ["s3"]}
+# ISS-068: deep built-in models (FFNN API test); optional `usfds-core[dl]` at runtime.
+torch = ">=2.2.0"
 
 
 [build-system]

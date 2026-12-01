@@ -2554,6 +2554,10 @@ scikit-learn = ">=1.4.0,<1.6.0"
 shap = ">=0.44.0"
 xgboost = ">=3.4.1,<4.0.0"
 
+[package.extras]
+dl = ["torch (>=2.2.0)"]
+gnn = ["torch (>=2.2.0)", "torch-geometric (>=2.5.0)"]
+
 [package.source]
 type = "directory"
 url = "../usfds-core"

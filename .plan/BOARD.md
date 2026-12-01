@@ -42,3 +42,4 @@
 | [`thesis_experiment_runner`](thesis_experiment_runner.md) | ISS-060 | Done (26-11-29) | M1–M3 | — | `usfds-experiments/**`, `usfds-core/src/usfds_core/services/preprocessing/splitters/temporal_splitter.py`, `usfds-core/tests/test_splitters.py`, `.gitignore` |
 | [`runtime_pipeline_bugfixes`](runtime_pipeline_bugfixes.md) | ISS-061, ISS-062, ISS-063, ISS-064 | Done (26-11-29) | M1–M3 | — | per plan §3 <!-- [26-11-29] --> |
 | [`archive_only_lifecycle`](archive_only_lifecycle.md) | ISS-065 | Done (26-11-29) | M1–M5 | `runtime_pipeline_bugfixes` | per plan §3 <!-- [26-11-29] --> |
+| [`experiment_builtin_models`](experiment_builtin_models.md) | ISS-068 | Done (26-11-30) | M1–M4 | — | per plan §3 <!-- [26-11-30] --> |

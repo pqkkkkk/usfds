@@ -108,3 +108,32 @@ class TestBuiltinModelTrainer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _imbalanced_xy(n_neg: int, n_pos: int):
+    X = pd.DataFrame({"a": np.arange(n_neg + n_pos, dtype=float), "b": np.random.RandomState(0).randn(n_neg + n_pos)})
+    y = pd.Series([0] * n_neg + [1] * n_pos)
+    return X, y
+
+
+def test_xgboost_auto_scale_pos_weight_uses_train_imbalance_ratio():
+    X, y = _imbalanced_xy(90, 10)
+
+    model = XGBoostTrainer()._fit_model(X, y, {"n_estimators": 5, "scale_pos_weight": "auto"})
+
+    assert model.get_params()["scale_pos_weight"] == 9.0
+    explicit = XGBoostTrainer()._fit_model(X, y, {"n_estimators": 5, "scale_pos_weight": "2.5"})
+    assert explicit.get_params()["scale_pos_weight"] == 2.5
+
+
+def test_random_forest_auto_class_weight_balanced_when_imbalanced():
+    X, y = _imbalanced_xy(90, 10)
+    X_bal, y_bal = _imbalanced_xy(50, 50)
+
+    imbalanced = RandomForestTrainer()._fit_model(X, y, {"n_estimators": 5, "class_weight": "auto"})
+    balanced = RandomForestTrainer()._fit_model(X_bal, y_bal, {"n_estimators": 5, "class_weight": "auto"})
+    disabled = RandomForestTrainer()._fit_model(X, y, {"n_estimators": 5, "class_weight": "none"})
+
+    assert imbalanced.class_weight == "balanced"
+    assert balanced.class_weight is None
+    assert disabled.class_weight is None
