@@ -25,22 +25,22 @@ Tests prove that *intended* paths pass. This review exists to catch **everything
 - **`GrantScope.OWN` parity:** Do list endpoints filter by `owner_id` (`resolve_project_list_owner`), and do single-get/update/delete endpoints check `owner_id=record.user_id`?
 - **Untrusted input & sandbox:** Any raw path from client read on server filesystem (S3 violation)? Any new subprocess/code-eval path without AST validation + timeout? Any credential leaked to remote compute?
 
-### 2. Silent Data Corruption & Cross-Module Contracts (`C1–C5`, `INV-009`, `INV-010`, `INV-013`)
+### 2. Silent Data Corruption & Cross-Module Contracts (`C1–C5`, `INV-009`, `INV-010`) <!-- [26-12-03] -->
 - **Silent fallbacks:** Look closely for `COALESCE(..., 0)`, `except Exception: return -1/None/0`, or `.fillna(0)` that silently masks malformed labels, timestamps, IDs, or metrics while returning `PASSED` / HTTP `200`.
 - **Shared contracts (`C1–C5`):** If the diff touches `SystemColumnMetadata` / `non_ml_columns` (`C1`), artifact `output_paths` (`C2`), model artifacts/bundles (`C3`), binary labels (`C4`), or `ProjectWarehouse` facts (`C5`), did it update **every** producer and consumer listed in `02-data-and-lifecycle-flows.md`?
 - **Data leakage & Two-Tier Prep:** Does `FEATURE_ENGINEERED` still preserve `event_id`, `user_id`, `timestamp`? Does train/test split happen *before* fitting cleansers/encoders/scalers?
 - **Domain formulas:** For FDS metrics, thresholds, or rule logic, verify denominators, boundary conditions (`0`, `n=1`, `NaN`/`Inf`), monotonicity, and `BR-DT-07` precedence.
 
-### 3. Resource Lifecycle, Concurrency & Scale (`INV-006`, `INV-007`, `INV-008`, `INV-011`, `INV-012`)
-- **Delete & In-Use guards:** Can an in-use entity be deleted? Does deleting a DB record leave orphan files on `IFileStorage`? Does deletion work identically on SQLite **and** PostgreSQL?
+### 3. Resource Lifecycle, Concurrency & Scale (`INV-006`, `INV-007`, `INV-008`, `INV-011`) <!-- [26-12-03] -->
+- **Archive & In-Use guards:** Can an in-use or active entity be archived? Do lineage resources stay archive-only? Does deletion/archiving work identically on SQLite **and** PostgreSQL?
 - **Large data / RAM (`INV-007`, `INV-016`):** Did any API/analytics/data-management/investigation path re-introduce full-file `pd.read_csv`/`pd.read_parquet`, a new `pandas` import, or unbounded DuckDB connections?
 - **Principles (`P-NN`):** Any new hardcoded business value instead of system metadata? New `if/else` on a type instead of port + registry? New computation in a router instead of a job? New concrete engine import in `usfds-core`? **Was `PANDAS_IMPORT_ALLOWLIST` or `CORE_ENGINE_IMPORT_ALLOWLIST` extended?** Any addition is a `BLOCKER` (allowlists only shrink). <!-- [26-11-28] -->
 - **Concurrency & Queue safety:** Are state transitions idempotent on redelivery? Are `Case` updates checked with `expected_version`? Is any DB session held open across network/subprocess I/O? Are deterministic errors marked non-retryable (`UnrecoverableError`)?
 - **PostgreSQL & Migrations:** If schema changed, is there a single Alembic head, proper `ON DELETE` FKs, and zero SQLite-only SQL?
 
-### 4. Test Integrity & Architecture Doc-Sync (`INV-014`, `INV-015`)
+### 4. Test Integrity, Frontend Rules & Architecture Doc-Sync (`INV-015`) <!-- [26-12-03] -->
 - **Test quality:** Did the implementation weaken, skip, or mock away the core behavior of an approved §5 acceptance test? Are edge cases and negative paths (403, 404, 409, malformed input) actually asserted, not just happy paths?
-- **Frontend layering:** Did new `usfds-web` components bypass hooks to call `api/*` directly, swallow `ApiClientError`, or drift from `feature-policy.ts`?
+- **Frontend layering (`usfds-frontend-change`):** Did new `usfds-web` components bypass hooks to call `api/*` directly, swallow `ApiClientError`, or drift from `feature-policy.ts`?
 - **Doc-Sync (`INV-015`):** If the diff changes any contract (`C1–C5`), state machine, queue/storage prefix, or invariant, is the corresponding `docs/arch/` update included (or flagged for step 5)?
 
 ## Output format (concise, evidence-backed)

@@ -1,5 +1,5 @@
 # 01 — System Context, Packages & Runtime (As-Built)
-<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine (pluggable DuckDB/ClickHouse), OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine, OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. [26-12-03] Fixed table count (30), ClickHouse port (8123), ResourceConflictError & waiting-children, and FE skill reference. -->
 
 Three views of the running system: **system boundary**, **package structure (Clean Architecture)**, and **runtime & deployment**.
 
@@ -40,7 +40,7 @@ flowchart TD
 | `usfds-infra` | Infrastructure adapters: ORM tables + Alembic migrations, SQL / S3 / local / BullMQ / Modal / JWT implementations, PostgreSQL-compat test guard | `usfds-core` | Only package that touches SQLAlchemy, boto3, BullMQ, Modal SDK. |
 | `usfds-server` | FastAPI composition root, routers, DI providers, auth/RBAC enforcement, `RemoteTrainingPoller` | `usfds-core`, `usfds-infra` (dev: `usfds-worker`) | No complex business logic; no direct ORM queries outside repositories/providers. |
 | `usfds-worker` | Consumer for heavy jobs on 4 BullMQ queues; `InlineJobQueue` test double | `usfds-core`, `usfds-infra` | Runs with PostgreSQL + S3; every executor runs via `asyncio.to_thread` to keep the BullMQ lock alive. |
-| `usfds-web` | UI (browser SPA or Electron desktop) | HTTP only | Layers `components → hooks (React Query) → api/client.ts` (`INV-014`). |
+| `usfds-web` | UI (browser SPA or Electron desktop) | HTTP only | Layers `components → hooks (React Query) → api/client.ts` (skill `usfds-frontend-change`). |
 
 ## 3. Runtime modes (desktop vs client–server)
 
@@ -53,13 +53,13 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 | Job dispatch | `sync` (in the server process) | `queue` (**BullMQ on PostgreSQL**, schema `bullmq`), consumed by `usfds-worker` |
 | Authentication | `USFDS_AUTH_MODE=local_auto` (auto-login `bootstrap_admin`) | `USFDS_AUTH_MODE=required` (HS256 JWT bearer + rotating refresh sessions) |
 | Remote training | Off (`USFDS_MODAL_ENABLED=false`) | Optional **Modal** (CPU 4 vCPU/8 GB, GPU T4/16 GB); the server runs `RemoteTrainingPoller` every 15 s (independent of `usfds-worker`) |
-| Default ports | Server `8200`, web dev `5173` | Server `8000`, web nginx `5173`, Postgres `5400`, RustFS `9000/9001` |
+| Default ports | Server `8200`, web dev `5173` | Server `8000`, web nginx `5173`, Postgres `5400`, RustFS `9000/9001`, ClickHouse (optional `clickhouse` profile) `8123` |
 
 ### Storage concepts → as-built
 
 | Concept | As-built | Notes |
 |---|---|---|
-| OLTP DB | PostgreSQL (SQLite locally), 29 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). <!-- [26-11-30] --> |
+| OLTP DB | PostgreSQL (SQLite locally), 30 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
 | Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`USFDS_OLAP_ENGINE=duckdb\|clickhouse`): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
 | Graph DB | **Pluggable `IGraphEngineProvider`** (`USFDS_GRAPH_ENGINE=ladybug\|apache_age`) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
@@ -114,8 +114,8 @@ flowchart LR
 | `usfds-analytics` (`analytics`) | `olap_sync` | Fire-and-forget post-inference / request-reply manual sync | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`**, 3-phase DB hygiene (`INV-008`, `ISS-067`) <!-- [26-11-30] --> |
 
 Failure semantics (`ISS-021`, `INV-008`):
-- Deterministic errors (`ValueError`, `LookupError`, `FileNotFoundError`, `TypeError`, `MemoryError`) are wrapped in `bullmq.UnrecoverableError` → no retry; the server re-raises the original exception.
-- `enqueue_and_wait` timeout: if the job has not started (`waiting` / `delayed` / `prioritized`) the server removes it and returns `504` (`cancelled=True`); if it is running, the job continues and the server returns `504` (`cancelled=False`, with `job_id`).
+- Deterministic errors (`ValueError`, `LookupError`, `FileNotFoundError`, `TypeError`, `MemoryError`, `ResourceConflictError`) are wrapped in `bullmq.UnrecoverableError` → no retry; the server re-raises the original exception.
+- `enqueue_and_wait` timeout: if the job has not started (`waiting` / `delayed` / `prioritized` / `waiting-children`) the server removes it and returns `504` (`cancelled=True`); if it is running, the job continues and the server returns `504` (`cancelled=False`, with `job_id`).
 
 ## 5. Storage key layout
 

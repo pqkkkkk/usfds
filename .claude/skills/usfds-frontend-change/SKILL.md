@@ -56,4 +56,6 @@ Move logic out of a component into a hook as soon as the component has any of: a
 - Pure helpers (`src/utils/*`) get plain vitest unit tests.
 
 ## Verify
-In `usfds-web`: `npm test && npm run build && npm run lint`, all exit 0 (lint warnings that already existed are acceptable). `./scripts/test.sh web` runs `npm test`.
+In `usfds-web`: `npm test && npm run build && npm run lint`, all exit 0 (lint warnings that already existed are acceptable). `./scripts/test.sh web` runs `npm test`, which includes:
+- `tests/test_layering_guard.mjs`: enforces `component → hook → api client` (new components/pages must not import `src/api/*` directly; legacy files are frozen in `COMPONENT_API_IMPORT_ALLOWLIST`, which only shrinks — `ISS-032`). <!-- [26-12-03] -->
+- `src/api/client.test.ts`: verifies `ApiClientError` propagation for HTTP errors and `{ success: false }` payloads (`ISS-028`), plus `lib/feature-policy.ts` tests for permission visibility sync with `useActorContext`. <!-- [26-12-03] -->

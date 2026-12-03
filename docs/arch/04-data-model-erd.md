@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added graph_sync_state (§5 Investigation, ISS-066), olap_sync_state (§6 Insight & warehouse, ISS-067), and custom_reports (§6 Insight & warehouse, ISS-069). -->
+<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -138,6 +138,7 @@ erDiagram
         string model_id FK
         string project_id FK
         string user_id FK
+        string run_id "nullable, UQ(run_id)"
         string semver "v1, v2 ... UQ(project_id, model_id, semver)"
         string status "ModelVersionStatus"
         string archived_from_status "nullable"
@@ -210,7 +211,7 @@ erDiagram
         string project_id "soft, UQ(project_id, event_id), UQ(project_id, case_code)"
         string user_id "transaction subject, NOT owner"
         string status "CaseStatus"
-        int version "optimistic lock INV-012"
+        int version "optimistic lock"
     }
     entity_blacklist {
         string blacklist_id PK
