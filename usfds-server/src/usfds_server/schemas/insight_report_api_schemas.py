@@ -38,3 +38,17 @@ class TypologiesPatternsResponse(BaseModel):
 	top_flagged_subjects: list[dict[str, Any]]
 	watchlist_summary: dict[str, Any]
 	label_source: str
+
+
+class SyncOlapEngineRequest(BaseModel):
+	"""Request payload for POST /api/v1/reports/sync (ISS-067)."""
+
+	project_id: UUID
+	mode: Literal["incremental", "full_rebuild"] = Field(
+		"incremental",
+		description="Sync mode: 'incremental' pushes unsynced jobs; 'full_rebuild' purges project facts and reloads all completed jobs.",
+	)
+	job_id: Optional[UUID] = Field(
+		None,
+		description="Optional single DetectionJob ID to sync.",
+	)

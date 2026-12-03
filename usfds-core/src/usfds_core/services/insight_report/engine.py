@@ -1,21 +1,19 @@
-"""DuckDB OLAP Analytical Engine for Insight & Report Module (SUC-22, SUC-23, SUC-24)."""
+"""Portable SQL OLAP Analytical Engine for Insight & Report Module (SUC-22, SUC-23, SUC-24, INV-013, P-04)."""
 
 from datetime import datetime, timezone
-import json
 import math
 from typing import Any, Optional
 
-import duckdb
 import numpy as np
-import pandas as pd
 
 from usfds_core.domain.entities.case import Case, CaseStatus, EntityBlacklist
 from usfds_core.domain.entities.detection import DetectionJob
 from usfds_core.domain.entities.rule import Rule, RuleVersion
-from usfds_core.services.warehouse.normalization import extract_hour_utc as _extract_hour_utc
-from usfds_core.services.warehouse.normalization import safe_float as _safe_float
-from usfds_core.services.warehouse.project_warehouse import ProjectWarehouse, create_bounded_duckdb_connection
-from usfds_core.storage.base_storage import IFileStorage
+from usfds_core.services.insight_report.olap_ports import (
+	IAnalyticQuerySession,
+	IInsightEngine,
+	ISqlDialect,
+)
 
 SLA_LIMITS_HOURS: dict[str, Optional[float]] = {
 	"CRITICAL": 4.0,
@@ -61,74 +59,51 @@ AMOUNT_BRACKET_SPECS: list[tuple[str, str, float, float]] = [
 ]
 
 
-# DEPRECATED [26-11-22] ISS-012: helpers moved to usfds_core.services.warehouse.normalization (shared with the warehouse).
-# def _safe_float(val: Any, default: float = 0.0) -> float:
-# 	if val is None:
-# 		return default
-# 	try:
-# 		res = float(val)
-# 		return default if not math.isfinite(res) else res
-# 	except (ValueError, TypeError):
-# 		return default
-#
-#
-# def _parse_rule_codes(raw_val: Any) -> list[str]:
-# 	if raw_val is None:
-# 		return []
-# 	if isinstance(raw_val, list):
-# 		out: list[str] = []
-# 		for item in raw_val:
-# 			if isinstance(item, dict) and item.get("rule_code"):
-# 				out.append(str(item["rule_code"]))
-# 			elif isinstance(item, str) and item.strip():
-# 				out.append(item.strip())
-# 		return sorted(set(out))
-# 	if isinstance(raw_val, str):
-# 		text = raw_val.strip()
-# 		if not text:
-# 			return []
-# 		try:
-# 			parsed = json.loads(text)
-# 			return _parse_rule_codes(parsed)
-# 		except Exception:
-# 			return [text]
-# 	return []
-#
-#
-# def _extract_hour_utc(raw_ts: Any) -> int:
-# 	if raw_ts is None:
-# 		return 0
-# 	if isinstance(raw_ts, datetime):
-# 		dt = raw_ts if raw_ts.tzinfo else raw_ts.replace(tzinfo=timezone.utc)
-# 		return dt.astimezone(timezone.utc).hour
-# 	try:
-# 		ts = pd.to_datetime(raw_ts, utc=True, errors="coerce")
-# 		if pd.isna(ts):
-# 			num = _safe_float(raw_ts, -1.0)
-# 			if num >= 0:
-# 				return int((num // 3600) % 24)
-# 			return 0
-# 		return int(ts.hour)
-# 	except Exception:
-# 		return 0
+def _safe_float(val: Any, default: float = 0.0) -> float:
+	if val is None:
+		return default
+	try:
+		res = float(val)
+		return default if not math.isfinite(res) else res
+	except (ValueError, TypeError):
+		return default
 
 
-class DuckDBInsightEngine:
-	"""In-memory DuckDB OLAP engine joining DetectionJob Parquet outputs with Investigation Cases."""
+def _opt_float(val: Any) -> Optional[float]:
+	if val is None:
+		return None
+	try:
+		res = float(val)
+		return None if not math.isfinite(res) else res
+	except (ValueError, TypeError):
+		return None
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+	if val is None:
+		return default
+	try:
+		if isinstance(val, float) and not math.isfinite(val):
+			return default
+		return int(val)
+	except (ValueError, TypeError):
+		return default
+
+
+class SqlInsightEngine(IInsightEngine):
+	"""Dialect-portable SQL OLAP Insight Engine running against any IAnalyticQuerySession (DuckDB, ClickHouse, ...)."""
 
 	def __init__(
 		self,
-		file_storage: Optional[IFileStorage],
+		session: IAnalyticQuerySession,
 		jobs: list[DetectionJob],
 		cases: list[Case],
 		rules: Optional[list[tuple[Rule, Optional[RuleVersion]]]] = None,
 		blacklist: Optional[list[EntityBlacklist]] = None,
 		label_source: str = "VERIFIED_WITH_DATASET_FALLBACK",
-		date_from: Optional[datetime] = None,
-		date_to: Optional[datetime] = None,
 		model_labels: Optional[dict[str, dict[str, str]]] = None,
 	):
-		self.file_storage = file_storage
+		self.session = session
 		self.jobs = jobs
 		self.cases = cases
 		self.rules = rules or []
@@ -138,333 +113,23 @@ class DuckDBInsightEngine:
 			if str(label_source).upper() == "VERIFIED_ONLY"
 			else "VERIFIED_WITH_DATASET_FALLBACK"
 		)
-		self.date_from = date_from
-		self.date_to = date_to
 		self.model_labels = model_labels or {}
-		self.conn = create_bounded_duckdb_connection()
-		self.has_dataset_labels = False
-		self._build_unified_transactions_table()
+		self.has_dataset_labels = bool(session.has_dataset_labels)
 
-	def _build_unified_transactions_table(self) -> None:
-		"""Materializes `v_transactions` in DuckDB: warehouse facts (latest scan per event) joined with Case ground truth."""
-		warehouse = ProjectWarehouse(self.file_storage)
-		warehouse.sync_missing_jobs(self.jobs)
-		warehouse.load_fact_table(self.conn, self.jobs, date_from=self.date_from, date_to=self.date_to, table="facts")
-		self.has_dataset_labels = bool(self.conn.execute("SELECT COALESCE(BOOL_OR(has_label_col), FALSE) FROM facts").fetchone()[0])
-		self._load_cases_table()
-		fallback = self.label_source == "VERIFIED_WITH_DATASET_FALLBACK"
-		self.conn.execute(f"""
-			CREATE OR REPLACE TABLE v_transactions AS
-			SELECT
-				f.job_id, f.job_name, f.job_created_at, f.model_version_id, f.score_threshold, f.event_id,
-				COALESCE(c.c_user_id, f.user_id) AS user_id,
-				COALESCE(c.c_tx_timestamp, f.tx_timestamp) AS tx_timestamp,
-				COALESCE(c.c_hour, f.hour_utc) AS hour_utc,
-				COALESCE(c.c_amount, f.amount) AS amount,
-				COALESCE(c.c_model_score, f.model_score) AS model_score,
-				f.rule_action,
-				COALESCE(c.c_final_action, f.final_action) AS final_action,
-				CASE WHEN c.event_id IS NOT NULL THEN 1 ELSE f.is_flagged END AS is_flagged,
-				CASE WHEN COALESCE(len(c.c_rule_codes), 0) > 0 THEN 1 ELSE f.has_rule_hit END AS has_rule_hit,
-				f.has_ai_hit,
-				CAST(to_json(list_sort(list_distinct(list_concat(
-					COALESCE(f.rule_codes, []::VARCHAR[]), COALESCE(c.c_rule_codes, []::VARCHAR[])
-				)))) AS VARCHAR) AS rule_codes_json,
-				CASE WHEN c.event_id IS NULL THEN 0 ELSE 1 END AS has_case,
-				COALESCE(c.case_id, '') AS case_id,
-				COALESCE(c.case_status, '') AS case_status,
-				COALESCE(c.case_priority, '') AS case_priority,
-				COALESCE(c.resolution_reason, '') AS resolution_reason,
-				COALESCE(c.verified_label, -1) AS verified_label,
-				f.dataset_label AS dataset_label,
-				CASE
-					WHEN c.verified_label IS NOT NULL THEN c.verified_label
-					WHEN {fallback} AND f.dataset_label <> -1 THEN f.dataset_label
-					ELSE -1
-				END AS effective_label,
-				CASE
-					WHEN c.verified_label IS NOT NULL THEN 'VERIFIED_CASE'
-					WHEN {fallback} AND f.dataset_label <> -1 THEN 'DATASET_FALLBACK'
-					ELSE 'UNVERIFIED'
-				END AS label_origin,
-				NULLIF(TRIM(COALESCE(f.device_id, c.c_device_id, '')), '') AS device_id,
-				NULLIF(TRIM(COALESCE(f.ip_address, c.c_ip_address, '')), '') AS ip_address,
-				NULLIF(TRIM(COALESCE(f.card_id, c.c_card_id, '')), '') AS card_id,
-				NULLIF(TRIM(COALESCE(f.merchant_id, c.c_merchant_id, '')), '') AS merchant_id,
-				NULLIF(TRIM(COALESCE(f.merchant_category, c.c_merchant_category, '')), '') AS merchant_category
-			FROM facts f
-			LEFT JOIN v_cases c ON c.event_id = f.event_id
-			UNION ALL
-			-- Cases whose event is not in the loaded facts (e.g. cases created by intake) still count.
-			SELECT
-				c.fb_job_id, c.fb_job_name, c.fb_job_created_at, c.fb_model_version_id, CAST(0.5 AS DOUBLE), c.event_id,
-				c.c_user_id, c.c_tx_timestamp, c.c_hour, c.fb_amount, c.fb_model_score, c.fb_rule_action, c.c_final_action,
-				1, c.fb_has_rule_hit, c.fb_has_ai_hit, CAST(to_json(c.c_rule_codes) AS VARCHAR),
-				1, c.case_id, c.case_status, c.case_priority, c.resolution_reason,
-				COALESCE(c.verified_label, -1), -1, COALESCE(c.verified_label, -1),
-				CASE WHEN c.verified_label IS NOT NULL THEN 'VERIFIED_CASE' ELSE 'UNVERIFIED' END,
-				NULLIF(TRIM(COALESCE(c.c_device_id, '')), ''),
-				NULLIF(TRIM(COALESCE(c.c_ip_address, '')), ''),
-				NULLIF(TRIM(COALESCE(c.c_card_id, '')), ''),
-				NULLIF(TRIM(COALESCE(c.c_merchant_id, '')), ''),
-				NULLIF(TRIM(COALESCE(c.c_merchant_category, '')), '')
-			FROM v_cases c
-			WHERE c.event_id NOT IN (SELECT event_id FROM facts)
-		""")
+	@property
+	def dialect(self) -> ISqlDialect:
+		return self.session.dialect
 
-	def _load_cases_table(self) -> None:
-		"""Cases are small (DB rows): precompute per-case values in Python and expose them as the `v_cases` table."""
-		self.conn.execute("""
-			CREATE OR REPLACE TABLE v_cases (
-				event_id VARCHAR, c_user_id VARCHAR, c_tx_timestamp TIMESTAMP, c_hour INTEGER, c_amount DOUBLE, c_model_score DOUBLE,
-				c_final_action VARCHAR, c_rule_codes VARCHAR[], case_id VARCHAR, case_status VARCHAR,
-				case_priority VARCHAR, resolution_reason VARCHAR, verified_label INTEGER,
-				fb_job_id VARCHAR, fb_job_name VARCHAR, fb_job_created_at VARCHAR, fb_model_version_id VARCHAR,
-				fb_amount DOUBLE, fb_model_score DOUBLE, fb_rule_action VARCHAR, fb_has_rule_hit INTEGER, fb_has_ai_hit INTEGER,
-				c_device_id VARCHAR, c_ip_address VARCHAR, c_card_id VARCHAR, c_merchant_id VARCHAR, c_merchant_category VARCHAR
-			)
-		""")
-		cases_by_event = {str(c.event_id): c for c in self.cases}  # last case wins, as before
-		rows = []
-		for ev_id, case in cases_by_event.items():
-			codes = list(case.triggered_rule_codes)
-			m_score = _safe_float(case.model_score, 0.0) if case.model_score is not None else 0.0
-			has_rule_hit = 1 if codes else 0
-			ts_naive: Optional[str] = None
-			if case.tx_timestamp is not None:
-				dt = case.tx_timestamp if case.tx_timestamp.tzinfo else case.tx_timestamp.replace(tzinfo=timezone.utc)
-				ts_naive = dt.astimezone(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
-			attrs = case.attributes or {}
-			rows.append({
-				"event_id": ev_id,
-				"c_user_id": case.user_id,
-				"c_tx_timestamp": ts_naive,
-				"c_hour": _extract_hour_utc(case.tx_timestamp),
-				"c_amount": float(case.amount),
-				"c_model_score": float(case.model_score) if case.model_score is not None else None,
-				"c_final_action": case.final_action.value,
-				"c_rule_codes_json": json.dumps(codes),
-				"case_id": str(case.case_id),
-				"case_status": case.status.value,
-				"case_priority": case.priority.value,
-				"resolution_reason": case.resolution_reason or "",
-				"verified_label": case.verified_label,
-				"fb_job_id": str(case.detection_job_id) if case.detection_job_id else "case-intake",
-				"fb_job_name": f"Case Intake ({case.created_at.strftime('%Y-%m-%d')})",
-				"fb_job_created_at": case.created_at.isoformat(),
-				"fb_model_version_id": str(case.model_version_id) if case.model_version_id else "",
-				"fb_amount": max(0.0, _safe_float(case.amount, 0.0)),
-				"fb_model_score": m_score,
-				"fb_rule_action": case.final_action.value if has_rule_hit else "ALLOW",
-				"fb_has_rule_hit": has_rule_hit,
-				"fb_has_ai_hit": 1 if (case.model_score is not None and m_score >= 0.5) else (1 if not has_rule_hit else 0),
-				"c_device_id": str(attrs.get("device_id") or "") or None,
-				"c_ip_address": str(attrs.get("ip_address") or "") or None,
-				"c_card_id": str(attrs.get("card_id") or "") or None,
-				"c_merchant_id": str(attrs.get("merchant_id") or "") or None,
-				"c_merchant_category": str(attrs.get("merchant_category") or "") or None,
-			})
-		if not rows:
-			return
-		cases_df = pd.DataFrame(rows)  # noqa: F841  (referenced by name in the SQL below)
-		self.conn.register("cases_df", cases_df)
-		try:
-			self.conn.execute("""
-				INSERT INTO v_cases
-				SELECT event_id, c_user_id, TRY_CAST(c_tx_timestamp AS TIMESTAMP), c_hour, c_amount, c_model_score, c_final_action,
-					CAST(from_json(c_rule_codes_json, '["VARCHAR"]') AS VARCHAR[]), case_id, case_status,
-					case_priority, resolution_reason, CAST(verified_label AS INTEGER),
-					fb_job_id, fb_job_name, fb_job_created_at, fb_model_version_id,
-					fb_amount, fb_model_score, fb_rule_action, fb_has_rule_hit, fb_has_ai_hit,
-					CAST(c_device_id AS VARCHAR), CAST(c_ip_address AS VARCHAR), CAST(c_card_id AS VARCHAR),
-					CAST(c_merchant_id AS VARCHAR), CAST(c_merchant_category AS VARCHAR)
-				FROM cases_df
-			""")
-		finally:
-			self.conn.unregister("cases_df")
+	def execute_custom_query(self, sql: str, params: Optional[dict[str, Any]] = None) -> list[tuple[Any, ...]]:
+		"""Runs a query compiled by the custom report semantic layer (ISS-069); returns sanitized rows.
 
-	# DEPRECATED [26-11-22] ISS-012: replaced by _build_unified_transactions_table (warehouse facts + SQL join); kept for reference.
-# 	def _read_parquet_bytes(self, storage_path: str) -> Optional[bytes]:
-# 		if not storage_path:
-# 			return None
-# 		if self.file_storage and self.file_storage.exists(storage_path):
-# 			try:
-# 				return self.file_storage.read_bytes(storage_path)
-# 			except Exception:
-# 				return None
-# 		return None
-#
-# 	def _build_unified_transactions_df(self) -> pd.DataFrame:
-# 		"""Loads projected columns from DetectionJob parquet files and joins with Case ground-truth labels."""
-# 		cases_by_event: dict[str, Case] = {str(c.event_id): c for c in self.cases}
-# 		seen_events: set[str] = set()
-# 		rows: list[dict[str, Any]] = []
-#
-# 		# Sort jobs chronologically so latest scan wins if an event_id was scanned multiple times
-# 		sorted_jobs = sorted(
-# 			self.jobs,
-# 			key=lambda j: j.created_at or datetime.min.replace(tzinfo=timezone.utc),
-# 		)
-#
-# 		for job in sorted_jobs:
-# 			status_str = job.status.value if hasattr(job.status, "value") else str(job.status)
-# 			if status_str != "COMPLETED" or not job.output_path:
-# 				continue
-# 			raw_bytes = self._read_parquet_bytes(job.output_path)
-# 			if not raw_bytes:
-# 				continue
-# 			try:
-# 				df = pd.read_parquet(io.BytesIO(raw_bytes))
-# 			except Exception:
-# 				continue
-# 			if df.empty:
-# 				continue
-#
-# 			id_col = resolve_canonical_column(df, SystemColumn.EVENT_ID)
-# 			user_col = resolve_canonical_column(df, SystemColumn.USER_ID)
-# 			ts_col = resolve_canonical_column(df, SystemColumn.TIMESTAMP)
-# 			amt_col = resolve_canonical_column(df, SystemColumn.AMOUNT)
-# 			lbl_col = resolve_canonical_column(df, SystemColumn.LABEL)
-#
-# 			if lbl_col is not None:
-# 				self.has_dataset_labels = True
-#
-# 			threshold = _safe_float(job.score_threshold, 0.5)
-# 			has_model = bool(job.model_version_id is not None or (job.summary_metrics or {}).get("has_model", True))
-# 			job_id_str = str(job.job_id)
-# 			job_name_str = job.job_name or f"Job-{job_id_str[:8]}"
-# 			job_time_str = (job.created_at or datetime.now(timezone.utc)).isoformat()
-# 			model_ver_str = str(job.model_version_id) if job.model_version_id else ""
-#
-# 			records = df.to_dict(orient="records")
-# 			for idx, rec in enumerate(records):
-# 				ev_raw = rec.get(id_col) if id_col and rec.get(id_col) is not None else f"{job_id_str}:{idx + 1}"
-# 				ev_id = str(ev_raw)
-# 				seen_events.add(ev_id)
-#
-# 				user_id = str(rec.get(user_col) if user_col and rec.get(user_col) is not None else "unknown")
-# 				amount = max(0.0, _safe_float(rec.get(amt_col) if amt_col else 0.0, 0.0))
-# 				m_score = min(1.0, max(0.0, _safe_float(rec.get("model_score", rec.get("fraud_probability", 0.0)), 0.0)))
-#
-# 				final_action = str(
-# 					rec.get("final_action") or ("REVIEW" if rec.get("prediction") == 1 else "ALLOW")
-# 				).upper()
-# 				rule_action = str(rec.get("rule_action") or "ALLOW").upper()
-# 				is_flagged = 1 if final_action in ("REJECT", "REVIEW") else 0
-#
-# 				rule_codes = _parse_rule_codes(rec.get("triggered_rules"))
-# 				has_rule_hit = 1 if (len(rule_codes) > 0 or rule_action in ("REJECT", "REVIEW")) else 0
-# 				has_ai_hit = 1 if (has_model and m_score >= threshold) else 0
-#
-# 				ds_label: Optional[int] = None
-# 				if lbl_col and rec.get(lbl_col) is not None:
-# 					try:
-# 						lbl_val = int(float(rec[lbl_col]))
-# 						if lbl_val in (0, 1):
-# 							ds_label = lbl_val
-# 					except (ValueError, TypeError):
-# 						ds_label = None
-#
-# 				matched_case = cases_by_event.get(ev_id)
-# 				verified_lbl = matched_case.verified_label if matched_case else None
-# 				if matched_case and matched_case.triggered_rule_codes:
-# 					rule_codes = sorted(set(rule_codes) | set(matched_case.triggered_rule_codes))
-# 					if rule_codes:
-# 						has_rule_hit = 1
-#
-# 				if verified_lbl is not None:
-# 					eff_label: Optional[int] = verified_lbl
-# 					lbl_origin = "VERIFIED_CASE"
-# 				elif self.label_source == "VERIFIED_WITH_DATASET_FALLBACK" and ds_label is not None:
-# 					eff_label = ds_label
-# 					lbl_origin = "DATASET_FALLBACK"
-# 				else:
-# 					eff_label = None
-# 					lbl_origin = "UNVERIFIED"
-#
-# 				hour_utc = (
-# 					_extract_hour_utc(matched_case.tx_timestamp)
-# 					if matched_case
-# 					else _extract_hour_utc(rec.get(ts_col) if ts_col else None)
-# 				)
-#
-# 				rows.append({
-# 					"job_id": job_id_str,
-# 					"job_name": job_name_str,
-# 					"job_created_at": job_time_str,
-# 					"model_version_id": model_ver_str,
-# 					"score_threshold": threshold,
-# 					"event_id": ev_id,
-# 					"user_id": matched_case.user_id if matched_case else user_id,
-# 					"hour_utc": hour_utc,
-# 					"amount": float(matched_case.amount) if matched_case else amount,
-# 					"model_score": float(matched_case.model_score) if (matched_case and matched_case.model_score is not None) else m_score,
-# 					"rule_action": rule_action,
-# 					"final_action": matched_case.final_action.value if matched_case else final_action,
-# 					"is_flagged": 1 if matched_case else is_flagged,
-# 					"has_rule_hit": has_rule_hit,
-# 					"has_ai_hit": has_ai_hit,
-# 					"rule_codes_json": json.dumps(rule_codes),
-# 					"has_case": 1 if matched_case else 0,
-# 					"case_id": str(matched_case.case_id) if matched_case else "",
-# 					"case_status": matched_case.status.value if matched_case else "",
-# 					"case_priority": matched_case.priority.value if matched_case else "",
-# 					"resolution_reason": matched_case.resolution_reason or "" if matched_case else "",
-# 					"verified_label": verified_lbl if verified_lbl is not None else -1,
-# 					"dataset_label": ds_label if ds_label is not None else -1,
-# 					"effective_label": eff_label if eff_label is not None else -1,
-# 					"label_origin": lbl_origin,
-# 				})
-#
-# 		# Fallback: Include any Case whose event_id was not present in loaded parquet files
-# 		for case in self.cases:
-# 			ev_id = str(case.event_id)
-# 			if ev_id in seen_events:
-# 				continue
-# 			seen_events.add(ev_id)
-# 			rule_codes = case.triggered_rule_codes
-# 			m_score = _safe_float(case.model_score, 0.0) if case.model_score is not None else 0.0
-# 			has_rule_hit = 1 if len(rule_codes) > 0 else 0
-# 			has_ai_hit = 1 if (case.model_score is not None and m_score >= 0.5) else (1 if not has_rule_hit else 0)
-# 			verified_lbl = case.verified_label
-# 			rows.append({
-# 				"job_id": str(case.detection_job_id) if case.detection_job_id else "case-intake",
-# 				"job_name": f"Case Intake ({case.created_at.strftime('%Y-%m-%d')})",
-# 				"job_created_at": case.created_at.isoformat(),
-# 				"model_version_id": str(case.model_version_id) if case.model_version_id else "",
-# 				"score_threshold": 0.5,
-# 				"event_id": ev_id,
-# 				"user_id": case.user_id,
-# 				"hour_utc": _extract_hour_utc(case.tx_timestamp),
-# 				"amount": max(0.0, _safe_float(case.amount, 0.0)),
-# 				"model_score": m_score,
-# 				"rule_action": case.final_action.value if has_rule_hit else "ALLOW",
-# 				"final_action": case.final_action.value,
-# 				"is_flagged": 1,
-# 				"has_rule_hit": has_rule_hit,
-# 				"has_ai_hit": has_ai_hit,
-# 				"rule_codes_json": json.dumps(rule_codes),
-# 				"has_case": 1,
-# 				"case_id": str(case.case_id),
-# 				"case_status": case.status.value,
-# 				"case_priority": case.priority.value,
-# 				"resolution_reason": case.resolution_reason or "",
-# 				"verified_label": verified_lbl if verified_lbl is not None else -1,
-# 				"dataset_label": -1,
-# 				"effective_label": verified_lbl if verified_lbl is not None else -1,
-# 				"label_origin": "VERIFIED_CASE" if verified_lbl is not None else "UNVERIFIED",
-# 			})
-#
-# 		if not rows:
-# 			return pd.DataFrame(columns=[
-# 				"job_id", "job_name", "job_created_at", "model_version_id", "score_threshold",
-# 				"event_id", "user_id", "hour_utc", "amount", "model_score", "rule_action",
-# 				"final_action", "is_flagged", "has_rule_hit", "has_ai_hit", "rule_codes_json",
-# 				"has_case", "case_id", "case_status", "case_priority", "resolution_reason",
-# 				"verified_label", "dataset_label", "effective_label", "label_origin",
-# 			])
-#
-# 		return pd.DataFrame(rows)
+		Floats that are not finite become `None` (no NaN / Infinity in JSON payloads, INV-013).
+		"""
+		raw_rows = self.session.fetch_all(sql, params)
+		return [
+			tuple(None if isinstance(v, float) and not math.isfinite(v) else v for v in row)
+			for row in raw_rows
+		]
 
 	def _has_full_ground_truth(self, gross_count: int, flagged_count: int, unflagged_known_count: int) -> bool:
 		if self.label_source == "VERIFIED_ONLY":
@@ -508,7 +173,7 @@ class DuckDBInsightEngine:
 					else "GT_3D"
 				)
 				aging_counts[bucket_key]["count"] += 1
-				aging_counts[bucket_key]["amount"] = round(aging_counts[bucket_key]["amount"] + float(c.amount), 2)
+				aging_counts[bucket_key]["amount"] = round(aging_counts[bucket_key]["amount"] + _safe_float(c.amount), 2)
 
 			is_breach = bool(sla_limit is not None and elapsed_hours is not None and elapsed_hours > sla_limit)
 			if sla_limit is not None:
@@ -563,11 +228,13 @@ class DuckDBInsightEngine:
 
 	def _compute_financial_trends(self, full_ground_truth: bool) -> tuple[list[dict[str, Any]], str]:
 		"""Groups protection, missed fraud, and friction trends by tx_timestamp day (falls back to job when absent)."""
-		has_ts = int(self.conn.execute("SELECT COUNT(*) FROM v_transactions WHERE tx_timestamp IS NOT NULL").fetchone()[0] or 0) > 0
+		has_ts_row = self.session.fetch_one("SELECT COUNT(*) FROM v_transactions WHERE tx_timestamp IS NOT NULL")
+		has_ts = _safe_int(has_ts_row[0] if has_ts_row else 0) > 0
 		if has_ts:
-			rows = self.conn.execute("""
+			day_expr = self.dialect.format_date_day("tx_timestamp")
+			rows = self.session.fetch_all(f"""
 				SELECT
-					strftime(tx_timestamp, '%Y-%m-%d') AS day_key,
+					{day_expr} AS day_key,
 					COUNT(*) AS scanned_count,
 					COALESCE(SUM(amount), 0.0) AS scanned_amount,
 					COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0) AS flagged_count,
@@ -580,12 +247,12 @@ class DuckDBInsightEngine:
 				WHERE tx_timestamp IS NOT NULL
 				GROUP BY day_key
 				ORDER BY day_key ASC
-			""").fetchall()
+			""")
 			trends = []
 			for day_key, sc_cnt, sc_amt, fl_cnt, caught_cnt, tp_amt, fn_amt, fp_amt, pend_amt in rows:
-				sc_i = int(sc_cnt or 0)
-				fl_i = int(fl_cnt or 0)
-				c_i = int(caught_cnt or 0)
+				sc_i = _safe_int(sc_cnt)
+				fl_i = _safe_int(fl_cnt)
+				c_i = _safe_int(caught_cnt)
 				day_str = str(day_key)
 				trends.append({
 					"date": day_str,
@@ -595,18 +262,18 @@ class DuckDBInsightEngine:
 					"job_name": day_str,
 					"created_at": f"{day_str}T00:00:00Z",
 					"scanned_count": sc_i,
-					"scanned_amount": round(float(sc_amt or 0.0), 2),
+					"scanned_amount": round(_safe_float(sc_amt), 2),
 					"flagged_count": fl_i,
-					"confirmed_fraud_amount": round(float(tp_amt or 0.0), 2),
-					"missed_fraud_amount": round(float(fn_amt or 0.0), 2) if full_ground_truth else None,
-					"false_positive_amount": round(float(fp_amt or 0.0), 2),
-					"pending_review_amount": round(float(pend_amt or 0.0), 2),
+					"confirmed_fraud_amount": round(_safe_float(tp_amt), 2),
+					"missed_fraud_amount": round(_safe_float(fn_amt), 2) if full_ground_truth else None,
+					"false_positive_amount": round(_safe_float(fp_amt), 2),
+					"pending_review_amount": round(_safe_float(pend_amt), 2),
 					"flagged_rate": round(fl_i / max(1, sc_i), 4),
 					"fraud_rate": round(c_i / max(1, sc_i), 4),
 				})
 			return trends, "DAY"
 
-		rows = self.conn.execute("""
+		rows = self.session.fetch_all("""
 			SELECT
 				job_id, job_name, MIN(job_created_at) AS created_at,
 				COUNT(*) AS scanned_count,
@@ -620,12 +287,12 @@ class DuckDBInsightEngine:
 			FROM v_transactions
 			GROUP BY job_id, job_name
 			ORDER BY MIN(job_created_at) ASC
-		""").fetchall()
+		""")
 		trends = []
 		for j_id, j_name, created_at, sc_cnt, sc_amt, fl_cnt, caught_cnt, tp_amt, fn_amt, fp_amt, pend_amt in rows:
-			sc_i = int(sc_cnt or 0)
-			fl_i = int(fl_cnt or 0)
-			c_i = int(caught_cnt or 0)
+			sc_i = _safe_int(sc_cnt)
+			fl_i = _safe_int(fl_cnt)
+			c_i = _safe_int(caught_cnt)
 			trends.append({
 				"date": str(created_at)[:10],
 				"label": str(j_name),
@@ -634,12 +301,12 @@ class DuckDBInsightEngine:
 				"job_name": str(j_name),
 				"created_at": str(created_at),
 				"scanned_count": sc_i,
-				"scanned_amount": round(float(sc_amt or 0.0), 2),
+				"scanned_amount": round(_safe_float(sc_amt), 2),
 				"flagged_count": fl_i,
-				"confirmed_fraud_amount": round(float(tp_amt or 0.0), 2),
-				"missed_fraud_amount": round(float(fn_amt or 0.0), 2) if full_ground_truth else None,
-				"false_positive_amount": round(float(fp_amt or 0.0), 2),
-				"pending_review_amount": round(float(pend_amt or 0.0), 2),
+				"confirmed_fraud_amount": round(_safe_float(tp_amt), 2),
+				"missed_fraud_amount": round(_safe_float(fn_amt), 2) if full_ground_truth else None,
+				"false_positive_amount": round(_safe_float(fp_amt), 2),
+				"pending_review_amount": round(_safe_float(pend_amt), 2),
 				"flagged_rate": round(fl_i / max(1, sc_i), 4),
 				"fraud_rate": round(c_i / max(1, sc_i), 4),
 			})
@@ -647,7 +314,7 @@ class DuckDBInsightEngine:
 
 	def compute_executive_overview(self) -> dict[str, Any]:
 		"""Computes SUC-22: 6 Executive KPIs, 4-Stage Monotonic Funnel, Daily Trends, and Case SLA/Aging."""
-		agg = self.conn.execute("""
+		agg = self.session.fetch_one("""
 			SELECT
 				COUNT(*) AS gross_count,
 				COALESCE(SUM(amount), 0.0) AS gross_amount,
@@ -669,27 +336,27 @@ class DuckDBInsightEngine:
 				COALESCE(SUM(CASE WHEN is_flagged = 0 AND effective_label = 0 THEN amount ELSE 0.0 END), 0.0) AS tn_amount,
 				COALESCE(SUM(CASE WHEN is_flagged = 0 AND effective_label IN (0, 1) THEN 1 ELSE 0 END), 0) AS unflagged_known_count
 			FROM v_transactions
-		""").fetchone()
+		""") or (0,) * 19
 
-		gross_count = int(agg[0] or 0)
-		gross_amount = round(float(agg[1] or 0.0), 2)
-		flagged_count = int(agg[2] or 0)
-		amount_at_risk = round(float(agg[3] or 0.0), 2)
-		reject_count = int(agg[4] or 0)
-		review_count = int(agg[5] or 0)
-		tp_count = int(agg[6] or 0)
-		fraud_loss_prevented = round(float(agg[7] or 0.0), 2)
-		fp_count = int(agg[8] or 0)
-		fp_friction_volume = round(float(agg[9] or 0.0), 2)
-		hard_fp_count = int(agg[10] or 0)
-		hard_fp_amount = round(float(agg[11] or 0.0), 2)
-		soft_fp_count = int(agg[12] or 0)
-		soft_fp_amount = round(float(agg[13] or 0.0), 2)
-		fn_count = int(agg[14] or 0)
-		fn_amount = round(float(agg[15] or 0.0), 2)
-		tn_count = int(agg[16] or 0)
-		tn_amount = round(float(agg[17] or 0.0), 2)
-		unflagged_known_count = int(agg[18] or 0)
+		gross_count = _safe_int(agg[0])
+		gross_amount = round(_safe_float(agg[1]), 2)
+		flagged_count = _safe_int(agg[2])
+		amount_at_risk = round(_safe_float(agg[3]), 2)
+		reject_count = _safe_int(agg[4])
+		review_count = _safe_int(agg[5])
+		tp_count = _safe_int(agg[6])
+		fraud_loss_prevented = round(_safe_float(agg[7]), 2)
+		fp_count = _safe_int(agg[8])
+		fp_friction_volume = round(_safe_float(agg[9]), 2)
+		hard_fp_count = _safe_int(agg[10])
+		hard_fp_amount = round(_safe_float(agg[11]), 2)
+		soft_fp_count = _safe_int(agg[12])
+		soft_fp_amount = round(_safe_float(agg[13]), 2)
+		fn_count = _safe_int(agg[14])
+		fn_amount = round(_safe_float(agg[15]), 2)
+		tn_count = _safe_int(agg[16])
+		tn_amount = round(_safe_float(agg[17]), 2)
+		unflagged_known_count = _safe_int(agg[18])
 
 		full_ground_truth = self._has_full_ground_truth(gross_count, flagged_count, unflagged_known_count)
 		ground_truth_coverage = "FULL" if full_ground_truth else "FLAGGED_ONLY"
@@ -739,9 +406,9 @@ class DuckDBInsightEngine:
 			if c.status in (CaseStatus.OPEN, CaseStatus.IN_PROGRESS, CaseStatus.PENDING_CUSTOMER)
 			and c.priority.value in ("CRITICAL", "HIGH")
 		)
-		dispatched_amount = round(sum(float(c.amount) for c in self.cases), 2)
-		resolved_fraud_case_amt = round(sum(float(c.amount) for c in resolved_fraud_list), 2)
-		resolved_legit_case_amt = round(sum(float(c.amount) for c in resolved_legit_list), 2)
+		dispatched_amount = round(sum(_safe_float(c.amount) for c in self.cases), 2)
+		resolved_fraud_case_amt = round(sum(_safe_float(c.amount) for c in resolved_fraud_list), 2)
+		resolved_legit_case_amt = round(sum(_safe_float(c.amount) for c in resolved_legit_list), 2)
 		resolved_case_amt = round(resolved_fraud_case_amt + resolved_legit_case_amt, 2)
 		pending_case_cnt = max(0, total_cases - resolved_cases)
 		pending_case_amt = round(max(0.0, dispatched_amount - resolved_case_amt), 2)
@@ -858,7 +525,7 @@ class DuckDBInsightEngine:
 				"status": st_code,
 				"label": st_label,
 				"count": len(matching),
-				"amount": round(sum(float(c.amount) for c in matching), 2),
+				"amount": round(sum(_safe_float(c.amount) for c in matching), 2),
 			})
 
 		priority_order = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
@@ -872,7 +539,7 @@ class DuckDBInsightEngine:
 				"resolved_fraud_count": sum(1 for c in p_cases if c.status == CaseStatus.RESOLVED_FRAUD),
 				"resolved_legitimate_count": sum(1 for c in p_cases if c.status == CaseStatus.RESOLVED_LEGITIMATE),
 				"total_count": len(p_cases),
-				"total_amount": round(sum(float(c.amount) for c in p_cases), 2),
+				"total_amount": round(sum(_safe_float(c.amount) for c in p_cases), 2),
 			})
 
 		return {
@@ -889,6 +556,7 @@ class DuckDBInsightEngine:
 
 	def _compute_calibration_and_health(self) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, Any]]:
 		"""Computes equal-width & equal-count calibration curves, Brier score, ECE, and KS statistic."""
+		d = self.dialect
 		bins = np.linspace(0.0, 1.0, 11)
 		equal_width: list[dict[str, Any]] = []
 		total_verified_for_ece = 0
@@ -898,7 +566,7 @@ class DuckDBInsightEngine:
 			low = round(float(bins[i]), 2)
 			high = round(float(bins[i + 1]), 2)
 			op = "<=" if i == 9 else "<"
-			b_row = self.conn.execute(f"""
+			b_row = self.session.fetch_one(f"""
 				SELECT
 					COUNT(*) AS total_count,
 					COALESCE(SUM(CASE WHEN effective_label IN (0, 1) THEN 1 ELSE 0 END), 0) AS verified_count,
@@ -911,17 +579,19 @@ class DuckDBInsightEngine:
 					AVG(CASE WHEN effective_label IN (0, 1) THEN model_score ELSE NULL END) AS mean_pred_verified,
 					AVG(model_score) AS mean_pred_all
 				FROM v_transactions
-				WHERE model_score >= ? AND model_score {op} ?
-			""", [low, high]).fetchone()
+				WHERE model_score >= :low AND model_score {op} :high
+			""", {"low": low, "high": high}) or (0, 0, 0, 0, 0, 0, 0.0, 0.0, None, None)
 
-			tot_c = int(b_row[0] or 0)
-			ver_c = int(b_row[1] or 0)
-			frd_c = int(b_row[2] or 0)
-			leg_c = int(b_row[3] or 0)
-			fp_c = int(b_row[4] or 0)
-			unv_c = int(b_row[5] or 0)
-			mean_pred = b_row[8] if b_row[8] is not None else b_row[9]
-			mean_pred_val = round(float(mean_pred), 4) if mean_pred is not None else round((low + high) / 2.0, 4)
+			tot_c = _safe_int(b_row[0])
+			ver_c = _safe_int(b_row[1])
+			frd_c = _safe_int(b_row[2])
+			leg_c = _safe_int(b_row[3])
+			fp_c = _safe_int(b_row[4])
+			unv_c = _safe_int(b_row[5])
+			mean_pred_ver = _opt_float(b_row[8])
+			mean_pred_all = _opt_float(b_row[9])
+			mean_pred = mean_pred_ver if mean_pred_ver is not None else mean_pred_all
+			mean_pred_val = round(mean_pred, 4) if mean_pred is not None else round((low + high) / 2.0, 4)
 			obs_rate = round(frd_c / ver_c, 4) if ver_c > 0 else None
 			if ver_c > 0 and obs_rate is not None:
 				total_verified_for_ece += ver_c
@@ -937,21 +607,33 @@ class DuckDBInsightEngine:
 				"legit_count": leg_c,
 				"false_positive_count": fp_c,
 				"unverified_count": unv_c,
-				"fraud_amount": round(float(b_row[6] or 0.0), 2),
-				"false_positive_amount": round(float(b_row[7] or 0.0), 2),
+				"fraud_amount": round(_safe_float(b_row[6]), 2),
+				"false_positive_amount": round(_safe_float(b_row[7]), 2),
 				"mean_predicted_score": mean_pred_val,
 				"observed_fraud_rate": obs_rate,
 			})
 
 		ece = round(ece_accum / total_verified_for_ece, 4) if total_verified_for_ece > 0 else None
 
-		# Equal-count (decile) calibration via NTILE(10)
-		ec_rows = self.conn.execute("""
-			WITH ranked AS (
+		# Portable equal-count (decile) calibration via ROW_NUMBER() + COUNT(*) OVER () (no NTILE)
+		bucket_expr = d.cast_int("FLOOR(((rn - 1) * 10.0) / total_n)")
+		ec_rows = self.session.fetch_all(f"""
+			WITH numbered AS (
 				SELECT
-					NTILE(10) OVER (ORDER BY model_score ASC, event_id ASC) AS bucket_id,
+					ROW_NUMBER() OVER (ORDER BY model_score ASC, event_id ASC) AS rn,
+					COUNT(*) OVER () AS total_n,
 					model_score, effective_label, is_flagged, amount
 				FROM v_transactions
+			),
+			ranked AS (
+				SELECT
+					CASE
+						WHEN total_n <= 0 THEN 1
+						WHEN {bucket_expr} + 1 > 10 THEN 10
+						ELSE {bucket_expr} + 1
+					END AS bucket_id,
+					model_score, effective_label, is_flagged, amount
+				FROM numbered
 			)
 			SELECT
 				bucket_id,
@@ -970,39 +652,42 @@ class DuckDBInsightEngine:
 			FROM ranked
 			GROUP BY bucket_id
 			ORDER BY bucket_id ASC
-		""").fetchall()
+		""")
 		equal_count: list[dict[str, Any]] = []
 		for r in ec_rows:
-			low_s = round(float(r[1] or 0.0), 3)
-			high_s = round(float(r[2] or 0.0), 3)
-			ver_c = int(r[4] or 0)
-			frd_c = int(r[5] or 0)
-			mean_pred = r[11] if r[11] is not None else r[12]
+			low_s = round(_safe_float(r[1]), 3)
+			high_s = round(_safe_float(r[2]), 3)
+			ver_c = _safe_int(r[4])
+			frd_c = _safe_int(r[5])
+			mean_pred_v = _opt_float(r[11])
+			mean_pred_a = _opt_float(r[12])
+			mean_pred = mean_pred_v if mean_pred_v is not None else mean_pred_a
 			equal_count.append({
-				"bin": f"D{int(r[0])} ({low_s:.2f}–{high_s:.2f})",
+				"bin": f"D{_safe_int(r[0])} ({low_s:.2f}–{high_s:.2f})",
 				"lower": low_s,
 				"upper": high_s,
-				"total_count": int(r[3] or 0),
+				"total_count": _safe_int(r[3]),
 				"verified_count": ver_c,
 				"confirmed_fraud_count": frd_c,
-				"legit_count": int(r[6] or 0),
-				"false_positive_count": int(r[7] or 0),
-				"unverified_count": int(r[8] or 0),
-				"fraud_amount": round(float(r[9] or 0.0), 2),
-				"false_positive_amount": round(float(r[10] or 0.0), 2),
-				"mean_predicted_score": round(float(mean_pred or 0.0), 4),
+				"legit_count": _safe_int(r[6]),
+				"false_positive_count": _safe_int(r[7]),
+				"unverified_count": _safe_int(r[8]),
+				"fraud_amount": round(_safe_float(r[9]), 2),
+				"false_positive_amount": round(_safe_float(r[10]), 2),
+				"mean_predicted_score": round(mean_pred, 4) if mean_pred is not None else 0.0,
 				"observed_fraud_rate": round(frd_c / ver_c, 4) if ver_c > 0 else None,
 			})
 
-		brier_row = self.conn.execute("""
-			SELECT AVG(POWER(model_score - effective_label, 2)), COUNT(*)
+		brier_row = self.session.fetch_one("""
+			SELECT AVG((model_score - effective_label) * (model_score - effective_label)), COUNT(*)
 			FROM v_transactions
 			WHERE effective_label IN (0, 1)
-		""").fetchone()
-		brier_score = round(float(brier_row[0]), 4) if brier_row and brier_row[0] is not None else None
-		evaluated_count = int(brier_row[1] or 0) if brier_row else 0
+		""")
+		brier_raw = _opt_float(brier_row[0]) if brier_row else None
+		brier_score = round(brier_raw, 4) if brier_raw is not None else None
+		evaluated_count = _safe_int(brier_row[1]) if brier_row else 0
 
-		ks_row = self.conn.execute("""
+		ks_row = self.session.fetch_one(f"""
 			WITH per_score AS (
 				SELECT
 					model_score,
@@ -1017,15 +702,19 @@ class DuckDBInsightEngine:
 			),
 			cdfs AS (
 				SELECT
-					SUM(pos_cnt) OVER (ORDER BY model_score ASC ROWS UNBOUNDED PRECEDING) AS cum_pos,
-					SUM(neg_cnt) OVER (ORDER BY model_score ASC ROWS UNBOUNDED PRECEDING) AS cum_neg
+					SUM(pos_cnt) OVER (ORDER BY model_score ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum_pos,
+					SUM(neg_cnt) OVER (ORDER BY model_score ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum_neg
 				FROM per_score
 			)
-			SELECT MAX(ABS(CAST(c.cum_pos AS DOUBLE) / t.n_pos - CAST(c.cum_neg AS DOUBLE) / t.n_neg))
+			SELECT CASE
+				WHEN COUNT(*) > 0 THEN MAX(ABS({d.cast_float('c.cum_pos')} / t.n_pos - {d.cast_float('c.cum_neg')} / t.n_neg))
+				ELSE NULL
+			END
 			FROM cdfs c CROSS JOIN totals t
 			WHERE t.n_pos > 0 AND t.n_neg > 0
-		""").fetchone()
-		ks_stat = round(float(ks_row[0]), 4) if ks_row and ks_row[0] is not None else None
+		""")
+		ks_raw = _opt_float(ks_row[0]) if ks_row else None
+		ks_stat = round(ks_raw, 4) if ks_raw is not None else None
 
 		return equal_width, {"equal_width": equal_width, "equal_count": equal_count}, {
 			"brier_score": brier_score,
@@ -1036,26 +725,30 @@ class DuckDBInsightEngine:
 
 	def _compute_lift_gain_curve(self) -> list[dict[str, Any]]:
 		"""Computes Top-K Cumulative Gain & Lift curve across standard population percentiles."""
-		totals = self.conn.execute("""
+		totals = self.session.fetch_one("""
 			SELECT
 				COUNT(*) AS total_tx,
 				COALESCE(SUM(CASE WHEN effective_label = 1 THEN 1 ELSE 0 END), 0) AS total_fraud_cnt,
 				COALESCE(SUM(CASE WHEN effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS total_fraud_amt
 			FROM v_transactions
-		""").fetchone()
-		total_tx = int(totals[0] or 0)
-		total_fraud_cnt = int(totals[1] or 0)
-		total_fraud_amt = float(totals[2] or 0.0)
+		""") or (0, 0, 0.0)
+		total_tx = _safe_int(totals[0])
+		total_fraud_cnt = _safe_int(totals[1])
+		total_fraud_amt = _safe_float(totals[2])
 		if total_tx == 0:
 			return []
 
-		ranked_rows = self.conn.execute("""
-			SELECT
-				ROW_NUMBER() OVER (ORDER BY model_score DESC, event_id ASC) AS rn,
-				effective_label,
-				amount
-			FROM v_transactions
-		""").fetchall()
+		ranked_rows = self.session.fetch_all("""
+			SELECT rn, effective_label, amount
+			FROM (
+				SELECT
+					ROW_NUMBER() OVER (ORDER BY model_score DESC, event_id ASC) AS rn,
+					effective_label,
+					amount
+				FROM v_transactions
+			) AS ranked
+			ORDER BY rn ASC
+		""")
 
 		milestones = [(pct, min(total_tx, max(1, math.ceil(total_tx * pct / 100.0)))) for pct in TOP_K_MILESTONES]
 		curve: list[dict[str, Any]] = []
@@ -1065,12 +758,14 @@ class DuckDBInsightEngine:
 		m_idx = 0
 
 		for rn, eff_lbl, amt in ranked_rows:
-			if int(eff_lbl) == 1:
+			lbl_i = _safe_int(eff_lbl, -1)
+			if lbl_i == 1:
 				cum_tp += 1
-				cum_tp_amt += float(amt or 0.0)
-			elif int(eff_lbl) == 0:
+				cum_tp_amt += _safe_float(amt)
+			elif lbl_i == 0:
 				cum_fp += 1
-			while m_idx < len(milestones) and int(rn) == milestones[m_idx][1]:
+			rn_i = _safe_int(rn)
+			while m_idx < len(milestones) and rn_i == milestones[m_idx][1]:
 				pct, k_cnt = milestones[m_idx]
 				gain_cnt = round(cum_tp / total_fraud_cnt, 4) if total_fraud_cnt > 0 else 0.0
 				gain_amt = round(cum_tp_amt / total_fraud_amt, 4) if total_fraud_amt > 0 else 0.0
@@ -1093,7 +788,9 @@ class DuckDBInsightEngine:
 
 	def _compute_score_drift_psi(self) -> dict[str, Any]:
 		"""Computes 10-bin Population Stability Index (PSI) between chronological first half and second half."""
-		total_tx = int(self.conn.execute("SELECT COUNT(*) FROM v_transactions").fetchone()[0] or 0)
+		d = self.dialect
+		tot_row = self.session.fetch_one("SELECT COUNT(*) FROM v_transactions")
+		total_tx = _safe_int(tot_row[0] if tot_row else 0)
 		base_target = total_tx // 2
 		cur_target = total_tx - base_target
 		if total_tx < 20 or base_target < 10 or cur_target < 10:
@@ -1105,19 +802,25 @@ class DuckDBInsightEngine:
 				"bins": [],
 			}
 
-		bin_rows = self.conn.execute(f"""
+		ts_fallback = d.safe_cast_timestamp("job_created_at")
+		bin_floor = d.cast_int("FLOOR(model_score * 10.0)")
+		bin_rows = self.session.fetch_all(f"""
 			WITH ordered AS (
 				SELECT
 					model_score,
 					ROW_NUMBER() OVER (
-						ORDER BY COALESCE(tx_timestamp, TRY_CAST(job_created_at AS TIMESTAMP)) ASC, event_id ASC
+						ORDER BY COALESCE(tx_timestamp, {ts_fallback}) ASC, event_id ASC
 					) AS rn
 				FROM v_transactions
 			),
 			split AS (
 				SELECT
-					CASE WHEN rn <= {base_target} THEN 'BASE' ELSE 'CUR' END AS period,
-					LEAST(9, GREATEST(0, CAST(FLOOR(model_score * 10.0) AS INTEGER))) AS bin_idx
+					CASE WHEN rn <= :base_target THEN 'BASE' ELSE 'CUR' END AS period,
+					CASE
+						WHEN model_score < 0.0 THEN 0
+						WHEN model_score >= 1.0 THEN 9
+						ELSE {bin_floor}
+					END AS bin_idx
 				FROM ordered
 			)
 			SELECT
@@ -1127,8 +830,8 @@ class DuckDBInsightEngine:
 			FROM split
 			GROUP BY bin_idx
 			ORDER BY bin_idx ASC
-		""").fetchall()
-		by_idx = {int(r[0]): (int(r[1] or 0), int(r[2] or 0)) for r in bin_rows}
+		""", {"base_target": base_target})
+		by_idx = {_safe_int(r[0]): (_safe_int(r[1]), _safe_int(r[2])) for r in bin_rows}
 
 		share_floor = 0.0001
 		total_psi = 0.0
@@ -1212,63 +915,60 @@ class DuckDBInsightEngine:
 
 	def _compute_dual_threshold_simulator(self) -> dict[str, Any]:
 		"""Computes 19-point curves and optimization recommendations for both Hybrid and Model-only dual thresholds."""
-		totals_row = self.conn.execute("""
+		totals_row = self.session.fetch_one("""
 			SELECT
 				COUNT(*) AS gross_count,
 				COALESCE(SUM(CASE WHEN effective_label = 1 THEN 1 ELSE 0 END), 0) AS total_fraud,
 				COALESCE(SUM(CASE WHEN effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS total_fraud_amt,
 				COALESCE(SUM(CASE WHEN is_flagged = 1 AND effective_label = 0 THEN 1 ELSE 0 END), 0) AS baseline_fp
 			FROM v_transactions
-		""").fetchone()
-		gross_count = int(totals_row[0] or 0)
-		total_known_fraud = int(totals_row[1] or 0)
-		total_known_fraud_amt = round(float(totals_row[2] or 0.0), 2)
-		baseline_fp = int(totals_row[3] or 0)
+		""") or (0, 0, 0.0, 0)
+		gross_count = _safe_int(totals_row[0])
+		total_known_fraud = _safe_int(totals_row[1])
+		total_known_fraud_amt = round(_safe_float(totals_row[2]), 2)
+		baseline_fp = _safe_int(totals_row[3])
 
 		curve: list[dict[str, Any]] = []
 		for step_int in range(5, 100, 5):
 			thresh = round(step_int / 100.0, 2)
-			sim_row = self.conn.execute("""
+			sim_row = self.session.fetch_one("""
 				SELECT
-					-- Model-only flagged (score >= t)
-					COALESCE(SUM(CASE WHEN model_score >= ? THEN 1 ELSE 0 END), 0) AS mo_flg_cnt,
-					COALESCE(SUM(CASE WHEN model_score >= ? AND effective_label = 1 THEN 1 ELSE 0 END), 0) AS mo_flg_tp,
-					COALESCE(SUM(CASE WHEN model_score >= ? AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS mo_flg_tp_amt,
-					COALESCE(SUM(CASE WHEN model_score >= ? AND effective_label = 0 THEN 1 ELSE 0 END), 0) AS mo_flg_fp,
-					COALESCE(SUM(CASE WHEN model_score >= ? AND effective_label = 0 THEN amount ELSE 0.0 END), 0.0) AS mo_flg_fp_amt,
-					-- Hybrid flagged (score >= t OR rule hit)
-					COALESCE(SUM(CASE WHEN model_score >= ? OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT') THEN 1 ELSE 0 END), 0) AS hy_flg_cnt,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 1 THEN 1 ELSE 0 END), 0) AS hy_flg_tp,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS hy_flg_tp_amt,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 0 THEN 1 ELSE 0 END), 0) AS hy_flg_fp,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 0 THEN amount ELSE 0.0 END), 0.0) AS hy_flg_fp_amt,
-					-- Hybrid reject (score >= t OR rule_action = 'REJECT')
-					COALESCE(SUM(CASE WHEN model_score >= ? OR rule_action = 'REJECT' THEN 1 ELSE 0 END), 0) AS hy_rej_cnt,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR rule_action = 'REJECT') AND effective_label = 1 THEN 1 ELSE 0 END), 0) AS hy_rej_tp,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR rule_action = 'REJECT') AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS hy_rej_tp_amt,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR rule_action = 'REJECT') AND effective_label = 0 THEN 1 ELSE 0 END), 0) AS hy_rej_fp,
-					COALESCE(SUM(CASE WHEN (model_score >= ? OR rule_action = 'REJECT') AND effective_label = 0 THEN amount ELSE 0.0 END), 0.0) AS hy_rej_fp_amt
+					COALESCE(SUM(CASE WHEN model_score >= :thresh THEN 1 ELSE 0 END), 0) AS mo_flg_cnt,
+					COALESCE(SUM(CASE WHEN model_score >= :thresh AND effective_label = 1 THEN 1 ELSE 0 END), 0) AS mo_flg_tp,
+					COALESCE(SUM(CASE WHEN model_score >= :thresh AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS mo_flg_tp_amt,
+					COALESCE(SUM(CASE WHEN model_score >= :thresh AND effective_label = 0 THEN 1 ELSE 0 END), 0) AS mo_flg_fp,
+					COALESCE(SUM(CASE WHEN model_score >= :thresh AND effective_label = 0 THEN amount ELSE 0.0 END), 0.0) AS mo_flg_fp_amt,
+					COALESCE(SUM(CASE WHEN model_score >= :thresh OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT') THEN 1 ELSE 0 END), 0) AS hy_flg_cnt,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 1 THEN 1 ELSE 0 END), 0) AS hy_flg_tp,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS hy_flg_tp_amt,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 0 THEN 1 ELSE 0 END), 0) AS hy_flg_fp,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR has_rule_hit = 1 OR rule_action IN ('REVIEW', 'REJECT')) AND effective_label = 0 THEN amount ELSE 0.0 END), 0.0) AS hy_flg_fp_amt,
+					COALESCE(SUM(CASE WHEN model_score >= :thresh OR rule_action = 'REJECT' THEN 1 ELSE 0 END), 0) AS hy_rej_cnt,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR rule_action = 'REJECT') AND effective_label = 1 THEN 1 ELSE 0 END), 0) AS hy_rej_tp,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR rule_action = 'REJECT') AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS hy_rej_tp_amt,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR rule_action = 'REJECT') AND effective_label = 0 THEN 1 ELSE 0 END), 0) AS hy_rej_fp,
+					COALESCE(SUM(CASE WHEN (model_score >= :thresh OR rule_action = 'REJECT') AND effective_label = 0 THEN amount ELSE 0.0 END), 0.0) AS hy_rej_fp_amt
 				FROM v_transactions
-			""", [thresh] * 15).fetchone()
+			""", {"thresh": thresh}) or (0,) * 15
 
-			mo_cnt = int(sim_row[0] or 0)
-			mo_tp = int(sim_row[1] or 0)
-			mo_tp_amt = round(float(sim_row[2] or 0.0), 2)
-			mo_fp = int(sim_row[3] or 0)
-			mo_fp_amt = round(float(sim_row[4] or 0.0), 2)
+			mo_cnt = _safe_int(sim_row[0])
+			mo_tp = _safe_int(sim_row[1])
+			mo_tp_amt = round(_safe_float(sim_row[2]), 2)
+			mo_fp = _safe_int(sim_row[3])
+			mo_fp_amt = round(_safe_float(sim_row[4]), 2)
 			mo_eval = mo_tp + mo_fp
 
-			hy_cnt = int(sim_row[5] or 0)
-			hy_tp = int(sim_row[6] or 0)
-			hy_tp_amt = round(float(sim_row[7] or 0.0), 2)
-			hy_fp = int(sim_row[8] or 0)
-			hy_fp_amt = round(float(sim_row[9] or 0.0), 2)
+			hy_cnt = _safe_int(sim_row[5])
+			hy_tp = _safe_int(sim_row[6])
+			hy_tp_amt = round(_safe_float(sim_row[7]), 2)
+			hy_fp = _safe_int(sim_row[8])
+			hy_fp_amt = round(_safe_float(sim_row[9]), 2)
 
-			hy_rej_cnt = int(sim_row[10] or 0)
-			hy_rej_tp = int(sim_row[11] or 0)
-			hy_rej_tp_amt = round(float(sim_row[12] or 0.0), 2)
-			hy_rej_fp = int(sim_row[13] or 0)
-			hy_rej_fp_amt = round(float(sim_row[14] or 0.0), 2)
+			hy_rej_cnt = _safe_int(sim_row[10])
+			hy_rej_tp = _safe_int(sim_row[11])
+			hy_rej_tp_amt = round(_safe_float(sim_row[12]), 2)
+			hy_rej_fp = _safe_int(sim_row[13])
+			hy_rej_fp_amt = round(_safe_float(sim_row[14]), 2)
 
 			curve.append({
 				"threshold": thresh,
@@ -1338,7 +1038,8 @@ class DuckDBInsightEngine:
 
 	def _compute_model_comparison(self, full_ground_truth: bool) -> list[dict[str, Any]]:
 		"""Summarizes per-model_version effectiveness metrics with resolved model labels."""
-		rows = self.conn.execute("""
+		d = self.dialect
+		rows = self.session.fetch_all("""
 			SELECT
 				NULLIF(TRIM(model_version_id), '') AS mv_id,
 				COUNT(*) AS tx_count,
@@ -1348,11 +1049,11 @@ class DuckDBInsightEngine:
 				COALESCE(SUM(CASE WHEN is_flagged = 0 AND effective_label = 1 THEN 1 ELSE 0 END), 0) AS fn_cnt,
 				COALESCE(SUM(CASE WHEN is_flagged = 1 AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS tp_amt,
 				COALESCE(SUM(CASE WHEN is_flagged = 0 AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS fn_amt,
-				AVG(CASE WHEN effective_label IN (0, 1) THEN POWER(model_score - effective_label, 2) ELSE NULL END) AS brier
+				AVG(CASE WHEN effective_label IN (0, 1) THEN (model_score - effective_label) * (model_score - effective_label) ELSE NULL END) AS brier
 			FROM v_transactions
 			GROUP BY mv_id
 			ORDER BY tx_count DESC
-		""").fetchall()
+		""")
 
 		out: list[dict[str, Any]] = []
 		for mv_id, tx_cnt, flg_cnt, tp_cnt, fp_cnt, fn_cnt, tp_amt, fn_amt, brier in rows:
@@ -1362,50 +1063,56 @@ class DuckDBInsightEngine:
 			if not mv_key:
 				continue
 			meta = self.model_labels.get(mv_key, {})
-			tp_i = int(tp_cnt or 0)
-			fp_i = int(fp_cnt or 0)
+			tp_i = _safe_int(tp_cnt)
+			fp_i = _safe_int(fp_cnt)
 			eval_i = tp_i + fp_i
-			tot_f_amt = float(tp_amt or 0.0) + float(fn_amt or 0.0)
-			ks_row = self.conn.execute("""
+			tot_f_amt = _safe_float(tp_amt) + _safe_float(fn_amt)
+			ks_row = self.session.fetch_one(f"""
 				WITH per_score AS (
 					SELECT model_score,
 						SUM(CASE WHEN effective_label = 1 THEN 1 ELSE 0 END) AS pos_cnt,
 						SUM(CASE WHEN effective_label = 0 THEN 1 ELSE 0 END) AS neg_cnt
 					FROM v_transactions
-					WHERE model_version_id = ? AND effective_label IN (0, 1)
+					WHERE model_version_id = :mv_key AND effective_label IN (0, 1)
 					GROUP BY model_score
 				),
 				totals AS (SELECT SUM(pos_cnt) AS n_pos, SUM(neg_cnt) AS n_neg FROM per_score),
 				cdfs AS (
 					SELECT
-						SUM(pos_cnt) OVER (ORDER BY model_score ASC ROWS UNBOUNDED PRECEDING) AS cum_pos,
-						SUM(neg_cnt) OVER (ORDER BY model_score ASC ROWS UNBOUNDED PRECEDING) AS cum_neg
+						SUM(pos_cnt) OVER (ORDER BY model_score ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum_pos,
+						SUM(neg_cnt) OVER (ORDER BY model_score ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cum_neg
 					FROM per_score
 				)
-				SELECT MAX(ABS(CAST(c.cum_pos AS DOUBLE) / t.n_pos - CAST(c.cum_neg AS DOUBLE) / t.n_neg))
+				SELECT CASE
+					WHEN COUNT(*) > 0 THEN MAX(ABS({d.cast_float('c.cum_pos')} / t.n_pos - {d.cast_float('c.cum_neg')} / t.n_neg))
+					ELSE NULL
+				END
 				FROM cdfs c CROSS JOIN totals t
 				WHERE t.n_pos > 0 AND t.n_neg > 0
-			""", [mv_key]).fetchone()
+			""", {"mv_key": mv_key})
+			brier_val = _opt_float(brier)
+			ks_val = _opt_float(ks_row[0]) if ks_row else None
 			out.append({
 				"model_version_id": mv_key,
 				"model_name": meta.get("model_name") or f"Model-{mv_key[:8]}",
 				"semver": meta.get("semver") or "",
 				"display_label": meta.get("display_label") or f"Model-{mv_key[:8]}",
-				"tx_count": int(tx_cnt or 0),
-				"flagged_count": int(flg_cnt or 0),
+				"tx_count": _safe_int(tx_cnt),
+				"flagged_count": _safe_int(flg_cnt),
 				"verified_tp": tp_i,
 				"verified_fp": fp_i,
-				"verified_fn": int(fn_cnt or 0) if full_ground_truth else None,
+				"verified_fn": _safe_int(fn_cnt) if full_ground_truth else None,
 				"verified_precision": round(tp_i / eval_i, 4) if eval_i > 0 else None,
-				"vdr": round(float(tp_amt or 0.0) / tot_f_amt, 4) if (full_ground_truth and tot_f_amt > 0) else None,
-				"brier_score": round(float(brier), 4) if brier is not None else None,
-				"ks_statistic": round(float(ks_row[0]), 4) if (ks_row and ks_row[0] is not None) else None,
+				"vdr": round(_safe_float(tp_amt) / tot_f_amt, 4) if (full_ground_truth and tot_f_amt > 0) else None,
+				"brier_score": round(brier_val, 4) if brier_val is not None else None,
+				"ks_statistic": round(ks_val, 4) if ks_val is not None else None,
 			})
 		return out
 
 	def compute_effectiveness_analysis(self) -> dict[str, Any]:
 		"""Computes SUC-23: AI vs Rule Attribution, Rule Leaderboard with Unique Catch & FP/FN samples, Calibration, Lift/KS, PSI & Dual-Threshold Simulator."""
-		attr_row = self.conn.execute("""
+		d = self.dialect
+		attr_row = self.session.fetch_one("""
 			SELECT
 				COUNT(*) AS total_caught,
 				COALESCE(SUM(amount), 0.0) AS total_caught_amount,
@@ -1417,16 +1124,16 @@ class DuckDBInsightEngine:
 				COALESCE(SUM(CASE WHEN has_ai_hit = 1 AND has_rule_hit = 1 THEN amount ELSE 0.0 END), 0.0) AS overlap_amount
 			FROM v_transactions
 			WHERE is_flagged = 1 AND effective_label = 1
-		""").fetchone()
+		""") or (0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0)
 
-		total_caught = int(attr_row[0] or 0)
-		total_caught_amt = round(float(attr_row[1] or 0.0), 2)
-		ai_only_cnt = int(attr_row[2] or 0)
-		ai_only_amt = round(float(attr_row[3] or 0.0), 2)
-		rule_only_cnt = int(attr_row[4] or 0)
-		rule_only_amt = round(float(attr_row[5] or 0.0), 2)
-		overlap_cnt = int(attr_row[6] or 0)
-		overlap_amt = round(float(attr_row[7] or 0.0), 2)
+		total_caught = _safe_int(attr_row[0])
+		total_caught_amt = round(_safe_float(attr_row[1]), 2)
+		ai_only_cnt = _safe_int(attr_row[2])
+		ai_only_amt = round(_safe_float(attr_row[3]), 2)
+		rule_only_cnt = _safe_int(attr_row[4])
+		rule_only_amt = round(_safe_float(attr_row[5]), 2)
+		overlap_cnt = _safe_int(attr_row[6])
+		overlap_amt = round(_safe_float(attr_row[7]), 2)
 
 		attribution = {
 			"total_caught_fraud_count": total_caught,
@@ -1462,16 +1169,16 @@ class DuckDBInsightEngine:
 			],
 		}
 
-		counts_row = self.conn.execute("""
+		counts_row = self.session.fetch_one("""
 			SELECT
 				COUNT(*),
 				COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0),
 				COALESCE(SUM(CASE WHEN is_flagged = 0 AND effective_label IN (0, 1) THEN 1 ELSE 0 END), 0)
 			FROM v_transactions
-		""").fetchone()
-		gross_count = int(counts_row[0] or 0)
-		flagged_count = int(counts_row[1] or 0)
-		unflagged_known_count = int(counts_row[2] or 0)
+		""") or (0, 0, 0)
+		gross_count = _safe_int(counts_row[0])
+		flagged_count = _safe_int(counts_row[1])
+		unflagged_known_count = _safe_int(counts_row[2])
 		full_ground_truth = self._has_full_ground_truth(gross_count, flagged_count, unflagged_known_count)
 
 		rule_catalog: dict[str, dict[str, Any]] = {}
@@ -1518,7 +1225,8 @@ class DuckDBInsightEngine:
 						"unique_catch_amount": 0.0,
 					}
 
-		hit_rows = self.conn.execute("""
+		unnest_hits = d.unnest_rule_codes_subquery("v_transactions", ("amount", "effective_label", "rule_action"))
+		hit_rows = self.session.fetch_all(f"""
 			SELECT
 				code,
 				COUNT(*) AS hits,
@@ -1527,18 +1235,16 @@ class DuckDBInsightEngine:
 				SUM(CASE WHEN effective_label NOT IN (0, 1) THEN 1 ELSE 0 END) AS pending,
 				SUM(CASE WHEN effective_label = 1 THEN amount ELSE 0.0 END) AS tp_amount,
 				SUM(CASE WHEN effective_label = 0 THEN amount ELSE 0.0 END) AS fp_amount,
-				ANY_VALUE(rule_action) AS rule_action
-			FROM (
-				SELECT unnest(from_json(rule_codes_json, '["VARCHAR"]')) AS code, amount, effective_label, rule_action
-				FROM v_transactions
-			)
+				MAX(rule_action) AS rule_action
+			FROM {unnest_hits} AS u
 			GROUP BY code
-		""").fetchall()
+		""")
 		for code, hits, tp, fp, pending, tp_amount, fp_amount, rule_action in hit_rows:
-			entry = rule_catalog.setdefault(code, {
+			code_str = str(code)
+			entry = rule_catalog.setdefault(code_str, {
 				"rule_id": "",
-				"rule_code": code,
-				"rule_name": code,
+				"rule_code": code_str,
+				"rule_name": code_str,
 				"status": "ACTIVE",
 				"action": str(rule_action or "REVIEW"),
 				"version_number": 1,
@@ -1552,48 +1258,57 @@ class DuckDBInsightEngine:
 				"unique_catch_count": 0,
 				"unique_catch_amount": 0.0,
 			})
-			entry["total_hits"] += int(hits)
-			entry["verified_cases"] += int(tp) + int(fp)
-			entry["verified_tp"] += int(tp)
-			entry["verified_fp"] += int(fp)
-			entry["pending_cases"] += int(pending)
-			entry["fraud_value_caught"] = round(entry["fraud_value_caught"] + float(tp_amount or 0.0), 2)
-			entry["false_positive_value"] = round(entry["false_positive_value"] + float(fp_amount or 0.0), 2)
+			tp_i = _safe_int(tp)
+			fp_i = _safe_int(fp)
+			entry["total_hits"] += _safe_int(hits)
+			entry["verified_cases"] += tp_i + fp_i
+			entry["verified_tp"] += tp_i
+			entry["verified_fp"] += fp_i
+			entry["pending_cases"] += _safe_int(pending)
+			entry["fraud_value_caught"] = round(entry["fraud_value_caught"] + _safe_float(tp_amount), 2)
+			entry["false_positive_value"] = round(entry["false_positive_value"] + _safe_float(fp_amount), 2)
 
-		uniq_rows = self.conn.execute("""
+		uniq_rows = self.session.fetch_all(f"""
 			SELECT
-				list_extract(from_json(rule_codes_json, '["VARCHAR"]'), 1) AS code,
+				{d.array_first('rule_codes')} AS code,
 				COUNT(*) AS uniq_cnt,
 				COALESCE(SUM(amount), 0.0) AS uniq_amt
 			FROM v_transactions
 			WHERE is_flagged = 1
 			  AND effective_label = 1
 			  AND has_ai_hit = 0
-			  AND len(from_json(rule_codes_json, '["VARCHAR"]')) = 1
+			  AND {d.array_length('rule_codes')} = 1
 			GROUP BY code
-		""").fetchall()
+		""")
 		for code, u_cnt, u_amt in uniq_rows:
-			if code in rule_catalog:
-				rule_catalog[code]["unique_catch_count"] = int(u_cnt or 0)
-				rule_catalog[code]["unique_catch_amount"] = round(float(u_amt or 0.0), 2)
+			code_str = str(code)
+			if code_str in rule_catalog:
+				rule_catalog[code_str]["unique_catch_count"] = _safe_int(u_cnt)
+				rule_catalog[code_str]["unique_catch_amount"] = round(_safe_float(u_amt), 2)
 
-		fp_sample_rows = self.conn.execute("""
-			SELECT code, event_id, user_id, amount, model_score, final_action, CAST(tx_timestamp AS VARCHAR), case_id
+		unnest_fp = d.unnest_rule_codes_subquery(
+			"v_transactions",
+			("event_id", "user_id", "amount", "model_score", "final_action", "tx_timestamp", "case_id"),
+			where="is_flagged = 1 AND effective_label = 0",
+		)
+		fp_sample_rows = self.session.fetch_all(f"""
+			SELECT code, event_id, user_id, amount, model_score, final_action, {d.cast_str('tx_timestamp')}, case_id
 			FROM (
-				SELECT unnest(from_json(rule_codes_json, '["VARCHAR"]')) AS code,
-					event_id, user_id, amount, model_score, final_action, tx_timestamp, case_id
-				FROM v_transactions
-				WHERE is_flagged = 1 AND effective_label = 0
-			)
-			QUALIFY row_number() OVER (PARTITION BY code ORDER BY amount DESC, event_id ASC) <= 5
-		""").fetchall()
+				SELECT
+					code, event_id, user_id, amount, model_score, final_action, tx_timestamp, case_id,
+					ROW_NUMBER() OVER (PARTITION BY code ORDER BY amount DESC, event_id ASC) AS _rn
+				FROM {unnest_fp} AS u
+			) AS ranked_fp
+			WHERE _rn <= 5
+			ORDER BY code ASC, _rn ASC
+		""")
 		fp_samples_by_code: dict[str, list[dict[str, Any]]] = {}
 		for code, ev_id, u_id, amt, m_score, f_act, tx_ts, c_id in fp_sample_rows:
 			fp_samples_by_code.setdefault(str(code), []).append({
 				"event_id": str(ev_id),
 				"user_id": str(u_id),
-				"amount": round(float(amt or 0.0), 2),
-				"model_score": round(float(m_score or 0.0), 4),
+				"amount": round(_safe_float(amt), 2),
+				"model_score": round(_safe_float(m_score), 4),
 				"final_action": str(f_act),
 				"tx_timestamp": str(tx_ts) if tx_ts else None,
 				"case_id": str(c_id) if c_id else None,
@@ -1632,19 +1347,19 @@ class DuckDBInsightEngine:
 
 		fn_samples: list[dict[str, Any]] = []
 		if full_ground_truth:
-			fn_rows = self.conn.execute("""
-				SELECT event_id, user_id, amount, model_score, final_action, CAST(tx_timestamp AS VARCHAR), case_id
+			fn_rows = self.session.fetch_all(f"""
+				SELECT event_id, user_id, amount, model_score, final_action, {d.cast_str('tx_timestamp')}, case_id
 				FROM v_transactions
 				WHERE is_flagged = 0 AND effective_label = 1
 				ORDER BY amount DESC, event_id ASC
 				LIMIT 5
-			""").fetchall()
+			""")
 			fn_samples = [
 				{
 					"event_id": str(ev_id),
 					"user_id": str(u_id),
-					"amount": round(float(amt or 0.0), 2),
-					"model_score": round(float(m_score or 0.0), 4),
+					"amount": round(_safe_float(amt), 2),
+					"model_score": round(_safe_float(m_score), 4),
 					"final_action": str(f_act),
 					"tx_timestamp": str(tx_ts) if tx_ts else None,
 					"case_id": str(c_id) if c_id else None,
@@ -1686,16 +1401,16 @@ class DuckDBInsightEngine:
 		overall_fraud_rate: Optional[float],
 		full_ground_truth: bool,
 	) -> dict[str, Any]:
-		tot_c = int(row[0] or 0)
-		flg_c = int(row[1] or 0)
-		tp_c = int(row[2] or 0)
-		fp_c = int(row[3] or 0)
-		fn_c = int(row[4] or 0)
-		tn_c = int(row[5] or 0)
-		tot_amt = round(float(row[6] or 0.0), 2)
-		rsk_amt = round(float(row[7] or 0.0), 2)
-		tp_amt = round(float(row[8] or 0.0), 2)
-		fn_amt = round(float(row[9] or 0.0), 2)
+		tot_c = _safe_int(row[0])
+		flg_c = _safe_int(row[1])
+		tp_c = _safe_int(row[2])
+		fp_c = _safe_int(row[3])
+		fn_c = _safe_int(row[4])
+		tn_c = _safe_int(row[5])
+		tot_amt = round(_safe_float(row[6]), 2)
+		rsk_amt = round(_safe_float(row[7]), 2)
+		tp_amt = round(_safe_float(row[8]), 2)
+		fn_amt = round(_safe_float(row[9]), 2)
 
 		eval_flagged = tp_c + fp_c
 		verified_sample_cnt = tp_c + fp_c + fn_c + tn_c
@@ -1727,23 +1442,27 @@ class DuckDBInsightEngine:
 		}
 
 	def _compute_segment_analytics(self, full_ground_truth: bool) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-		"""Computes 6-dimension Segment Alert Hit-Rate Matrix (Amount + 5 ProjectWarehouse entity columns)."""
-		overall_row = self.conn.execute("""
+		"""Computes 6-dimension Segment Alert Hit-Rate Matrix (Amount + 5 entity columns)."""
+		overall_row = self.session.fetch_one("""
 			SELECT
 				COUNT(*),
 				COALESCE(SUM(CASE WHEN effective_label = 1 THEN 1 ELSE 0 END), 0)
 			FROM v_transactions
-		""").fetchone()
-		overall_tot = int(overall_row[0] or 0)
-		overall_frd = int(overall_row[1] or 0)
+		""") or (0, 0)
+		overall_tot = _safe_int(overall_row[0])
+		overall_frd = _safe_int(overall_row[1])
 		overall_fraud_rate = (overall_frd / overall_tot) if (full_ground_truth and overall_tot > 0) else None
 
 		amount_brackets: list[dict[str, Any]] = []
 		amount_segment_items: list[dict[str, Any]] = []
 		for bracket_id, label, low, high in AMOUNT_BRACKET_SPECS:
-			where_clause = "amount >= ?" if math.isinf(high) else "amount >= ? AND amount < ?"
-			params = [low] if math.isinf(high) else [low, high]
-			b_row = self.conn.execute(f"""
+			if math.isinf(high):
+				where_clause = "amount >= :low"
+				params: dict[str, Any] = {"low": low}
+			else:
+				where_clause = "amount >= :low AND amount < :high"
+				params = {"low": low, "high": high}
+			b_row = self.session.fetch_one(f"""
 				SELECT
 					COUNT(*) AS total_count,
 					COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0) AS flagged_count,
@@ -1757,7 +1476,7 @@ class DuckDBInsightEngine:
 					COALESCE(SUM(CASE WHEN is_flagged = 0 AND effective_label = 1 THEN amount ELSE 0.0 END), 0.0) AS fn_amount
 				FROM v_transactions
 				WHERE {where_clause}
-			""", params).fetchone()
+			""", params) or (0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0)
 			seg_item = self._compute_segment_row_metrics(bracket_id, label, b_row, overall_fraud_rate, full_ground_truth)
 			amount_segment_items.append(seg_item)
 			amount_brackets.append({
@@ -1782,7 +1501,8 @@ class DuckDBInsightEngine:
 			}
 		}
 		for col in ("merchant_category", "merchant_id", "device_id", "ip_address", "card_id"):
-			non_null = int(self.conn.execute(f"SELECT COUNT(*) FROM v_transactions WHERE {col} IS NOT NULL").fetchone()[0] or 0)
+			nn_row = self.session.fetch_one(f"SELECT COUNT(*) FROM v_transactions WHERE {col} IS NOT NULL")
+			non_null = _safe_int(nn_row[0] if nn_row else 0)
 			if non_null == 0:
 				segment_analytics[col] = {
 					"dimension": col,
@@ -1791,7 +1511,7 @@ class DuckDBInsightEngine:
 					"items": [],
 				}
 				continue
-			seg_rows = self.conn.execute(f"""
+			seg_rows = self.session.fetch_all(f"""
 				SELECT
 					{col} AS seg_val,
 					COUNT(*) AS total_count,
@@ -1809,7 +1529,7 @@ class DuckDBInsightEngine:
 				GROUP BY {col}
 				ORDER BY flagged_count DESC, total_count DESC, seg_val ASC
 				LIMIT 20
-			""").fetchall()
+			""")
 			items = [
 				self._compute_segment_row_metrics(str(r[0]), str(r[0]), r[1:], overall_fraud_rate, full_ground_truth)
 				for r in seg_rows
@@ -1835,7 +1555,7 @@ class DuckDBInsightEngine:
 		for c in fraud_cases:
 			code = c.resolution_reason if c.resolution_reason in typology_counts else "OTHER_FRAUD"
 			typology_counts[code]["case_count"] += 1
-			typology_counts[code]["total_amount"] = round(typology_counts[code]["total_amount"] + float(c.amount), 2)
+			typology_counts[code]["total_amount"] = round(typology_counts[code]["total_amount"] + _safe_float(c.amount), 2)
 
 		total_fraud_cases = len(fraud_cases)
 		typology_breakdown = [
@@ -1853,7 +1573,7 @@ class DuckDBInsightEngine:
 		for c in legit_cases:
 			code = c.resolution_reason if c.resolution_reason in fp_counts else "OTHER_LEGITIMATE"
 			fp_counts[code]["case_count"] += 1
-			fp_counts[code]["total_amount"] = round(fp_counts[code]["total_amount"] + float(c.amount), 2)
+			fp_counts[code]["total_amount"] = round(fp_counts[code]["total_amount"] + _safe_float(c.amount), 2)
 
 		total_legit_cases = len(legit_cases)
 		fp_reason_breakdown = [
@@ -1864,21 +1584,21 @@ class DuckDBInsightEngine:
 			for item in sorted(fp_counts.values(), key=lambda x: (-x["case_count"], -x["total_amount"]))
 		]
 
-		counts_row = self.conn.execute("""
+		counts_row = self.session.fetch_one("""
 			SELECT
 				COUNT(*),
 				COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0),
 				COALESCE(SUM(CASE WHEN is_flagged = 0 AND effective_label IN (0, 1) THEN 1 ELSE 0 END), 0)
 			FROM v_transactions
-		""").fetchone()
+		""") or (0, 0, 0)
 		full_ground_truth = self._has_full_ground_truth(
-			int(counts_row[0] or 0),
-			int(counts_row[1] or 0),
-			int(counts_row[2] or 0),
+			_safe_int(counts_row[0]),
+			_safe_int(counts_row[1]),
+			_safe_int(counts_row[2]),
 		)
 
-		# Frame 2: Temporal Fraud Distribution (24 hours: 00h -> 23h) with strict separation of confirmed_fraud_rate vs flagged_rate
-		hour_rows = self.conn.execute("""
+		# Frame 2: Temporal Fraud Distribution (24 hours: 00h -> 23h)
+		hour_rows = self.session.fetch_all("""
 			SELECT
 				hour_utc,
 				COUNT(*) AS total_tx,
@@ -1888,17 +1608,17 @@ class DuckDBInsightEngine:
 				COALESCE(SUM(CASE WHEN is_flagged = 1 THEN amount ELSE 0.0 END), 0.0) AS at_risk_amount
 			FROM v_transactions
 			GROUP BY hour_utc
-		""").fetchall()
-		hour_map = {int(r[0]): r for r in hour_rows if r[0] is not None and 0 <= int(r[0]) <= 23}
+		""")
+		hour_map = {_safe_int(r[0]): r for r in hour_rows if r[0] is not None and 0 <= _safe_int(r[0], -1) <= 23}
 
 		hourly_distribution: list[dict[str, Any]] = []
 		for h in range(24):
 			r = hour_map.get(h)
-			tot_tx = int(r[1] or 0) if r else 0
-			flg_tx = int(r[2] or 0) if r else 0
-			frd_tx = int(r[3] or 0) if r else 0
-			tot_amt = round(float(r[4] or 0.0), 2) if r else 0.0
-			rsk_amt = round(float(r[5] or 0.0), 2) if r else 0.0
+			tot_tx = _safe_int(r[1]) if r else 0
+			flg_tx = _safe_int(r[2]) if r else 0
+			frd_tx = _safe_int(r[3]) if r else 0
+			tot_amt = round(_safe_float(r[4]), 2) if r else 0.0
+			rsk_amt = round(_safe_float(r[5]), 2) if r else 0.0
 			confirmed_rate = round(frd_tx / max(1, tot_tx), 4) if tot_tx > 0 else 0.0
 			flagged_rate = round(flg_tx / max(1, tot_tx), 4) if tot_tx > 0 else 0.0
 			hourly_distribution.append({
@@ -1932,7 +1652,7 @@ class DuckDBInsightEngine:
 			if entry.status == "ACTIVE" and entry.entity_type.value == "USER_ID"
 		}
 
-		subj_rows = self.conn.execute("""
+		subj_rows = self.session.fetch_all("""
 			SELECT
 				user_id,
 				COUNT(*) AS total_tx_count,
@@ -1947,18 +1667,18 @@ class DuckDBInsightEngine:
 			HAVING COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0) > 0
 			ORDER BY confirmed_fraud_amount DESC, amount_at_risk DESC, flagged_tx_count DESC
 			LIMIT 10
-		""").fetchall()
+		""")
 
 		top_subjects = [
 			{
 				"user_id": str(r[0]),
-				"total_tx_count": int(r[1] or 0),
-				"flagged_tx_count": int(r[2] or 0),
-				"confirmed_fraud_count": int(r[3] or 0),
-				"false_positive_count": int(r[4] or 0),
-				"amount_at_risk": round(float(r[5] or 0.0), 2),
-				"confirmed_fraud_amount": round(float(r[6] or 0.0), 2),
-				"max_model_score": round(float(r[7] or 0.0), 4),
+				"total_tx_count": _safe_int(r[1]),
+				"flagged_tx_count": _safe_int(r[2]),
+				"confirmed_fraud_count": _safe_int(r[3]),
+				"false_positive_count": _safe_int(r[4]),
+				"amount_at_risk": round(_safe_float(r[5]), 2),
+				"confirmed_fraud_amount": round(_safe_float(r[6]), 2),
+				"max_model_score": round(_safe_float(r[7]), 4),
 				"is_blacklisted": str(r[0]) in active_bl_users,
 			}
 			for r in subj_rows
@@ -1988,14 +1708,19 @@ class DuckDBInsightEngine:
 		matched_flagged_count = 0
 		matched_amount = 0.0
 		predicates = []
-		params_wl: list[str] = []
+		params_wl: dict[str, Any] = {}
+		p_idx = 0
 		for col_name, values in bl_by_col.items():
 			if values:
-				placeholders = ", ".join("?" for _ in values)
-				predicates.append(f"{col_name} IN ({placeholders})")
-				params_wl.extend(sorted(values))
+				names: list[str] = []
+				for val in sorted(values):
+					pname = f"wl_{p_idx}"
+					p_idx += 1
+					names.append(f":{pname}")
+					params_wl[pname] = val
+				predicates.append(f"{col_name} IN ({', '.join(names)})")
 		if predicates:
-			wl_row = self.conn.execute(
+			wl_row = self.session.fetch_one(
 				f"""
 				SELECT
 					COUNT(*),
@@ -2005,10 +1730,10 @@ class DuckDBInsightEngine:
 				WHERE {" OR ".join(predicates)}
 				""",
 				params_wl,
-			).fetchone()
-			matched_tx_count = int(wl_row[0] or 0)
-			matched_flagged_count = int(wl_row[1] or 0)
-			matched_amount = round(float(wl_row[2] or 0.0), 2)
+			) or (0, 0, 0.0)
+			matched_tx_count = _safe_int(wl_row[0])
+			matched_flagged_count = _safe_int(wl_row[1])
+			matched_amount = round(_safe_float(wl_row[2]), 2)
 
 		watchlist_summary = {
 			"active_blacklist_count": len(active_bl),

@@ -163,12 +163,51 @@ const WORKBENCH_SAMPLE: Workbench = {
 	audit_logs: [],
 };
 
+const LADYBUG_ENGINE_STATUS = {
+	engine_id: 'ladybug',
+	display_name: 'LadybugDB (In-Memory)',
+	requires_sync: false,
+	available: true,
+	unavailable_reason: null,
+	graph_name: ':memory:',
+	sync_summary: {
+		total_completed_jobs: 1,
+		synced_jobs: 1,
+		pending_jobs: 0,
+		syncing_jobs: 0,
+		failed_jobs: 0,
+		last_synced_at: null,
+		total_nodes_synced: 0,
+		total_edges_synced: 0,
+	},
+};
+
+const AGE_ENGINE_STATUS = {
+	engine_id: 'apache_age',
+	display_name: 'PostgreSQL Apache AGE',
+	requires_sync: true,
+	available: true,
+	unavailable_reason: null,
+	graph_name: 'usfds_graph',
+	sync_summary: {
+		total_completed_jobs: 2,
+		synced_jobs: 1,
+		pending_jobs: 1,
+		syncing_jobs: 0,
+		failed_jobs: 0,
+		last_synced_at: '2026-11-30T10:00:00+00:00',
+		total_nodes_synced: 12,
+		total_edges_synced: 8,
+	},
+};
+
 describe('NetworkGraphExplorer & Investigation network integration (ISS-041 / SUC-19)', () => {
 	it('NetworkGraphExplorer: renders subgraph, expands node, inspects edge transactions, and runs bulk actions', async () => {
 		let capturedBlacklistBody: unknown = null;
 		let capturedIntakeBody: unknown = null;
 
 		server.use(
+			http.get(`${API}/v1/network/engine-status`, () => HttpResponse.json({ success: true, data: LADYBUG_ENGINE_STATUS })),
 			http.get(`${API}/v1/network/hubs`, () => HttpResponse.json({ success: true, data: HUBS_PAYLOAD })),
 			http.get(`${API}/v1/network/subgraph`, () => HttpResponse.json({ success: true, data: SUBGRAPH_PAYLOAD })),
 			http.post(`${API}/v1/network/expand`, () =>
@@ -352,6 +391,7 @@ describe('NetworkGraphExplorer & Investigation network integration (ISS-041 / SU
 	it('CaseWorkbenchView & InvestigationModule: integrates Network Graph tab and standalone /investigation/network route', async () => {
 		server.use(
 			http.get(`${API}/v1/cases/c-1/workbench`, () => HttpResponse.json({ success: true, data: WORKBENCH_SAMPLE })),
+			http.get(`${API}/v1/network/engine-status`, () => HttpResponse.json({ success: true, data: LADYBUG_ENGINE_STATUS })),
 			http.get(`${API}/v1/network/hubs`, () => HttpResponse.json({ success: true, data: HUBS_PAYLOAD })),
 			http.get(`${API}/v1/network/subgraph`, ({ request }) => {
 				const url = new URL(request.url);
@@ -399,6 +439,7 @@ describe('NetworkGraphExplorer & Investigation network integration (ISS-041 / SU
 
 	it('NetworkGraphExplorer: shows Vietnamese error notice when subgraph request fails with HTTP 500', async () => {
 		server.use(
+			http.get(`${API}/v1/network/engine-status`, () => HttpResponse.json({ success: true, data: LADYBUG_ENGINE_STATUS })),
 			http.get(`${API}/v1/network/hubs`, () => HttpResponse.json({ success: true, data: HUBS_PAYLOAD })),
 			http.get(`${API}/v1/network/subgraph`, () =>
 				HttpResponse.json({ detail: 'Graph engine temporarily unavailable' }, { status: 500 })
@@ -415,5 +456,66 @@ describe('NetworkGraphExplorer & Investigation network integration (ISS-041 / SU
 		);
 
 		expect(await screen.findByRole('alert')).toHaveTextContent('Graph engine temporarily unavailable');
+	});
+
+	it('test_network_graph_explorer_renders_engine_status_and_triggers_sync', async () => {
+		let capturedSyncBody: unknown = null;
+		let hubsFetchCount = 0;
+
+		// 1. LadybugDB (requires_sync=false) -> shows engine badge, hides sync buttons
+		server.use(
+			http.get(`${API}/v1/network/engine-status`, () => HttpResponse.json({ success: true, data: LADYBUG_ENGINE_STATUS })),
+			http.get(`${API}/v1/network/hubs`, () => HttpResponse.json({ success: true, data: HUBS_PAYLOAD }))
+		);
+		const ladybugView = renderWithProviders(
+			<NetworkGraphExplorer projectId={PROJECT_ID} readOnly={false} />
+		);
+		expect(await ladybugView.findByText('LadybugDB (In-Memory)')).toBeInTheDocument();
+		expect(ladybugView.queryByRole('button', { name: /Đồng bộ đồ thị/i })).toBeNull();
+		expect(ladybugView.queryByRole('button', { name: /Tái tạo toàn bộ/i })).toBeNull();
+		ladybugView.unmount();
+
+		// 2. Apache AGE (requires_sync=true, pending_jobs=1) -> shows engine badge, sync status & triggers POST /v1/network/sync
+		server.use(
+			http.get(`${API}/v1/network/engine-status`, () => HttpResponse.json({ success: true, data: AGE_ENGINE_STATUS })),
+			http.get(`${API}/v1/network/hubs`, () => {
+				hubsFetchCount += 1;
+				return HttpResponse.json({ success: true, data: HUBS_PAYLOAD });
+			}),
+			http.post(`${API}/v1/network/sync`, async ({ request }) => {
+				capturedSyncBody = await request.json();
+				return HttpResponse.json({
+					success: true,
+					data: {
+						engine_id: 'apache_age',
+						mode: 'incremental',
+						queued: false,
+						skipped: false,
+						synced_jobs: 1,
+						nodes_synced: 12,
+						edges_synced: 8,
+						message: 'Đã đồng bộ 1 tác vụ vào PostgreSQL Apache AGE.',
+					},
+				});
+			})
+		);
+
+		renderWithProviders(<NetworkGraphExplorer projectId={PROJECT_ID} readOnly={false} />);
+		expect(await screen.findByText('PostgreSQL Apache AGE')).toBeInTheDocument();
+		expect(await screen.findByText(/Chờ đồng bộ/i)).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Tái tạo toàn bộ/i })).toBeInTheDocument();
+
+		const beforeSyncHubsCalls = hubsFetchCount;
+		fireEvent.click(screen.getByRole('button', { name: /Đồng bộ đồ thị/i }));
+		await waitFor(() => {
+			expect(capturedSyncBody).toEqual({
+				project_id: PROJECT_ID,
+				mode: 'incremental',
+			});
+		});
+		expect(await screen.findByText(/Đã đồng bộ 1 tác vụ vào PostgreSQL Apache AGE/i)).toBeInTheDocument();
+		await waitFor(() => {
+			expect(hubsFetchCount).toBeGreaterThan(beforeSyncHubsCalls);
+		});
 	});
 });

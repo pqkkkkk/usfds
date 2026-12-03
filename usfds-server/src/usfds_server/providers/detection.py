@@ -5,6 +5,8 @@ from usfds_core.services.inference.inference_service import InferenceService
 from usfds_core.services.rule_engine.manager import RuleManager
 from usfds_infra.database import (
 	SqlFeatureRepository,
+	SqlGraphSyncRepository,
+	SqlOlapSyncRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
 	SqliteDetectionJobRepository,
@@ -16,9 +18,11 @@ from usfds_infra.database import (
 from usfds_infra.job_queue import QueueBatchInferenceDispatcher
 from usfds_infra.storage.local_storage import LocalFileStorage
 from usfds_infra.database.case_repositories import SqliteCaseRepository
-from usfds_server.providers.repos import get_dataset_repo, get_artifact_repo, get_detection_job_repo, get_case_repo, get_feature_repo, get_project_repo, get_model_repo, get_model_version_repo, get_training_run_repo
+from usfds_server.providers.repos import get_dataset_repo, get_artifact_repo, get_detection_job_repo, get_case_repo, get_feature_repo, get_graph_sync_repo, get_olap_sync_repo, get_project_repo, get_model_repo, get_model_version_repo, get_training_run_repo
 from usfds_server.dependencies import get_db, get_storage, get_job_queue
 from usfds_server.config import settings
+from usfds_server.providers.graph import build_graph_sync_trigger
+from usfds_server.providers.insight import build_olap_sync_trigger
 from usfds_server.providers.rule import get_rule_manager
 
 
@@ -33,8 +37,16 @@ def get_inference_service(
     case_repo: SqliteCaseRepository = Depends(get_case_repo),
 	rule_manager: RuleManager = Depends(get_rule_manager),
 	feature_repo: SqlFeatureRepository = Depends(get_feature_repo),
+	graph_sync_repo: SqlGraphSyncRepository = Depends(get_graph_sync_repo),
 	storage: LocalFileStorage = Depends(get_storage),
+	olap_sync_repo: SqlOlapSyncRepository = Depends(get_olap_sync_repo),
 ) -> InferenceService:
+	on_olap_sync = build_olap_sync_trigger(
+		project_repo=project_repo,
+		detection_job_repo=detection_job_repo,
+		olap_sync_repo=olap_sync_repo,
+		storage=storage,
+	)
 	return InferenceService(
 		file_storage=storage,
 		dispatcher=QueueBatchInferenceDispatcher(get_job_queue()) if settings.dispatch_backend == "queue" else None,
@@ -48,4 +60,6 @@ def get_inference_service(
 		rule_manager=rule_manager,
         case_repo=case_repo,
 		feature_repo=feature_repo,
+		on_graph_sync=build_graph_sync_trigger(storage, detection_job_repo, graph_sync_repo),
+		on_olap_sync=on_olap_sync,
 	)

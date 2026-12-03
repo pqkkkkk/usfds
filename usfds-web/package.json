@@ -14,8 +14,8 @@
     "pretest": "node --test tests/*.mjs",
     "test": "vitest run",
     "electron:dev": "concurrently -k \"npm run dev\" \"wait-on tcp:127.0.0.1:5173 && cross-env ELECTRON_LOAD_DEV=1 electron .\"",
-    "electron:preview": "npm run build && electron .",
-    "electron:dist": "npm run build && electron-builder --win"
+    "electron:preview": "cross-env VITE_BASE_PATH=./ npm run build && electron .",
+    "electron:dist": "cross-env VITE_BASE_PATH=./ npm run build && electron-builder --win"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.104.1",

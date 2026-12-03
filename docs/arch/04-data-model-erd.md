@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). -->
+<!-- [26-11-28] Created: relations-level ERD of the 27 ORM tables, grouped by owning module. [26-11-29] Added archive lifecycle columns (status, archived_at, archived_from_status) across the 7 lineage tables (ISS-065). [26-11-30] Added graph_sync_state (§5 Investigation, ISS-066), olap_sync_state (§6 Insight & warehouse, ISS-067), and custom_reports (§6 Insight & warehouse, ISS-069). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -202,6 +202,8 @@ erDiagram
     fraud_cases }o..|| projects : "soft: project_id"
     fraud_cases }o..o| detection_jobs : "soft: detection_job_id"
     fraud_cases }o..o| model_versions : "soft: model_version_id"
+    projects ||--o{ graph_sync_state : "cascade"
+    detection_jobs ||--o{ graph_sync_state : "cascade"
 
     fraud_cases {
         string case_id PK
@@ -221,8 +223,40 @@ erDiagram
         string project_id
         string entity_id "append-only"
     }
+    graph_sync_state {
+        string sync_id PK
+        string project_id FK "UQ(project_id, engine_id, detection_job_id)"
+        string engine_id "apache_age | ..."
+        string detection_job_id FK
+        string status "PENDING | SYNCING | SYNCED | FAILED"
+    }
 ```
 
 ## 6. Insight & warehouse — [module 6](modules/insight-and-warehouse.md)
 
-No OLTP tables. The warehouse is Parquet files (`C5`) read by DuckDB; it joins `fraud_cases` (module 5) for ground truth.
+```mermaid
+erDiagram
+    projects ||--o{ olap_sync_state : "cascade"
+    detection_jobs ||--o{ olap_sync_state : "cascade"
+    projects ||--o{ custom_reports : "project_id (CASCADE)"
+    users ||--o{ custom_reports : "owner_id (RESTRICT)"
+
+    olap_sync_state {
+        string sync_id PK
+        string project_id FK "UQ(project_id, engine_id, detection_job_id)"
+        string engine_id "duckdb | clickhouse"
+        string detection_job_id FK
+        string status "PENDING | SYNCING | SYNCED | FAILED"
+        int records_synced
+        datetime synced_at "nullable"
+    }
+
+    custom_reports {
+        string custom_report_id PK
+        string project_id FK "UQ(project_id, name)"
+        string owner_id FK
+        json spec "validated against the catalog, spec_version"
+    }
+```
+
+The warehouse facts (`C5`) are stored as per-job Parquet files (read on demand by `DuckDBAnalyticEngine`) and optionally materialized into an external OLAP store (e.g. ClickHouse `fact_transactions` via `ClickHouseAnalyticEngine`), tracked per job in `olap_sync_state`; analytics sessions join OLTP `fraud_cases` (module 5) in real time for `VERIFIED_CASE` ground truth, and `custom_reports` stores saved user-built report configurations. <!-- [26-11-30] -->

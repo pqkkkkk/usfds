@@ -4,6 +4,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from usfds_core.domain.entities.enums import ExecutionType
 from usfds_core.domain.entities.model import Model
+from usfds_core.services.training.models.builtin_catalog import BUILTIN_MODEL_CATALOG, get_builtin_spec
 from usfds_core.storage.base_storage import IFileStorage
 
 from usfds_infra.database import (
@@ -27,48 +28,24 @@ _job_queue: BullMQJobQueue | None = None
 
 
 SYSTEM_USER_ID = UUID("00000000-0000-0000-0000-000000000000")
-BUILTIN_RANDOM_FOREST_ID = UUID("00000000-0000-0000-0000-000000000001")
-BUILTIN_XGBOOST_ID = UUID("00000000-0000-0000-0000-000000000002")
+BUILTIN_RANDOM_FOREST_ID = get_builtin_spec("random_forest").model_id
+BUILTIN_XGBOOST_ID = get_builtin_spec("xgboost").model_id
 
 
 def seed_builtin_models(session_factory: sessionmaker[Session]) -> None:
-    """Pre-seed system-provided built-in models into the Model Registry."""
+    """Pre-seed system-provided built-in models from the single catalog (P-02, ISS-068); idempotent by model_id."""
     builtins = [
         Model(
-            model_id=BUILTIN_RANDOM_FOREST_ID,
-            model_name="random_forest",
+            model_id=spec.model_id,
+            model_name=spec.model_name,
             user_id=None,
-            display_name="Random Forest Classifier",
-            description="Built-in Random Forest classifier with automated tabular preprocessing.",
+            display_name=spec.display_name,
+            description=spec.description,
             execution_type=ExecutionType.BUILTIN,
-            default_hyperparameters={"n_estimators": 100, "max_depth": 10, "random_state": 42},
-            hyperparameter_schema={
-                "type": "object",
-                "properties": {
-                    "n_estimators": {"type": "integer", "default": 100, "minimum": 1},
-                    "max_depth": {"type": "integer", "default": 10, "minimum": 1},
-                    "random_state": {"type": "integer", "default": 42},
-                },
-            },
-        ),
-        Model(
-            model_id=BUILTIN_XGBOOST_ID,
-            model_name="xgboost",
-            user_id=None,
-            display_name="XGBoost Classifier",
-            description="Built-in XGBoost gradient boosting classifier with automated tabular preprocessing.",
-            execution_type=ExecutionType.BUILTIN,
-            default_hyperparameters={"n_estimators": 100, "max_depth": 6, "learning_rate": 0.1, "random_state": 42},
-            hyperparameter_schema={
-                "type": "object",
-                "properties": {
-                    "n_estimators": {"type": "integer", "default": 100, "minimum": 1},
-                    "max_depth": {"type": "integer", "default": 6, "minimum": 1},
-                    "learning_rate": {"type": "number", "default": 0.1, "minimum": 0.0001},
-                    "random_state": {"type": "integer", "default": 42},
-                },
-            },
-        ),
+            default_hyperparameters=dict(spec.default_hyperparameters),
+            hyperparameter_schema=dict(spec.hyperparameter_schema),
+        )
+        for spec in BUILTIN_MODEL_CATALOG
     ]
 
     with session_factory() as session:
@@ -186,8 +163,10 @@ from usfds_server.providers.repos import (  # noqa: E402
 	get_detection_job_repo,
 	get_feature_repo,
 	get_feature_set_repo,
+	get_graph_sync_repo,
 	get_model_repo,
 	get_model_version_repo,
+	get_olap_sync_repo,
 	get_project_repo,
 	get_rule_repo,
 	get_rule_version_repo,
@@ -200,7 +179,12 @@ from usfds_server.providers.data import get_data_management_service, get_system_
 from usfds_server.providers.rule import get_rule_executor, get_rule_manager  # noqa: E402
 from usfds_server.providers.training import get_training_service  # noqa: E402
 from usfds_server.providers.detection import get_inference_service  # noqa: E402
-from usfds_server.providers.insight import get_insight_report_service  # noqa: E402
+from usfds_server.providers.insight import (  # noqa: E402
+	get_active_analytic_engine,
+	get_analytic_engine_registry,
+	get_insight_report_service,
+	get_olap_sync_service,
+)
 from usfds_server.providers.auth import (  # noqa: E402
 	get_actor_context,
 	get_auth_service,
@@ -232,6 +216,11 @@ __all__ = [
 	"get_training_service",
 	"get_inference_service",
 	"get_insight_report_service",
+	"get_olap_sync_repo",
+	"get_olap_sync_service",
+	"get_active_analytic_engine",
+	"get_analytic_engine_registry",
 	"get_system_metadata_repo",
 	"get_system_metadata_service",
+	"get_graph_sync_repo",
 ]

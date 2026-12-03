@@ -9,3 +9,4 @@ export * from './queryClient';
 export * from './insightReportApi';
 export * from './storageApi';
 export * from './featureApi';
+export * from './customReportApi';

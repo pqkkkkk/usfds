@@ -534,9 +534,9 @@ export const TrainingRunDetailView: React.FC = () => {
 								<div className="grid grid-cols-2 gap-3">
 									{/* TN */}
 									<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 flex flex-col justify-between">
-										<div className="flex items-center justify-between text-[11px] text-slate-400">
+										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-400">
 											<span>Thực tế hợp lệ → Dự đoán hợp lệ</span>
-											<span className="font-mono font-bold text-slate-300">TN</span>
+											<span className="font-mono font-bold text-slate-300 shrink-0">TN</span>
 										</div>
 										<div className="text-xl font-bold font-mono text-slate-100 mt-2">
 											{cmDisplayMode === 'count'
@@ -552,9 +552,9 @@ export const TrainingRunDetailView: React.FC = () => {
 
 									{/* FP */}
 									<div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col justify-between">
-										<div className="flex items-center justify-between text-[11px] text-amber-300">
+										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-amber-300">
 											<span>Thực tế hợp lệ → Dự đoán gian lận</span>
-											<span className="font-mono font-bold">FP (Cảnh báo sai)</span>
+											<span className="font-mono font-bold shrink-0">FP (Cảnh báo sai)</span>
 										</div>
 										<div className="text-xl font-bold font-mono text-amber-400 mt-2">
 											{cmDisplayMode === 'count'
@@ -570,9 +570,9 @@ export const TrainingRunDetailView: React.FC = () => {
 
 									{/* FN */}
 									<div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col justify-between">
-										<div className="flex items-center justify-between text-[11px] text-rose-300">
+										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-rose-300">
 											<span>Thực tế gian lận → Dự đoán hợp lệ</span>
-											<span className="font-mono font-bold">FN (Bỏ sót gian lận)</span>
+											<span className="font-mono font-bold shrink-0">FN (Bỏ sót gian lận)</span>
 										</div>
 										<div className="text-xl font-bold font-mono text-rose-400 mt-2">
 											{cmDisplayMode === 'count'
@@ -588,9 +588,9 @@ export const TrainingRunDetailView: React.FC = () => {
 
 									{/* TP */}
 									<div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col justify-between">
-										<div className="flex items-center justify-between text-[11px] text-emerald-300">
+										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-emerald-300">
 											<span>Thực tế gian lận → Dự đoán gian lận</span>
-											<span className="font-mono font-bold">TP (Bắt được gian lận)</span>
+											<span className="font-mono font-bold shrink-0">TP (Bắt được gian lận)</span>
 										</div>
 										<div className="text-xl font-bold font-mono text-emerald-400 mt-2">
 											{cmDisplayMode === 'count'

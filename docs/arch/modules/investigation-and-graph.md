@@ -1,11 +1,11 @@
 # Module 5 — Investigation, Case Management & Network Graph
-<!-- [26-11-27] Created. [26-11-28] English rewrite. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite. [26-11-30] Updated for pluggable Graph Engine (LadybugDB / Apache AGE), GraphSyncService, and graph_sync_state (ISS-066). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
   - Turns suspicious transactions (`REVIEW` / `REJECT`) into investigation cases (`Case`), computes `priority_score` (0–100) and `RiskLevel`, resolves (`RESOLVED_FRAUD` / `RESOLVED_LEGITIMATE`), reopens, and writes an append-only `AuditLog`.
   - Manages the entity blacklist (`EntityBlacklist`: `USER_ID`, `CARD_ID`, `DEVICE_ID`, `IP_ADDRESS`, `MERCHANT_ID`) created from confirmed fraud cases.
-  - Builds user behavior profiles (30 / 90 days) with DuckDB and multi-entity **graph exploration** with **embedded LadybugDB** (`:memory:`).
+  - Builds user behavior profiles (30 / 90 days) with DuckDB and multi-entity **graph exploration** via engine-agnostic `NetworkGraphService` backed by pluggable `IGraphEngineProvider` (`LadybugGraphEngine` `:memory:` default or persistent `ApacheAgeGraphEngine` on PostgreSQL + Apache AGE) and `GraphSyncService`. <!-- [26-11-30] -->
 - **Does not:** score models or write `ProjectWarehouse`; block transactions in the rule engine. It only supplies `Case` and `EntityBlacklist` data to insight, graph overlay and compliance reports.
 
 ## 2. Data ownership
@@ -15,7 +15,8 @@
 | Cases | `fraud_cases` | Unique `(project_id, event_id)` and `(project_id, case_code)`. `user_id` here is the **transaction subject**, not the investigator / owner. `project_id`, `detection_job_id`, `model_version_id` are soft references (no DB FK). |
 | Blacklist | `entity_blacklist` | Partial unique index `WHERE status = 'ACTIVE'` on `(project_id, entity_type, entity_value)`; `source_case_id → fraud_cases.case_id`. |
 | Audit trail | `audit_logs` | Append-only; indexed by `(entity_type, entity_id)` and `project_id`. |
-| Graph cache (in memory) | `LadybugNetworkGraphService` LRU + TTL cache | Size / TTL from `USFDS_GRAPH_CACHE_MAX_ENTRIES` / `USFDS_GRAPH_CACHE_TTL_SECONDS`, buffer pool from `USFDS_GRAPH_BUFFER_POOL_MB`; refreshed when the warehouse `source_fingerprint` changes. |
+| Graph sync state | `graph_sync_state` | Tracks per-job synchronization into external graph engines (`UQ(project_id, engine_id, detection_job_id)`); `ON DELETE CASCADE` on `projects` and `detection_jobs`. <!-- [26-11-30] --> |
+| Graph engines | `LadybugGraphEngine` (LRU + TTL `:memory:` cache) & `ApacheAgeGraphEngine` (`usfds_graph`) | Selected via `USFDS_GRAPH_ENGINE` (`ladybug` \| `apache_age`). LadybugDB uses PyArrow (`0 pandas`); Apache AGE opens dedicated `psycopg` sessions (`LOAD 'age'`, isolated `search_path`), scopes every vertex/edge by `project_id`, and stores daily `day_bucket` edges for exact `days` window filtering. <!-- [26-11-30] --> |
 
 ## 3. Shared contracts
 
@@ -49,8 +50,8 @@ stateDiagram-v2
 
 ## 5. Known traps & code / spec map
 - `fraud_cases.user_id` is the customer, not an `OWN` owner; investigation permissions are project-level (`case:read/create/manual_review/escalate/reopen`, `blacklist:manage`).
-- `deploy/docker-compose.yml` ships `apache/age`, but graph exploration runs on embedded LadybugDB. If a dataset has `user_id` but none of `device_id`, `ip_address`, `card_id`, `merchant_id`, the graph returns a missing-link-columns message.
+- `deploy/docker-compose.yml` ships `apache/age` with `initdb/10-usfds-graph.sql`; setting `USFDS_GRAPH_ENGINE=apache_age` enables persistent graph storage and auto/manual sync (`POST /api/v1/network/sync`, `GET /api/v1/network/engine-status`, BullMQ `JOB_GRAPH_SYNC`). If the configured engine is unavailable (e.g. `apache_age` on Desktop SQLite), graph queries and sync return `503` without silent fallback. If a dataset has `user_id` but none of `device_id`, `ip_address`, `card_id`, `merchant_id`, the graph returns a missing-link-columns message. <!-- [26-11-30] -->
 - Legacy `InvestigationCase` / `InvestigationStatus` / `InvestigationService` coexist with the current `Case` / `CaseStatus` / `CaseService`; assign / claim is deprecated (`ISS-045`).
-- The LadybugDB implementation and DuckDB readers live in core instead of behind ports (`P-04`, `ISS-057`).
-- **Code:** `usfds-core/src/usfds_core/services/investigation/{case_service,behavior_profile,duckdb_engine,explainability,network_graph}.py`, `usfds-infra/src/usfds_infra/database/{case_models,case_repositories}.py`, `usfds-server/src/usfds_server/routers/{investigation,network_graph}_router.py`.
+- Remaining DuckDB readers in `behavior_profile.py` and `duckdb_engine.py` still live in core (`P-04`, `ISS-057`); `network_graph.py` has been fully extracted behind `IGraphEngineProvider` and `IGraphFactSource` (`ISS-066`). <!-- [26-11-30] -->
+- **Code:** `usfds-core/src/usfds_core/services/investigation/{case_service,behavior_profile,duckdb_engine,explainability,graph_ports,graph_sync_service,network_graph}.py`, `usfds-infra/src/usfds_infra/graph/{fact_source,ladybug_engine,apache_age_engine,factory}.py`, `usfds-infra/src/usfds_infra/database/{case_models,case_repositories,tables/graph_sync,repos/graph_sync}.py`, `usfds-server/src/usfds_server/{providers/graph,routers/investigation_router,routers/network_graph_router}.py`, `usfds-worker/src/usfds_worker/handlers.py` (`handle_graph_sync`). <!-- [26-11-30] -->
 - **Spec:** [`investigation/suc-spec.md`](../../features/investigation/suc-spec.md).

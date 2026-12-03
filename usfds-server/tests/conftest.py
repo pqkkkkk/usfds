@@ -28,6 +28,12 @@ def server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 		"storage_backend": "local",
 		"dispatch_backend": "sync",
 		"auth_mode": "local_auto",
+		"graph_engine": "ladybug",
+		"age_db_url": None,
+		"olap_engine": "duckdb",
+		"clickhouse_host": "",
+		"clickhouse_password": "",
+		"olap_sync_auto": True,
 	}
 	for name, value in overrides.items():
 		monkeypatch.setattr(settings, name, value)
@@ -51,9 +57,25 @@ def client_queue_mode(server_settings, monkeypatch: pytest.MonkeyPatch):
 
 	monkeypatch.setattr(server_settings, "dispatch_backend", "queue")
 	with TestClient(app) as test_client:
+		queue_holder: dict[str, InlineJobQueue] = {}
+		from usfds_server.providers.insight import get_active_analytic_engine
+
 		queue = InlineJobQueue(
-			lambda: WorkerContext(session_factory=dependencies._session_factory, storage=dependencies.get_storage())
+			lambda: WorkerContext(
+				session_factory=dependencies._session_factory,
+				storage=dependencies.get_storage(),
+				analytic_engine=get_active_analytic_engine(storage=dependencies.get_storage()),
+				job_queue=queue_holder.get("queue"),
+				graph_engine=server_settings.graph_engine,
+				age_db_url=server_settings.age_db_url,
+				db_url=server_settings.db_url,
+				age_graph_name=server_settings.age_graph_name,
+				graph_sync_batch_size=server_settings.graph_sync_batch_size,
+				graph_sync_auto=server_settings.graph_sync_auto,
+				olap_sync_auto=server_settings.olap_sync_auto,
+			)
 		)
+		queue_holder["queue"] = queue
 		dependencies._job_queue = queue
 		test_client.job_queue = queue
 		yield test_client

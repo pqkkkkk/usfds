@@ -19,6 +19,10 @@ class ITrainingRunRepository(ABC):
         """Retrieve a TrainingRun by ID."""
         pass
 
+    def get_by_id_for_update(self, run_id: UUID) -> Optional[TrainingRun]:
+        """Retrieve a TrainingRun by ID with a row-level lock when supported by the backend."""
+        return self.get_by_id(run_id)
+
     @abstractmethod
     def link_dataset(
         self,

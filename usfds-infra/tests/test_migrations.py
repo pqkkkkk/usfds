@@ -385,8 +385,8 @@ def test_alembic_archive_columns_upgrade_downgrade_and_pg_sql(tmp_path):
 	assert "archived_at" in pg_sql
 	assert "archived_from_status" in pg_sql
 
-	# Downgrade -1 back to f56bffce222f cleanly
-	command.downgrade(cfg, "-1")
+	# Downgrade back to f56bffce222f cleanly (verifies archive migration and any later revisions downgrade cleanly)
+	command.downgrade(cfg, "f56bffce222f")
 	assert _current_revision(engine) == "f56bffce222f"
 	insp = inspect(engine)
 	assert "archived_at" not in {c["name"] for c in insp.get_columns("projects")}

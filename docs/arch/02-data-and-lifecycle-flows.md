@@ -1,5 +1,5 @@
 # 02 — Data Flows, Shared Contracts & State Machines
-<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details replaced by ISS references. [26-11-29] Updated state machines for archive-only lineage lifecycle (ISS-065). -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; bug details replaced by ISS references. [26-11-29] Updated state machines for archive-only lineage lifecycle (ISS-065). [26-11-30] Updated Flow B & state machines for pluggable Graph Engine (ISS-066) and OLAP engine (ISS-067). -->
 
 Maps the functional process and data process designs onto the flows that run in code, and names the **5 cross-module contracts** where a local change most easily breaks another module silently.
 
@@ -33,9 +33,9 @@ flowchart LR
     INF -->|"hybrid decision\nBR-DT-07"| PRED["predictions.parquet"]
     PRED -->|"post-completion\nstreamed DuckDB write"| WH["ProjectWarehouse\nfact_transactions/job_{jid}.parquet"]
     PRED -->|"case intake\n(REVIEW/REJECT)"| CASE["CaseService\n(fraud_cases, blacklist,\naudit_logs)"]
-    WH -->|"dedup latest event_id"| IR["DuckDBInsightEngine\n(overview, effectiveness,\npatterns, SAR/audit)"]
+    WH -->|"dedup latest event_id\n(or ClickHouse sync)"| IR["SqlInsightEngine\nvia IAnalyticEngineProvider\n(DuckDB / ClickHouse)"]
     CASE -->|"v_cases\nVERIFIED_CASE"| IR
-    WH -->|"bipartite load"| GR["LadybugNetworkGraph\n(:memory: LRU+TTL cache)"]
+    WH -->|"bipartite load / JOB_GRAPH_SYNC"| GR["NetworkGraphService<br/>(LadybugDB :memory: | Apache AGE)"]
     CASE -->|"LiveRiskOverlay"| GR
 ```
 
@@ -43,7 +43,7 @@ Business guard points:
 1. **Hybrid decision (`BR-DT-07`, `INV-013`):** `Rule REJECT` → `REJECT`; else `Rule REVIEW` **or** `(has_model and model_score >= score_threshold)` → `REVIEW`; else `ALLOW`. `is_flagged = 1` for `REJECT` / `REVIEW`.
 2. **Re-scan dedup (`ProjectWarehouse.load_fact_table`):** across many `job_*.parquet`, keep the latest record per `event_id` (`scanned_at DESC, job_id DESC`).
 3. **Ground-truth precedence in insight:** `VERIFIED_CASE` (resolved `fraud_cases`) > `DATASET_FALLBACK` (`dataset_label` from input) > `UNVERIFIED`.
-4. **Live overlay keeps the graph cache valid:** graph structure `User ↔ {Device, IpAddress, Card, Merchant}` is cached; `Case` and `EntityBlacklist` state is overlaid at query time.
+4. **Live overlay & pluggable graph sync:** graph structure `User ↔ {Device, IpAddress, Card, Merchant}` is served by `IGraphEngineProvider` (`LadybugGraphEngine` on-demand LRU+TTL cache or persistent `ApacheAgeGraphEngine` synced via non-blocking `JOB_GRAPH_SYNC` with daily `day_bucket` edges & `project_id` isolation); `Case` and `EntityBlacklist` state is overlaid at query time. <!-- [26-11-30] -->
 
 ## 3. Shared contracts `C1–C5`
 
@@ -53,7 +53,7 @@ When a change touches one of these, check **every** producer and consumer listed
 |---|---|---|---|---|
 | **C1** | System column metadata & `non_ml_columns` | `SystemColumnMetadataService` (5 immutable `CORE` columns `event_id`, `timestamp`, `amount`, `user_id`, `label` + `DOMAIN` columns), snapshotted into the `MAPPED` artifact | Data mapping, feature compiler, preprocessing, built-in trainer, batch inference, warehouse, rule executor | Canonical column lookup only via `resolve_canonical_column()` (`INV-010`). Feature vectors exclude every column whose snapshot `ml_role != FEATURE` (`INV-009`, dynamic `non_ml_columns` threaded through training & inference). <!-- [26-11-28] --> |
 | **C2** | `DatasetArtifact.output_paths` & lineage | Ingestion, mapping, feature engineering, preprocessing | Training orchestration, inference, dataset export | Fixed keys per stage: `RAW={raw}`, `MAPPED={mapped}`, `FEATURE_ENGINEERED={train, fitted_engineers, [test]}`, `PRE_PROCESSED={train, test, pipeline}`. `parent_artifact_id` forms the lineage chain. |
-| **C3** | Model artifact & companion bundle | `TrainingRunExecutor`, `RoutingTrainingDispatcher` | Training orchestration, inference, batch inference, Modal provider | Trainers/plugins declare `framework`, `artifact_format`, `primary_artifact_filename`, and optional `export_artifacts` (`BUILTIN` → `model.joblib` + `preprocessor.joblib`, plus `model.json` for XGBoost; `SCRIPT` → `model_bundle.zip`). Run folder persists immutable `artifact_manifest.json`, sibling `fitted_feature_engineers.joblib`, optional `fitted_pipeline.joblib` (copied from `PRE_PROCESSED`), `column_mapping.json`, and dynamic `non_ml_columns`; inference dispatches loader by manifest (with legacy extension fallback). <!-- [26-11-28] --> |
+| **C3** | Model artifact & companion bundle | `TrainingRunExecutor`, `RoutingTrainingDispatcher` | Training orchestration, inference, batch inference, Modal provider | Trainers/plugins declare `framework`, `artifact_format`, `primary_artifact_filename`, and optional `export_artifacts` (`BUILTIN` tabular → `model.joblib` + `preprocessor.joblib`, plus `model.json` for XGBoost; `BUILTIN` deep (`ffnn`, `cnn`, `lstm`, `gnn_*`) → `model.joblib` with `artifact_format=frame_model_joblib`, a self-preprocessing frame model scored on the full FEATURE_ENGINEERED batch (identifiers kept, label dropped), no separate `preprocessor.joblib`; `SCRIPT` → `model_bundle.zip`). Run folder persists immutable `artifact_manifest.json`, sibling `fitted_feature_engineers.joblib`, optional `fitted_pipeline.joblib` (copied from `PRE_PROCESSED`), `column_mapping.json`, and dynamic `non_ml_columns`; inference dispatches loader by manifest (with legacy extension fallback). <!-- [26-11-28] [26-11-30] ISS-068 frame_model_joblib --> |
 | **C4** | Binary label normalization (`0` / `1`) | `domain/schemas/label_normalization.py`, `DataMappingService` | Training, rule backtest, warehouse (`dataset_label`), insight engine | One shared normalizer: auto-detect (`0/1`, `true/false`, `yes/no`, `fraud/legit`) + explicit `positive_label_values` / `negative_label_values`; unmappable values fail fast, never silently become `0` (`INV-010`). |
 | **C5** | Project fact warehouse schema | `ProjectWarehouse.write_job_facts` (from `predictions.parquet`) | Insight engine, network graph, behavior profile | Append-only `warehouse/{pid}/fact_transactions/job_{jid}.parquet`: core columns + optional entity columns (`device_id`, `ip_address`, `card_id`, `merchant_id`, `merchant_category`). Schema changes must stay backward compatible (`union_by_name=true`). |
 
@@ -70,6 +70,8 @@ When a change touches one of these, check **every** producer and consumer listed
 | Rule | `RuleStatus` | `DRAFT ↔ ACTIVE ↔ INACTIVE`; `DRAFT \| INACTIVE ↔ ARCHIVED` | `ACTIVE` only after `project.raw_schema` is locked (`BR-PM-04`) and the condition is valid (`BR-PM-05`). Archive-only (`POST /v1/rules/{id}/{archive,unarchive}`, `rule:archive`) saves/restores `archived_from_status` (legacy `NULL` → `INACTIVE`); `ARCHIVED` is read-only; archiving blocked `409` if `ACTIVE` or active `use_rules=True` job exists. Any `condition` / `action` edit creates a new immutable `RuleVersion`. <!-- [26-11-29] --> |
 | TrainingRun / DetectionJob | `TrainingRunStatus` / `DetectionJobStatus` | `PENDING → RUNNING → COMPLETED \| FAILED \| CANCELLED` | Immutable execution/audit history (no archive/delete). Terminal states are immutable; workers/pollers ignore redelivery (`INV-008`). <!-- [26-11-29] --> |
 | Fraud case | `CaseStatus` | `OPEN → IN_PROGRESS ↔ PENDING_CUSTOMER → RESOLVED_FRAUD \| RESOLVED_LEGITIMATE` (reopen → `IN_PROGRESS`) | Immutable audit record (no archive/delete). Intake only for `REVIEW` / `REJECT`, unique per `(project_id, event_id)`. Updates must match `expected_version` (`INV-012`). Only `RESOLVED_FRAUD` may add `EntityBlacklist`. <!-- [26-11-29] --> |
+| Graph sync state | `GraphSyncStatus` | `PENDING → SYNCING → SYNCED \| FAILED` (retryable via `incremental` / `full_rebuild`) | Unique per `(project_id, engine_id, detection_job_id)`; `ON DELETE CASCADE` on `project_id` and `detection_job_id`. Sync failures never fail `DetectionJob` (`ISS-066`). <!-- [26-11-30] --> |
+| OLAP sync state | `OlapSyncStatus` | `PENDING → SYNCING → SYNCED \| FAILED` (retry / `full_rebuild` resets) | Keyed by `UQ(project_id, engine_id, detection_job_id)` with `ON DELETE CASCADE` on `projects` & `detection_jobs`; non-blocking post-inference sync never fails a completed `DetectionJob` (`INV-008`, `ISS-067`). <!-- [26-11-30] --> |
 
 > [!NOTE]
 > Two legacy subsystems still exist: `InvestigationCase` / `InvestigationStatus` and `Deployment` / `Pipeline` (online inference). New work builds only on `Case` / `CaseService` and `DetectionJob` / `ModelVersion`.

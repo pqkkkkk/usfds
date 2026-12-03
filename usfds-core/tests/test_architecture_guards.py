@@ -192,11 +192,9 @@ PANDAS_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/inference/inference_service.py",
 	"usfds-core/src/usfds_core/services/inference/prediction_results.py",
 	"usfds-core/src/usfds_core/services/inference/scoring_service.py",
-	"usfds-core/src/usfds_core/services/insight_report/engine.py",
 	"usfds-core/src/usfds_core/services/investigation/behavior_profile.py",
 	"usfds-core/src/usfds_core/services/investigation/duckdb_engine.py",
 	"usfds-core/src/usfds_core/services/investigation/explainability.py",
-	"usfds-core/src/usfds_core/services/investigation/network_graph.py",
 	"usfds-core/src/usfds_core/services/preprocessing/cleansers/base_cleanser.py",
 	"usfds-core/src/usfds_core/services/preprocessing/cleansers/standard_cleanser.py",
 	"usfds-core/src/usfds_core/services/preprocessing/cleansers/timestamp_normalizer.py",
@@ -214,6 +212,8 @@ PANDAS_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/project_management/schema_validator.py",
 	"usfds-core/src/usfds_core/services/rule_engine/executor.py",
 	"usfds-core/src/usfds_core/services/training/models/builtin_trainer.py",
+	# ISS-068 exception (user-approved 26-11-30): sole pandas module of deep built-ins; tracked in ISS-055.
+	"usfds-core/src/usfds_core/services/training/models/deep/frame_features.py",
 	"usfds-core/src/usfds_core/services/training/models/script_trainer.py",
 	"usfds-core/src/usfds_core/services/training/plugins/validator.py",
 	"usfds-core/src/usfds_core/services/warehouse/normalization.py",
@@ -233,10 +233,8 @@ CORE_ENGINE_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-core/src/usfds_core/services/data_management/duckdb_io.py",
 	"usfds-core/src/usfds_core/services/features/compiler.py",
 	"usfds-core/src/usfds_core/services/inference/prediction_results.py",
-	"usfds-core/src/usfds_core/services/insight_report/engine.py",
 	"usfds-core/src/usfds_core/services/investigation/behavior_profile.py",
 	"usfds-core/src/usfds_core/services/investigation/duckdb_engine.py",
-	"usfds-core/src/usfds_core/services/investigation/network_graph.py",
 	"usfds-core/src/usfds_core/services/warehouse/project_warehouse.py",
 })
 
@@ -300,6 +298,22 @@ def test_core_engine_imports_limited_to_allowlist():
 	assert not stale, "Remove from CORE_ENGINE_IMPORT_ALLOWLIST (no longer import duckdb/ladybug):\n" + "\n".join(sorted(stale))
 
 
+def test_core_engine_and_pandas_allowlists_shrink_after_network_graph_extraction():
+	"""ISS-057 / P-04 / INV-016: network_graph.py is removed from both allowlists and has zero duckdb/ladybug/pandas usage."""
+	target = "usfds-core/src/usfds_core/services/investigation/network_graph.py"
+	assert target not in CORE_ENGINE_IMPORT_ALLOWLIST
+	assert target not in PANDAS_IMPORT_ALLOWLIST
+	assert target not in _files_importing(("usfds-core/src",), CORE_ENGINE_LIBS)
+	assert target not in _files_using_pandas()
+
+
+def test_core_engine_and_pandas_allowlists_shrink_after_insight_engine_extraction():
+	"""ISS-057 / ISS-067 / P-04 / INV-016: insight_report/engine.py is port-based with zero duckdb/pandas imports."""
+	target = "usfds-core/src/usfds_core/services/insight_report/engine.py"
+	assert target not in CORE_ENGINE_IMPORT_ALLOWLIST
+	assert target not in PANDAS_IMPORT_ALLOWLIST
+	assert target not in _files_importing(("usfds-core/src",), CORE_ENGINE_LIBS)
+	assert target not in _files_using_pandas()
 def test_claude_and_agents_skills_stay_identical():
 	"""ISS-059: .claude/skills and .agents/skills must stay 1:1 synchronized."""
 	claude_root = REPO_ROOT / ".claude" / "skills"

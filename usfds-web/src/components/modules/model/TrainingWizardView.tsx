@@ -423,7 +423,7 @@ export const TrainingWizardView: React.FC = () => {
 							<div className="flex items-center gap-2.5 border-b border-dark-800 pb-3">
 								<Database className="w-4 h-4 text-brand-400" />
 								<h2 className="text-sm font-bold text-slate-100">
-									Bước 1: Chọn Tập dữ liệu Huấn luyện (`FEATURE_ENGINEERED` / `PRE_PROCESSED`)
+									Bước 1: Chọn Tập dữ liệu Huấn luyện (FEATURE_ENGINEERED / PRE_PROCESSED)
 								</h2>
 							</div>
 
@@ -440,7 +440,10 @@ export const TrainingWizardView: React.FC = () => {
 										<option value="">-- Chọn tập dữ liệu --</option>
 										{datasets.map((ds) => (
 											<option key={ds.dataset_id} value={ds.dataset_id}>
-												{ds.display_name || ds.dataset_name} ({ds.artifacts_count} artifacts)
+												{ds.display_name && ds.display_name !== ds.dataset_name
+													? `${ds.display_name} — ${ds.dataset_name}`
+													: ds.dataset_name}{' '}
+												({ds.artifacts_count} artifacts)
 											</option>
 										))}
 									</select>
@@ -448,7 +451,7 @@ export const TrainingWizardView: React.FC = () => {
 
 								<div>
 									<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-										Chọn phiên bản artifact (`dataset_artifact_id`)
+										Chọn phiên bản artifact (dataset_artifact_id)
 									</label>
 									<select
 										value={selectedArtifactId}
@@ -758,7 +761,7 @@ export const TrainingWizardView: React.FC = () => {
 									htmlFor="training-run-name-input"
 									className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5"
 								>
-									Tên lần chạy huấn luyện (`run_name`)
+									Tên lần chạy huấn luyện (run_name)
 								</label>
 								<input
 									id="training-run-name-input"
@@ -774,7 +777,7 @@ export const TrainingWizardView: React.FC = () => {
 								<div className="flex items-center justify-between gap-2">
 									<div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
 										<Cpu className="w-3.5 h-3.5 text-brand-400" />
-										<span>Môi trường tính toán (`compute_target`)</span>
+										<span>Môi trường tính toán (compute_target)</span>
 									</div>
 									{isLoadingComputeTargets && (
 										<span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
@@ -898,7 +901,7 @@ export const TrainingWizardView: React.FC = () => {
 
 								<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2">
 									<div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-										Hyperparameters (`hyperparameters`)
+										Hyperparameters (hyperparameters)
 									</div>
 									<pre className="text-[11px] font-mono text-slate-200 overflow-x-auto max-h-36">
 										{jsonEditMode

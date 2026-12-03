@@ -147,10 +147,12 @@ def test_training_router_builtin_and_plugin_models_lifecycle(server_settings):
         assert plugin_model["execution_type"] == "SCRIPT"
         assert plugin_model["model_name"] == "custom_logistic_regression"
 
-        # 3. Model catalog now has 3 models (2 built-in + 1 plugin)
+        # 3. Model catalog now has every catalog built-in + 1 plugin (ISS-068)
+        from usfds_core.services.training.models.builtin_catalog import BUILTIN_MODEL_CATALOG
+
         res_list_after = client.get("/api/v1/training/models", params={"project_id": project_id})
         assert res_list_after.status_code == 200
-        assert len(res_list_after.json()["data"]["items"]) == 3
+        assert len(res_list_after.json()["data"]["items"]) == len(BUILTIN_MODEL_CATALOG) + 1
 
         # 4. Run training for built-in Random Forest model
         res_rf_run = client.post(
@@ -526,6 +528,7 @@ def test_compute_targets_endpoint_enforces_project_rbac_and_syncs_remote_run(
     class _FakeModalProvider(IRemoteComputeProvider):
         def __init__(self):
             self.submitted: list[RemoteTrainingJobSpec] = []
+            self.poll_calls: list[str] = []
             self.completed_result: TrainingRunResult | None = None
 
         @property
@@ -553,6 +556,7 @@ def test_compute_targets_endpoint_enforces_project_rbac_and_syncs_remote_run(
             return "fc-server-1"
 
         def poll(self, external_job_id: str, timeout_seconds: float = 5.0) -> RemoteJobStatus:
+            self.poll_calls.append(external_job_id)
             return RemoteJobStatus(state="COMPLETED", result=self.completed_result)
 
     fake_provider = _FakeModalProvider()
@@ -686,7 +690,27 @@ def test_compute_targets_endpoint_enforces_project_rbac_and_syncs_remote_run(
             assert run_data["external_job_id"] == "fc-server-1"
             assert run_data["compute_metadata"]["resolved_target"] == "modal"
 
-            # 4. GET /runs/{run_id} syncs remote provider -> COMPLETED + attaches version_id
+            # 4. GET /runs/{run_id} is pure read (does not poll provider) until RemoteTrainingPoller syncs
+            pre_poll_res = client.get(
+                f"/api/v1/training/runs/{run_data['run_id']}",
+                params={"project_id": project_id},
+                headers=member_headers,
+            )
+            assert pre_poll_res.status_code == 200, pre_poll_res.text
+            assert pre_poll_res.json()["data"]["status"] == "RUNNING"
+            assert fake_provider.poll_calls == []
+
+            from usfds_server.services.remote_poller import RemoteTrainingPoller
+
+            poller = RemoteTrainingPoller(
+                session_factory_getter=lambda: dependencies._session_factory,
+                provider_registry_getter=lambda: fake_registry,
+                interval_seconds=1.0,
+            )
+            assert poller.poll_once() == 1
+            assert fake_provider.poll_calls == ["fc-server-1"]
+
+            # 5. GET /runs/{run_id} reads COMPLETED + attached version_id from DB
             detail_res = client.get(
                 f"/api/v1/training/runs/{run_data['run_id']}",
                 params={"project_id": project_id},
@@ -701,8 +725,8 @@ def test_compute_targets_endpoint_enforces_project_rbac_and_syncs_remote_run(
         app.dependency_overrides.pop(get_remote_provider_registry, None)
 
 
-def test_get_training_run_releases_db_session_before_remote_poll(client, monkeypatch):
-    """ISS-009: GET /runs/{run_id} releases DB session/connection before calling provider.poll()."""
+def test_get_training_run_is_pure_read_and_does_not_poll_remote_provider(client, monkeypatch):
+    """GET /runs/{run_id} must be pure-read so RemoteTrainingPoller stays single-writer without race conditions."""
     from usfds_core.domain.entities.enums import ExecutionType, TrainingRunStatus
     from usfds_core.domain.entities.model import Model, TrainingRun
     from usfds_core.domain.entities.system import Project
@@ -729,9 +753,9 @@ def test_get_training_run_releases_db_session_before_remote_poll(client, monkeyp
     project_id = uuid4()
     model_id = uuid4()
     run_id = uuid4()
-    observed_checkedout: list[int] = []
+    poll_calls: list[str] = []
 
-    class _SessionInspectingProvider(IRemoteComputeProvider):
+    class _CountingProvider(IRemoteComputeProvider):
         @property
         def provider_id(self) -> str:
             return "modal"
@@ -747,8 +771,7 @@ def test_get_training_run_releases_db_session_before_remote_poll(client, monkeyp
             return "sb-1"
 
         def poll(self, external_job_id: str, timeout_seconds: float = 5.0) -> RemoteJobStatus:
-            assert dependencies._engine is not None
-            observed_checkedout.append(dependencies._engine.pool.checkedout())
+            poll_calls.append(external_job_id)
             return RemoteJobStatus(
                 state="COMPLETED",
                 result=TrainingRunResult(
@@ -763,7 +786,7 @@ def test_get_training_run_releases_db_session_before_remote_poll(client, monkeyp
             )
 
     fake_registry = RemoteProviderRegistry()
-    fake_registry.register(_SessionInspectingProvider())
+    fake_registry.register(_CountingProvider())
 
     monkeypatch.setattr(server_settings, "auth_mode", "local_auto")
     monkeypatch.setattr(server_settings, "remote_poller_enabled", False)
@@ -775,7 +798,7 @@ def test_get_training_run_releases_db_session_before_remote_poll(client, monkeyp
                 admin = SqlUserRepository(session).get_by_username("admin")
                 assert admin is not None
                 SqliteProjectRepository(session).save(
-                    Project(project_id=project_id, user_id=admin.user_id, project_name="PollHygieneProj")
+                    Project(project_id=project_id, user_id=admin.user_id, project_name="PureReadProj")
                 )
                 SqliteModelRepository(session).save(
                     Model(
@@ -807,20 +830,67 @@ def test_get_training_run_releases_db_session_before_remote_poll(client, monkeyp
             )
             assert res.status_code == 200, res.text
             data = res.json()["data"]
-            assert data["status"] == "COMPLETED"
-            assert data["version_id"] is not None
-            assert observed_checkedout == [0], (
-                f"Expected 0 DB connections checked out during provider.poll(), got {observed_checkedout}"
-            )
+            assert data["status"] == "RUNNING"
+            assert data["version_id"] is None
+            assert poll_calls == []
 
             with session_scope(dependencies._session_factory) as session:
                 versions = SqliteModelVersionRepository(session).list_by_model(
                     model_id, project_id=project_id
                 )
-                assert len(versions) == 1
-                assert str(versions[0].version_id) == data["version_id"]
+                assert versions == []
     finally:
         app.dependency_overrides.pop(get_remote_provider_registry, None)
 
 
 
+
+
+def test_seed_registers_full_builtin_catalog_idempotently(server_settings):
+    """ISS-068: seeding reads the single built-in catalog, keeps legacy UUIDs and never duplicates."""
+    from usfds_core.services.training.models.builtin_catalog import BUILTIN_MODEL_CATALOG
+
+    with TestClient(app) as client:
+        dependencies.seed_builtin_models(dependencies._session_factory)
+        _, project_id = _seed_feature_engineered_artifact(settings.storage_dir)
+
+        res = client.get("/api/v1/training/models", params={"project_id": project_id})
+
+        assert res.status_code == 200, res.text
+        builtins = {m["model_name"]: m for m in res.json()["data"]["items"] if m["execution_type"] == "BUILTIN"}
+        assert sorted(builtins) == sorted(spec.model_name for spec in BUILTIN_MODEL_CATALOG)
+        assert len(builtins) == 7
+        assert builtins["random_forest"]["model_id"] == str(dependencies.BUILTIN_RANDOM_FOREST_ID)
+        assert builtins["xgboost"]["model_id"] == str(dependencies.BUILTIN_XGBOOST_ID)
+        for spec in BUILTIN_MODEL_CATALOG:
+            assert builtins[spec.model_name]["model_id"] == str(spec.model_id)
+            assert builtins[spec.model_name]["project_id"] is None
+
+
+def test_train_ffnn_builtin_via_api_completes(server_settings):
+    """ISS-068: a deep built-in trains end to end through the API and yields a CANDIDATE version."""
+    pytest.importorskip("torch")
+    with TestClient(app) as client:
+        fe_artifact_id, project_id = _seed_feature_engineered_artifact(settings.storage_dir)
+        models = client.get("/api/v1/training/models", params={"project_id": project_id}).json()["data"]["items"]
+        ffnn = next(m for m in models if m["model_name"] == "ffnn")
+
+        res_run = client.post(
+            "/api/v1/training/runs",
+            json={
+                "project_id": project_id,
+                "model_id": ffnn["model_id"],
+                "dataset_artifact_id": fe_artifact_id,
+                "hyperparameters": {"epochs": 2, "batch_size": 16},
+                "run_name": "api-builtin-ffnn-run",
+            },
+        )
+
+        assert res_run.status_code == 201, res_run.text
+        run_data = res_run.json()["data"]
+        assert run_data["status"] == "COMPLETED", run_data
+        assert run_data["version_id"] is not None
+        res_version = client.get(f"/api/v1/training/versions/{run_data['version_id']}", params={"project_id": project_id})
+        assert res_version.status_code == 200
+        assert res_version.json()["data"]["status"] == "CANDIDATE"
+        assert res_version.json()["data"]["artifact_uri"].endswith("model.joblib")

@@ -463,7 +463,7 @@ export const ProjectManagementView: React.FC = () => {
 													</td>
 
 													{/* Status Badge (Dual-Encoded) */}
-													<td className="py-3.5 px-4 font-mono">
+													<td className="py-3.5 px-4 font-mono whitespace-nowrap">
 														{proj.status === 'ACTIVE' ? (
 															<span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
 																<CheckCircle2 className="w-3 h-3 text-emerald-400" />
@@ -479,7 +479,7 @@ export const ProjectManagementView: React.FC = () => {
 
 													{/* RAW Schema Contract */}
 													<td
-														className="py-3.5 px-4 font-mono"
+														className="py-3.5 px-4 font-mono whitespace-nowrap"
 														onClick={(e) => e.stopPropagation()}
 													>
 														<button
@@ -546,14 +546,14 @@ export const ProjectManagementView: React.FC = () => {
 
 													{/* Actions */}
 													<td
-														className="py-3.5 px-4 text-right"
+														className="py-3.5 px-4 text-right whitespace-nowrap"
 														onClick={(e) => e.stopPropagation()}
 													>
 														<div className="flex items-center justify-end gap-1.5">
 															<button
 																type="button"
 																onClick={() => handleEnterWorkspace(proj)}
-																className="px-3 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold transition inline-flex items-center gap-1 shadow-glow-blue"
+																className="px-3 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold transition inline-flex items-center gap-1 shadow-glow-blue whitespace-nowrap"
 															>
 																<span>Mở không gian làm việc</span>
 																<ArrowRight className="w-3 h-3" />

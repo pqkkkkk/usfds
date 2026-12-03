@@ -239,7 +239,7 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 							<span>Chỉ mô hình AI bắt</span>
 							<BrainCircuit size={15} className="text-cyan-400" aria-hidden="true" />
 						</div>
-						<div className="mt-2 flex items-baseline justify-between">
+						<div className="mt-2 flex items-baseline justify-between flex-wrap gap-2">
 							<span className="text-2xl font-bold font-mono tabular-nums text-slate-100">{aiPct.toFixed(1)}%</span>
 							<span className="text-xs font-mono tabular-nums text-cyan-300">
 								{aiSeg?.fraud_count ?? 0} GD • {formatCurrency(aiSeg?.fraud_amount)}
@@ -255,7 +255,7 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 							<span>Đồng thuận kết hợp (AI + Luật)</span>
 							<ShieldCheck size={15} className="text-purple-400" aria-hidden="true" />
 						</div>
-						<div className="mt-2 flex items-baseline justify-between">
+						<div className="mt-2 flex items-baseline justify-between flex-wrap gap-2">
 							<span className="text-2xl font-bold font-mono tabular-nums text-slate-100">{overlapPct.toFixed(1)}%</span>
 							<span className="text-xs font-mono tabular-nums text-purple-300">
 								{overlapSeg?.fraud_count ?? 0} GD • {formatCurrency(overlapSeg?.fraud_amount)}
@@ -271,7 +271,7 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 							<span>Chỉ luật nghiệp vụ bắt</span>
 							<Scale size={15} className="text-amber-400" aria-hidden="true" />
 						</div>
-						<div className="mt-2 flex items-baseline justify-between">
+						<div className="mt-2 flex items-baseline justify-between flex-wrap gap-2">
 							<span className="text-2xl font-bold font-mono tabular-nums text-slate-100">{rulePct.toFixed(1)}%</span>
 							<span className="text-xs font-mono tabular-nums text-amber-300">
 								{ruleSeg?.fraud_count ?? 0} GD • {formatCurrency(ruleSeg?.fraud_amount)}

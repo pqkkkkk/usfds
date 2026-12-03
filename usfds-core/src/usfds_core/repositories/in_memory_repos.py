@@ -133,9 +133,20 @@ class InMemoryModelVersionRepository(IModelVersionRepository):
         self._versions: Dict[UUID, ModelVersion] = {}
 
     def save(self, version: ModelVersion) -> ModelVersion:
-        from usfds_core.repositories.base_model_version_repo import DuplicateModelVersionError
+        from usfds_core.repositories.base_model_version_repo import (
+            DuplicateModelVersionError,
+            DuplicateRunModelVersionError,
+        )
 
         for existing in self._versions.values():
+            if (
+                version.run_id is not None
+                and existing.run_id == version.run_id
+                and existing.version_id != version.version_id
+            ):
+                raise DuplicateRunModelVersionError(
+                    f"ModelVersion already exists for training run {version.run_id}."
+                )
             if (
                 existing.project_id == version.project_id
                 and existing.model_id == version.model_id
@@ -151,6 +162,12 @@ class InMemoryModelVersionRepository(IModelVersionRepository):
 
     def get_by_id(self, version_id: UUID) -> Optional[ModelVersion]:
         return self._versions.get(version_id)
+
+    def get_by_run_id(self, run_id: UUID) -> Optional[ModelVersion]:
+        for existing in self._versions.values():
+            if existing.run_id == run_id:
+                return existing
+        return None
 
     @staticmethod
     def _matches_scope(

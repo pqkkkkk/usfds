@@ -216,17 +216,17 @@ export const Topbar = ({
 			</div>
 
 			{/* Global Omnisearch (Ctrl+K) */}
-			<div className="flex-1 max-w-md mx-6 hidden md:block">
+			<div className="flex-1 max-w-md mx-6 hidden lg:block min-w-0">
 				<button
 					type="button"
 					onClick={onOpenOmnisearch}
-					className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg bg-dark-950/80 hover:bg-dark-950 border border-dark-700/70 hover:border-dark-600 text-xs text-slate-400 transition group focus-ring"
+					className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-dark-950/80 hover:bg-dark-950 border border-dark-700/70 hover:border-dark-600 text-xs text-slate-400 transition group focus-ring min-w-0"
 				>
-					<div className="flex items-center gap-2">
-						<Search className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-400" />
-						<span>Tìm kiếm tập dữ liệu, mô hình, luật, giao dịch...</span>
+					<div className="flex items-center gap-2 min-w-0 flex-1">
+						<Search className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-400 shrink-0" />
+						<span className="truncate whitespace-nowrap min-w-0 flex-1 text-left">Tìm kiếm tập dữ liệu, mô hình, luật, giao dịch...</span>
 					</div>
-					<kbd className="px-1.5 py-0.5 rounded text-[10px] bg-dark-850 border border-dark-700 text-slate-400 font-mono">
+					<kbd className="px-1.5 py-0.5 rounded text-[10px] bg-dark-850 border border-dark-700 text-slate-400 font-mono shrink-0">
 						Ctrl+K
 					</kbd>
 				</button>
@@ -244,7 +244,7 @@ export const Topbar = ({
 				<button
 					type="button"
 					onClick={onOpenOmnisearch}
-					className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-dark-800 rounded-md transition md:hidden"
+					className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-dark-800 rounded-md transition lg:hidden"
 					title="Tìm kiếm"
 				>
 					<Search className="w-4 h-4" />

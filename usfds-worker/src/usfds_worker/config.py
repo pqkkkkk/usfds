@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from typing import Optional
 
 ALL_QUEUES = ("training", "batch_inference", "data_pipeline", "analytics")
 
@@ -23,6 +24,21 @@ class WorkerSettings:
 	concurrency: int = 1
 	lock_duration_ms: int = 60_000
 	enabled_queues: tuple[str, ...] = ALL_QUEUES
+	graph_engine: str = "ladybug"
+	age_db_url: Optional[str] = None
+	age_graph_name: str = "usfds_graph"
+	graph_sync_batch_size: int = 500
+	graph_sync_auto: bool = True
+	# Pluggable OLAP Analytic Engine (ISS-067)
+	olap_engine: str = "duckdb"
+	clickhouse_host: str = ""
+	clickhouse_port: int = 8123
+	clickhouse_user: str = "default"
+	clickhouse_password: str = ""
+	clickhouse_database: str = "usfds"
+	clickhouse_secure: bool = False
+	olap_sync_batch_size: int = 20_000
+	olap_sync_auto: bool = True
 
 	@classmethod
 	def from_env(cls) -> "WorkerSettings":
@@ -41,4 +57,18 @@ class WorkerSettings:
 			concurrency=int(os.getenv("USFDS_WORKER_CONCURRENCY", "1")),
 			lock_duration_ms=int(os.getenv("USFDS_WORKER_LOCK_MS", "60000")),
 			enabled_queues=queues,
+			graph_engine=os.getenv("USFDS_GRAPH_ENGINE", "ladybug").strip().lower(),
+			age_db_url=os.getenv("USFDS_AGE_DB_URL") or None,
+			age_graph_name=os.getenv("USFDS_AGE_GRAPH_NAME", "usfds_graph"),
+			graph_sync_batch_size=int(os.getenv("USFDS_GRAPH_SYNC_BATCH_SIZE", "500")),
+			graph_sync_auto=os.getenv("USFDS_GRAPH_SYNC_AUTO", "true").lower() == "true",
+			olap_engine=os.getenv("USFDS_OLAP_ENGINE", "duckdb").strip().lower(),
+			clickhouse_host=os.getenv("USFDS_CLICKHOUSE_HOST", "").strip(),
+			clickhouse_port=int(os.getenv("USFDS_CLICKHOUSE_PORT", "8123")),
+			clickhouse_user=os.getenv("USFDS_CLICKHOUSE_USER", "default"),
+			clickhouse_password=os.getenv("USFDS_CLICKHOUSE_PASSWORD", ""),
+			clickhouse_database=os.getenv("USFDS_CLICKHOUSE_DATABASE", "usfds"),
+			clickhouse_secure=os.getenv("USFDS_CLICKHOUSE_SECURE", "false").lower() == "true",
+			olap_sync_batch_size=int(os.getenv("USFDS_OLAP_SYNC_BATCH_SIZE", "20000")),
+			olap_sync_auto=os.getenv("USFDS_OLAP_SYNC_AUTO", "true").lower() == "true",
 		)

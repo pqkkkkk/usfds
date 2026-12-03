@@ -1,5 +1,5 @@
 # 03 — Architecture Principles, System Invariants & Guardrail Matrix
-<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added; bug details moved to docs/issues. [26-11-29] Updated INV-003 and INV-011 for archive-only lineage lifecycle (ISS-065). -->
+<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added; bug details moved to docs/issues. [26-11-29] Updated INV-003 and INV-011 for archive-only lineage lifecycle (ISS-065). [26-11-30] Updated P-02, P-04, INV-016 conformance for pluggable Graph Engine (ISS-066) and OLAP engine (ISS-067). [26-12-01] Updated INV-012 for 1 TrainingRun <-> 1 ModelVersion uniqueness & idempotency. -->
 
 Read this file for **every** task (plan and review).
 
@@ -21,7 +21,7 @@ Read this file for **every** task (plan and review).
 
 ### `P-02` — Pluggable
 - **Rule:** A variant (trainer, model plugin, feature script, compute provider, storage backend, queue, analytic / graph engine) is added by implementing a port and registering it. Never by adding `if/else` on a type at call sites.
-- **Conformance:** mature in model management (`BUILTIN` / `SCRIPT` trainers, `IRemoteComputeProvider` + `RemoteProviderRegistry`), storage (`IFileStorage`), dispatchers (local / queue / routing). Other modules adopt it as they evolve.
+- **Conformance:** mature in model management (`BUILTIN` / `SCRIPT` trainers, `IRemoteComputeProvider` + `RemoteProviderRegistry`), graph engines (`IGraphEngineProvider` + `GraphEngineRegistry`: `ladybug`, `apache_age`; `ISS-066`), OLAP analytics (`IAnalyticEngineProvider` + `AnalyticEngineRegistry` with `DuckDBAnalyticEngine` and `ClickHouseAnalyticEngine`, `ISS-067`), storage (`IFileStorage`), dispatchers (local / queue / routing). Other modules adopt it as they evolve. <!-- [26-11-30] -->
 - **Gaps:** engines without a port (`ISS-057`).
 - **Enforcement:** Tier 3.
 
@@ -38,7 +38,7 @@ Read this file for **every** task (plan and review).
 
 ### `P-04` — Dependency inversion
 - **Rule:** `usfds-core` depends only on ports (abstract classes). Concrete adapters live in `usfds-infra` and are wired at composition roots (`usfds-server/providers`, `usfds-worker/main`). Stateful engines (warehouse store, graph DB) are always behind a port. **Sole exception:** job executors may import compute libraries directly.
-- **Conformance:** repositories, `IFileStorage`, dispatchers, notifiers, compute providers, token / password providers are ports. `ProjectWarehouse`, the LadybugDB graph implementation and some API-called DuckDB readers live in core.
+- **Conformance:** repositories, `IFileStorage`, dispatchers, notifiers, compute providers, token / password providers, graph engines (`IGraphEngineProvider`, `IGraphFactSource`, with `LadybugGraphEngine`, `ApacheAgeGraphEngine`, `DuckDBGraphFactSource` in `usfds-infra`; `ISS-066`), and OLAP insight analytics (`IAnalyticEngineProvider` / `SqlInsightEngine`, removed from `CORE_ENGINE_IMPORT_ALLOWLIST` and `PANDAS_IMPORT_ALLOWLIST` in `ISS-067`) are ports. `ProjectWarehouse` and some API-called DuckDB readers still live in core. <!-- [26-11-30] -->
 - **Gaps:** `ISS-057`.
 - **Enforcement:** Tier 1 — `INV-005` import guard + `test_core_engine_imports_limited_to_allowlist` (frozen, shrink-only allowlist of core files importing `duckdb` / `ladybug`; files named `executor.py` are exempt). The guard sees direct imports only; services that reach DuckDB through `create_bounded_duckdb_connection` / `duckdb_io` are covered by Tier 3 and listed in `ISS-057`.
 
@@ -98,7 +98,7 @@ Read this file for **every** task (plan and review).
 - **Enforcement:** Tier 1 (`usfds-worker/tests/test_worker_guards.py`) + Tier 2 (`test_queue_mode_api.py`, `test_queue_timeout_api.py`, `test_remote_poller.py`) + Tier 3.
 
 ### `INV-016` — No pandas for data processing
-- **Rule:** New code never uses `pandas` in `usfds-core`, `usfds-infra`, `usfds-server`, or `usfds-worker` — neither `import pandas` nor DataFrame producers such as DuckDB `.df()` / `.fetchdf()` or Arrow `.to_pandas()`. Use bounded DuckDB (`INV-007`) or PyArrow; at the model fit / predict boundary pass NumPy / Arrow. Legacy files are frozen in a shrink-only allowlist; migrating a file means removing its entry.
+- **Rule:** New code never uses `pandas` in `usfds-core`, `usfds-infra`, `usfds-server`, or `usfds-worker` — neither `import pandas` nor DataFrame producers such as DuckDB `.df()` / `.fetchdf()` or Arrow `.to_pandas()`. Use bounded DuckDB (`INV-007`) or PyArrow; at the model fit / predict boundary pass NumPy / Arrow. Legacy files are frozen in a shrink-only allowlist; migrating a file means removing its entry. Sole approved addition: `services/training/models/deep/frame_features.py` (deep built-in frame helpers, user-approved `ISS-068`, tracked in `ISS-055`). <!-- [26-11-30] -->
 - **Enforcement:** Tier 1 — `test_pandas_imports_limited_to_allowlist` + `test_pandas_allowlist_has_no_stale_entries` (`usfds-core/tests/test_architecture_guards.py`). Migration: `ISS-055`.
 
 ---
@@ -128,7 +128,7 @@ Read this file for **every** task (plan and review).
 ### `INV-012` — Optimistic concurrency & immutable history
 - **Rule:**
   - `Case` updates check `expected_version` (optimistic locking → `CaseConflictError`).
-  - Editing a `Rule`'s `condition` or `action` always creates a new immutable `RuleVersion`; `ModelVersion` numbers `v1, v2, ...` are unique per `(project_id, model_id)` (unique constraint + retry). `AuditLog` is append-only.
+  - Editing a `Rule`'s `condition` or `action` always creates a new immutable `RuleVersion`; `ModelVersion` numbers `v1, v2, ...` are unique per `(project_id, model_id)` (unique constraint + retry), and each non-null `run_id` produces at most one `ModelVersion` (`uq_model_versions_run_id` + row-locked idempotency in `TrainingOrchestrationService`). `AuditLog` is append-only. <!-- [26-12-01] -->
 - **Enforcement:** Tier 2 (`test_case_repositories.py`, `test_model_version_uniqueness.py`, `test_rule_api.py`).
 
 ---

@@ -4,9 +4,12 @@ import {
 	AlertTriangle,
 	Ban,
 	CheckCircle2,
+	Database,
 	FolderPlus,
 	GitFork,
 	Network,
+	RefreshCw,
+	RotateCcw,
 	Search,
 	ShieldAlert,
 } from 'lucide-react';
@@ -71,6 +74,7 @@ export function NetworkGraphExplorer({
 		toggleEntityType,
 		hideSuperNodes,
 		setHideSuperNodes,
+		engineStatusQuery,
 		hubsQuery,
 		subgraphQuery,
 		edgeTransactionsQuery,
@@ -96,6 +100,9 @@ export function NetworkGraphExplorer({
 		bulkCaseIntake,
 		isBulkIntaking,
 		bulkCaseIntakeError,
+		syncGraph,
+		isSyncingGraph,
+		syncGraphError,
 	} = useNetworkGraph({
 		projectId,
 		initialSeedType,
@@ -139,7 +146,27 @@ export function NetworkGraphExplorer({
 		(hubsQuery.error as Error | null) ||
 		(expandError as Error | null) ||
 		(bulkBlacklistError as Error | null) ||
-		(bulkCaseIntakeError as Error | null);
+		(bulkCaseIntakeError as Error | null) ||
+		(syncGraphError as Error | null);
+
+	const engineStatus = engineStatusQuery.data;
+	const syncStatusLabel = (() => {
+		if (!engineStatus || !engineStatus.requires_sync) {
+			return null;
+		}
+		const { synced_jobs, total_completed_jobs, pending_jobs, syncing_jobs, failed_jobs } =
+			engineStatus.sync_summary;
+		if (syncing_jobs > 0) {
+			return `Đang đồng bộ (${syncing_jobs} tác vụ)...`;
+		}
+		if (pending_jobs > 0) {
+			return `Chờ đồng bộ (${pending_jobs}/${total_completed_jobs} tác vụ)`;
+		}
+		if (failed_jobs > 0) {
+			return `Lỗi đồng bộ (${failed_jobs} tác vụ)`;
+		}
+		return `Đã đồng bộ (${synced_jobs}/${total_completed_jobs})`;
+	})();
 
 	return (
 		<div className="space-y-4">
@@ -147,27 +174,80 @@ export function NetworkGraphExplorer({
 				title="Khám phá đồ thị mạng lưới liên kết (SUC-19)"
 				subtitle="Truy vết cụm chia sẻ thiết bị, IP, thẻ và vòng thông đồng đơn vị chấp nhận bằng openCypher"
 				actions={
-					subgraphQuery.data?.available && (
-						<div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
-							<span className="rounded border border-dark-700 bg-dark-950 px-2 py-0.5">
-								{nodes.length} nút
+					<div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
+						{engineStatus && (
+							<span
+								className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 ${
+									engineStatus.available
+										? 'border-brand-500/40 bg-brand-950/30 text-brand-200'
+										: 'border-rose-500/40 bg-rose-950/30 text-rose-200'
+								}`}
+							>
+								<Database size={12} aria-hidden="true" />
+								<span>{engineStatus.display_name}</span>
 							</span>
-							<span className="rounded border border-dark-700 bg-dark-950 px-2 py-0.5">
-								{edges.length} cạnh
+						)}
+						{syncStatusLabel && (
+							<span className="rounded border border-dark-700 bg-dark-950 px-2 py-0.5 text-slate-300">
+								{syncStatusLabel}
 							</span>
-							<span className="rounded border border-amber-500/40 bg-amber-950/30 px-2 py-0.5 text-amber-200">
-								{patterns.length} mẫu hình
-							</span>
-						</div>
-					)
+						)}
+						{engineStatus?.requires_sync && engineStatus.available && canCreateCase && (
+							<>
+								<button
+									type="button"
+									disabled={isSyncingGraph}
+									onClick={() => void syncGraph({ mode: 'incremental' })}
+									className={BUTTON_SECONDARY_CLASS}
+								>
+									<RefreshCw size={12} className={isSyncingGraph ? 'animate-spin' : ''} aria-hidden="true" />
+									<span>Đồng bộ đồ thị</span>
+								</button>
+								<button
+									type="button"
+									disabled={isSyncingGraph}
+									onClick={() => void syncGraph({ mode: 'full_rebuild' })}
+									className={BUTTON_SECONDARY_CLASS}
+								>
+									<RotateCcw size={12} aria-hidden="true" />
+									<span>Tái tạo toàn bộ</span>
+								</button>
+							</>
+						)}
+						{subgraphQuery.data?.available && (
+							<>
+								<span className="rounded border border-dark-700 bg-dark-950 px-2 py-0.5">
+									{nodes.length} nút
+								</span>
+								<span className="rounded border border-dark-700 bg-dark-950 px-2 py-0.5">
+									{edges.length} cạnh
+								</span>
+								<span className="rounded border border-amber-500/40 bg-amber-950/30 px-2 py-0.5 text-amber-200">
+									{patterns.length} mẫu hình
+								</span>
+							</>
+						)}
+					</div>
 				}
 			>
+				{engineStatus && !engineStatus.available && (
+					<div
+						role="alert"
+						className="flex items-start gap-2.5 rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-200"
+					>
+						<AlertTriangle size={14} className="mt-0.5 shrink-0 text-rose-400" aria-hidden="true" />
+						<span>
+							{engineStatus.unavailable_reason ||
+								`Động cơ đồ thị ${engineStatus.display_name} hiện không khả dụng.`}
+						</span>
+					</div>
+				)}
 				<form
 					onSubmit={(event) => {
 						event.preventDefault();
 						searchSeed();
 					}}
-					className="grid gap-3 md:grid-cols-[160px_minmax(0,1fr)_auto_auto_auto]"
+					className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-[150px_minmax(180px,1fr)_auto_auto_auto]"
 				>
 					<select
 						aria-label="Loại thực thể hạt giống"
