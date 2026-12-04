@@ -51,59 +51,61 @@ export const InvestigationModule = () => {
 
 	return (
 		<div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-dark-950 text-slate-100">
-			<PageHeader
-				title="Điều tra gian lận & quản lý hồ sơ"
-				subtitle={
-					currentProject
-						? `Điều tra hồ sơ giao dịch nghi vấn, đối chiếu chuẩn hành vi lịch sử và phản hồi chính sách cho dự án "${currentProject.project_name}"`
-						: 'Quản lý hàng đợi hồ sơ điều tra, phân tích bằng chứng AI/luật và cập nhật danh sách chặn thực thể'
-				}
-				breadcrumbs={breadcrumbs}
-				actions={
-					<nav
-						className="inline-flex items-center rounded-lg border border-dark-700 bg-dark-900 p-1 text-xs"
-						aria-label="Chế độ xem điều tra"
-					>
-						<NavLink
-							end
-							to="/investigation"
-							className={({ isActive }) =>
-								`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${isActive || isWorkbenchView
-									? 'bg-brand-600 text-white shadow-sm'
-									: 'text-slate-300 hover:text-slate-100'
-								}`
-							}
+			{!isWorkbenchView && (
+				<PageHeader
+					title="Điều tra gian lận & quản lý hồ sơ"
+					subtitle={
+						currentProject
+							? `Điều tra hồ sơ giao dịch nghi vấn, đối chiếu chuẩn hành vi lịch sử và phản hồi chính sách cho dự án "${currentProject.project_name}"`
+							: 'Quản lý hàng đợi hồ sơ điều tra, phân tích bằng chứng AI/luật và cập nhật danh sách chặn thực thể'
+					}
+					breadcrumbs={breadcrumbs}
+					actions={
+						<nav
+							className="inline-flex items-center rounded-lg border border-dark-700 bg-dark-900 p-1 text-xs"
+							aria-label="Chế độ xem điều tra"
 						>
-							<Briefcase size={14} aria-hidden="true" />
-							<span>Hàng đợi hồ sơ</span>
-						</NavLink>
-						<NavLink
-							to="/investigation/network"
-							className={({ isActive }) =>
-								`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${isActive
-									? 'bg-brand-600 text-white shadow-sm'
-									: 'text-slate-300 hover:text-slate-100'
-								}`
-							}
-						>
-							<Network size={14} aria-hidden="true" />
-							<span>Khám phá mạng lưới</span>
-						</NavLink>
-						<NavLink
-							to="/investigation/policies"
-							className={({ isActive }) =>
-								`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${isActive
-									? 'bg-brand-600 text-white shadow-sm'
-									: 'text-slate-300 hover:text-slate-100'
-								}`
-							}
-						>
-							<ShieldAlert size={14} aria-hidden="true" />
-							<span>Chính sách & danh sách theo dõi</span>
-						</NavLink>
-					</nav>
-				}
-			/>
+							<NavLink
+								end
+								to="/investigation"
+								className={({ isActive }) =>
+									`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${isActive
+										? 'bg-brand-600 text-white shadow-sm'
+										: 'text-slate-300 hover:text-slate-100'
+									}`
+								}
+							>
+								<Briefcase size={14} aria-hidden="true" />
+								<span>Hàng đợi hồ sơ</span>
+							</NavLink>
+							<NavLink
+								to="/investigation/network"
+								className={({ isActive }) =>
+									`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${isActive
+										? 'bg-brand-600 text-white shadow-sm'
+										: 'text-slate-300 hover:text-slate-100'
+									}`
+								}
+							>
+								<Network size={14} aria-hidden="true" />
+								<span>Khám phá mạng lưới</span>
+							</NavLink>
+							<NavLink
+								to="/investigation/policies"
+								className={({ isActive }) =>
+									`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${isActive
+										? 'bg-brand-600 text-white shadow-sm'
+										: 'text-slate-300 hover:text-slate-100'
+									}`
+								}
+							>
+								<ShieldAlert size={14} aria-hidden="true" />
+								<span>Chính sách & danh sách theo dõi</span>
+							</NavLink>
+						</nav>
+					}
+				/>
+			)}
 
 			<main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
 				{isLoading ? (

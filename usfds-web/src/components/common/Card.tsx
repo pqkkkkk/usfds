@@ -10,14 +10,14 @@ export function Card({ className, header, footer, children, ...props }: CardProp
   return (
     <div
       className={cn(
-        'rounded-xl bg-dark-900 border border-dark-700/80 shadow-md shadow-dark-950/20 overflow-hidden flex flex-col',
+        'rounded-xl bg-dark-900 border border-dark-700/60 shadow-sm overflow-hidden flex flex-col',
         className
       )}
       {...props}
     >
-      {header && <div className="px-5 py-3.5 border-b border-dark-700/80 bg-dark-850/50">{header}</div>}
+      {header && <div className="px-5 py-3.5 border-b border-dark-800 bg-transparent">{header}</div>}
       <div className="p-5 flex-1">{children}</div>
-      {footer && <div className="px-5 py-3 border-t border-dark-700/80 bg-dark-850/30">{footer}</div>}
+      {footer && <div className="px-5 py-3 border-t border-dark-800 bg-transparent">{footer}</div>}
     </div>
   );
 }

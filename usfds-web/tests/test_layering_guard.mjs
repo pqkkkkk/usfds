@@ -21,7 +21,6 @@ const COMPONENT_API_IMPORT_ALLOWLIST = new Set([
 	'src/components/modules/detection/DetectionJobsHubView.tsx',
 	'src/components/modules/detection/DetectionResultExplorerView.tsx',
 	'src/components/modules/investigation/CaseQueueView.tsx',
-	'src/components/modules/investigation/CaseWorkbenchView.tsx',
 	'src/components/modules/investigation/PoliciesView.tsx',
 	'src/components/modules/model/ActivateModelModal.tsx',
 	'src/components/modules/model/ImportCustomModelModal.tsx',

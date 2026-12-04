@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
+import { MetricStrip } from '../../common/MetricStrip';
 import { detectionApi } from '@/api';
 import { investigationApi } from '../../../api/investigationApi';
 import { useProject, useActorContext } from '@/hooks';
@@ -31,22 +32,22 @@ const STATUS_BADGE_MAP: Record<
 > = {
 	COMPLETED: {
 		label: 'COMPLETED',
-		className: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
+		className: 'bg-emerald-500/12 text-emerald-400',
 		icon: CheckCircle2,
 	},
 	RUNNING: {
 		label: 'RUNNING',
-		className: 'bg-brand-500/10 text-brand-400 border-brand-500/30',
+		className: 'bg-brand-500/12 text-brand-400',
 		icon: RefreshCw,
 	},
 	PENDING: {
 		label: 'PENDING',
-		className: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
+		className: 'bg-amber-500/12 text-amber-400',
 		icon: Clock,
 	},
 	FAILED: {
 		label: 'FAILED',
-		className: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
+		className: 'bg-rose-500/12 text-rose-400',
 		icon: AlertTriangle,
 	},
 };
@@ -183,90 +184,47 @@ export function DetectionJobsHubView() {
 				}
 			/>
 
-			<div className="flex-1 overflow-y-auto p-6 space-y-6">
-				{/* KPI Summary Row */}
-				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-start justify-between">
-						<div>
-							<p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-								Tổng số phiên phát hiện
-							</p>
-							<p className="text-2xl font-bold font-mono text-slate-100 mt-1">
-								{kpis.totalJobs}
-							</p>
-							<p className="text-[11px] text-slate-500 mt-1">
-								<span className="text-emerald-400 font-mono">
-									{kpis.completedJobs}
-								</span>{' '}
-								completed scans
-							</p>
-						</div>
-						<div className="w-9 h-9 rounded-lg bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-400">
-							<Layers className="w-4 h-4" />
-						</div>
-					</div>
-
-					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-start justify-between">
-						<div>
-							<p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-								Số giao dịch đã quét
-							</p>
-							<p className="text-2xl font-bold font-mono text-slate-100 mt-1">
-								{kpis.totalScanned.toLocaleString()}
-							</p>
-							<p className="text-[11px] text-slate-500 mt-1">
-								RAW artifacts & uploaded files
-							</p>
-						</div>
-						<div className="w-9 h-9 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
-							<Database className="w-4 h-4" />
-						</div>
-					</div>
-
-					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-start justify-between">
-						<div>
-							<p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-								Bất thường bị gắn cờ
-							</p>
-							<p className="text-2xl font-bold font-mono text-rose-400 mt-1">
-								{kpis.totalFlagged.toLocaleString()}
-							</p>
-							<p className="text-[11px] text-slate-500 mt-1">
-								Flagged rate:{' '}
-								<span className="text-amber-400 font-mono">
-									{kpis.overallFlagRate}%
-								</span>
-							</p>
-						</div>
-						<div className="w-9 h-9 rounded-lg bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400">
-							<ShieldAlert className="w-4 h-4" />
-						</div>
-					</div>
-
-					<div
-						onClick={() => navigate('/investigation')}
-						className="p-4 rounded-xl bg-dark-900 border border-dark-800 hover:border-amber-500/40 cursor-pointer transition flex items-start justify-between group"
-					>
-						<div>
-							<p className="text-[11px] font-medium uppercase tracking-wider text-slate-400 group-hover:text-amber-300 transition">
-								Hồ sơ đã chuyển
-							</p>
-							<p className="text-2xl font-bold font-mono text-amber-400 mt-1">
-								{totalCases}
-							</p>
-							<p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
-								Xem trong hàng đợi điều tra
-								<ArrowUpRight className="w-3 h-3 text-amber-400" />
-							</p>
-						</div>
-						<div className="w-9 h-9 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-							<Briefcase className="w-4 h-4" />
-						</div>
-					</div>
-				</div>
+			<div className="flex-1 overflow-y-auto p-6 space-y-5">
+				{/* KPI Summary Strip */}
+				<MetricStrip
+					aria-label="Thống kê phiên phát hiện"
+					items={[
+						{
+							label: 'Tổng số phiên phát hiện',
+							value: kpis.totalJobs,
+							subtext: `${kpis.completedJobs} completed scans`,
+							icon: <Layers className="w-4 h-4" />,
+							iconClassName: 'bg-brand-500/12 text-brand-400',
+						},
+						{
+							label: 'Số giao dịch đã quét',
+							value: kpis.totalScanned.toLocaleString(),
+							subtext: 'RAW artifacts & uploaded files',
+							icon: <Database className="w-4 h-4" />,
+							iconClassName: 'bg-sky-500/12 text-sky-400',
+						},
+						{
+							label: 'Bất thường bị gắn cờ',
+							value: kpis.totalFlagged.toLocaleString(),
+							valueClassName: 'text-rose-400',
+							subtext: `Flagged rate: ${kpis.overallFlagRate}%`,
+							icon: <ShieldAlert className="w-4 h-4" />,
+							iconClassName: 'bg-rose-500/12 text-rose-400',
+						},
+						{
+							label: 'Hồ sơ đã chuyển',
+							value: totalCases,
+							valueClassName: 'text-amber-400',
+							subtext: 'Xem trong hàng đợi điều tra →',
+							icon: <Briefcase className="w-4 h-4" />,
+							iconClassName: 'bg-amber-500/12 text-amber-400',
+							onClick: () => navigate('/investigation'),
+						},
+					]}
+				/>
 
 				{/* Filter & Search Toolbar */}
-				<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-dark-900/90 border border-dark-800 p-3.5 rounded-xl">
+				<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
 					<div className="relative flex-1 max-w-md">
 						<Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
 						<input
@@ -274,7 +232,7 @@ export function DetectionJobsHubView() {
 							value={searchQuery}
 							onChange={(e) => setSearchQuery(e.target.value)}
 							placeholder="Tìm theo tên phiên, tập dữ liệu/tệp đầu vào hoặc mô hình..."
-							className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-dark-950 border border-dark-700 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-brand-500"
+							className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-dark-900 border border-dark-700/80 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-brand-500"
 						/>
 					</div>
 
@@ -285,8 +243,8 @@ export function DetectionJobsHubView() {
 								type="button"
 								onClick={() => setStatusFilter(st)}
 								className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${statusFilter === st
-									? 'bg-brand-600/20 text-brand-300 border border-brand-500/40'
-									: 'bg-dark-950 text-slate-400 border border-dark-800 hover:text-slate-200'
+									? 'bg-brand-600/20 text-brand-300'
+									: 'bg-dark-900 text-slate-400 border border-dark-700/60 hover:text-slate-200'
 									}`}
 							>
 								{st}
@@ -296,7 +254,7 @@ export function DetectionJobsHubView() {
 				</div>
 
 				{/* Jobs Table */}
-				<div className="rounded-xl bg-dark-900 border border-dark-800 overflow-hidden">
+				<div className="rounded-xl bg-dark-900 border border-dark-700/60 overflow-hidden shadow-sm">
 					{isLoading ? (
 						<div className="p-12 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
 							<RefreshCw className="w-5 h-5 animate-spin text-brand-400" />
@@ -391,7 +349,7 @@ export function DetectionJobsHubView() {
 												</td>
 
 												<td className="py-3.5 px-4">
-													<div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-dark-950 border border-dark-700 text-[11px] text-slate-300">
+													<div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-dark-850 text-[11px] text-slate-300">
 														{isArtifactSource ? (
 															<Database className="w-3 h-3 text-sky-400 shrink-0" />
 														) : (
@@ -421,7 +379,7 @@ export function DetectionJobsHubView() {
 														)}
 														<span
 															className={`px-1.5 py-0.2 rounded text-[10px] font-medium ${job.use_rules
-																? 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
+																? 'bg-amber-500/12 text-amber-300'
 																: 'bg-dark-800 text-slate-500'
 																}`}
 														>
@@ -434,7 +392,7 @@ export function DetectionJobsHubView() {
 
 												<td className="py-3.5 px-4">
 													<span
-														className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold border ${statusInfo.className}`}
+														className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[10px] font-semibold ${statusInfo.className}`}
 													>
 														<StatusIcon className="w-3 h-3" />
 														{statusInfo.label}
@@ -460,19 +418,19 @@ export function DetectionJobsHubView() {
 															<div className="flex items-center justify-end gap-1.5 font-mono text-[11px]">
 																<span
 																	title="Chặn ngay (REJECT)"
-																	className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30"
+																	className="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-300"
 																>
 																	R: {rejectCount}
 																</span>
 																<span
 																	title="Xem xét thủ công (REVIEW)"
-																	className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30"
+																	className="px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-300"
 																>
 																	V: {reviewCount}
 																</span>
 																<span
 																	title="Sạch (ALLOW)"
-																	className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+																	className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-400"
 																>
 																	A: {allowCount}
 																</span>

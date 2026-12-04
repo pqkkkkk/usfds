@@ -31,10 +31,10 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
 
     const variantClasses = {
       primary: 'bg-brand-600 text-white hover:bg-brand-500 shadow-sm shadow-brand-900/40',
-      secondary: 'bg-dark-800 text-slate-200 hover:bg-dark-750 border border-dark-700',
-      outline: 'bg-transparent text-slate-300 hover:text-slate-100 hover:bg-dark-800 border border-dark-600',
+      secondary: 'bg-dark-800 text-slate-200 hover:bg-dark-750 border border-dark-700/70',
+      outline: 'bg-transparent text-slate-300 hover:text-slate-100 hover:bg-dark-800 border border-dark-700',
       ghost: 'bg-transparent text-slate-400 hover:text-slate-200 hover:bg-dark-800',
-      danger: 'bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30',
+      danger: 'bg-rose-500/15 text-rose-300 hover:bg-rose-500/25',
     };
 
     const sizeClasses = {

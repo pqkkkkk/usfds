@@ -16,12 +16,12 @@ export function Badge({
   ...props
 }: BadgeProps) {
   const variantClasses: Record<BadgeVariant, string> = {
-    success: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-    warning: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-    danger: 'bg-rose-500/10 text-rose-400 border-rose-500/20',
-    info: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
-    purple: 'bg-purple-500/10 text-purple-400 border-purple-500/20',
-    neutral: 'bg-dark-800 text-slate-400 border-dark-700',
+    success: 'bg-emerald-500/12 text-emerald-400',
+    warning: 'bg-amber-500/12 text-amber-400',
+    danger: 'bg-rose-500/12 text-rose-400',
+    info: 'bg-sky-500/12 text-sky-400',
+    purple: 'bg-purple-500/12 text-purple-400',
+    neutral: 'bg-dark-800 text-slate-300',
   };
 
   const sizeClasses = {
@@ -32,7 +32,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded border tracking-wide uppercase',
+        'inline-flex items-center gap-1 rounded-md tracking-wide uppercase',
         variantClasses[variant],
         sizeClasses[size],
         className

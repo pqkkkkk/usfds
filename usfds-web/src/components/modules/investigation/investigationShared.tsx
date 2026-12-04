@@ -10,10 +10,10 @@ import {
 import type { CaseStatus, EntityType } from '../../../types/investigation';
 
 export const INPUT_CLASS =
-	'w-full min-w-0 rounded-lg border border-dark-700 bg-dark-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 transition-colors';
+	'w-full min-w-0 rounded-lg border border-dark-700/80 bg-dark-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 transition-colors';
 
 export const BUTTON_SECONDARY_CLASS =
-	'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-dark-700 bg-dark-850 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-dark-800 hover:text-slate-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer';
+	'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-dark-700/70 bg-dark-850 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-dark-800 hover:text-slate-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer';
 
 export const BUTTON_PRIMARY_CLASS =
 	'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-brand-500/40 bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer';
@@ -115,12 +115,12 @@ export function StatusBadge({ value }: { value: string }) {
 	const isMuted = ['LOW', 'REMOVED'].includes(value);
 
 	const styleClass = isDanger
-		? 'bg-rose-500/12 text-rose-300 border-rose-500/30'
+		? 'bg-rose-500/12 text-rose-300'
 		: isSuccess
-			? 'bg-emerald-500/12 text-emerald-300 border-emerald-500/30'
+			? 'bg-emerald-500/12 text-emerald-300'
 			: isMuted
-				? 'bg-dark-800 text-slate-300 border-dark-700'
-				: 'bg-amber-500/12 text-amber-300 border-amber-500/30';
+				? 'bg-dark-800 text-slate-300'
+				: 'bg-amber-500/12 text-amber-300';
 
 	const Icon = isDanger
 		? ShieldAlert
@@ -134,7 +134,7 @@ export function StatusBadge({ value }: { value: string }) {
 
 	return (
 		<span
-			className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-mono font-medium uppercase tracking-wide ${styleClass}`}
+			className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-mono font-medium uppercase tracking-wide ${styleClass}`}
 		>
 			<Icon size={12} aria-hidden="true" className="shrink-0" />
 			<span>{formatLabel(value)}</span>
@@ -213,8 +213,8 @@ export function SectionCard({
 	children: ReactNode;
 }) {
 	return (
-		<section className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-dark-700/80 bg-dark-900 shadow-sm">
-			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-dark-700/80 bg-dark-850/50 px-4 py-3">
+		<section className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-dark-700/60 bg-dark-900 shadow-sm">
+			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-dark-800 px-4 py-3">
 				<div className="min-w-0">
 					<div className="flex flex-wrap items-center gap-2">
 						<h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">

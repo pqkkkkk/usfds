@@ -27,6 +27,7 @@ import { useActorContext } from '@/hooks/useActorContext';
 import { formatModelVersion } from '@/utils/formatters';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
+import { MetricStrip } from '../../common/MetricStrip';
 import type {
 	ModelResponse,
 	ModelVersionResponse,
@@ -130,21 +131,21 @@ export const ModelHubView: React.FC = () => {
 		switch (status) {
 			case 'COMPLETED':
 				return (
-					<span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+					<span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-emerald-500/12 text-emerald-400">
 						<CheckCircle2 className="w-3 h-3" />
 						COMPLETED
 					</span>
 				);
 			case 'FAILED':
 				return (
-					<span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30">
+					<span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-rose-500/12 text-rose-400">
 						<XCircle className="w-3 h-3" />
 						FAILED
 					</span>
 				);
 			default:
 				return (
-					<span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+					<span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-amber-500/12 text-amber-400">
 						<Clock className="w-3 h-3" />
 						{status}
 					</span>
@@ -155,7 +156,7 @@ export const ModelHubView: React.FC = () => {
 	const renderVersionStatusBadge = (status: string) => {
 		if (status === 'APPROVED') {
 			return (
-				<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+				<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-emerald-500/12 text-emerald-400">
 					<CheckCircle2 className="w-3 h-3" />
 					APPROVED
 				</span>
@@ -163,14 +164,14 @@ export const ModelHubView: React.FC = () => {
 		}
 		if (status === 'ARCHIVED') {
 			return (
-				<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+				<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/12 text-amber-300">
 					<Archive className="w-3 h-3 text-amber-400" />
 					Đã lưu trữ
 				</span>
 			);
 		}
 		return (
-			<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-brand-500/15 text-brand-400 border border-brand-500/30">
+			<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-brand-500/12 text-brand-400">
 				{status}
 			</span>
 		);
@@ -259,86 +260,53 @@ export const ModelHubView: React.FC = () => {
 						</button>
 					</div>
 				)}
-				{/* KPI Summary Cards */}
-				<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-center justify-between">
-						<div>
-							<div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-								Lượt huấn luyện
-							</div>
-							<div className="text-xl font-bold font-mono text-slate-100 mt-1">
-								{kpiStats.totalRuns}
-							</div>
-							<div className="text-[11px] text-emerald-400 mt-0.5 font-mono">
-								{kpiStats.completedCount} completed
-							</div>
-						</div>
-						<div className="w-10 h-10 rounded-xl bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-400">
-							<Play className="w-5 h-5" />
-						</div>
-					</div>
-
-					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-center justify-between">
-						<div>
-							<div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-								Mô hình đã đăng ký
-							</div>
-							<div className="text-xl font-bold font-mono text-slate-100 mt-1">
-								{kpiStats.registeredModelsCount}
-							</div>
-							<div className="text-[11px] text-slate-400 mt-0.5">
-								Plugin tích hợp & tùy chỉnh
-							</div>
-						</div>
-						<div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
-							<Cpu className="w-5 h-5" />
-						</div>
-					</div>
-
-					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-center justify-between">
-						<div>
-							<div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-								Phiên bản đang dùng (đã duyệt)
-							</div>
-							<div className="text-xl font-bold font-mono text-emerald-400 mt-1">
-								{kpiStats.approvedCount}
-							</div>
-							<div className="text-[11px] text-slate-400 mt-0.5">
-								Sẵn sàng cho phát hiện
-							</div>
-						</div>
-						<div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-							<Layers className="w-5 h-5" />
-						</div>
-					</div>
-
-					<div className="p-4 rounded-xl bg-dark-900 border border-dark-800 flex items-center justify-between">
-						<div>
-							<div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-								PR-AUC tốt nhất
-							</div>
-							<div className="text-xl font-bold font-mono text-amber-400 mt-1">
-								{kpiStats.bestPrAuc !== null ? kpiStats.bestPrAuc.toFixed(4) : '—'}
-							</div>
-							<div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[160px]">
-								{kpiStats.bestRunName}
-							</div>
-						</div>
-						<div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-							<Award className="w-5 h-5" />
-						</div>
-					</div>
-				</div>
+				{/* KPI Summary Strip */}
+				<MetricStrip
+					aria-label="Thống kê mô hình"
+					items={[
+						{
+							label: 'Lượt huấn luyện',
+							value: kpiStats.totalRuns,
+							subtext: `${kpiStats.completedCount} completed`,
+							subtextClassName: 'text-emerald-400 font-mono',
+							icon: <Play className="w-4 h-4" />,
+							iconClassName: 'bg-brand-500/12 text-brand-400',
+						},
+						{
+							label: 'Mô hình đã đăng ký',
+							value: kpiStats.registeredModelsCount,
+							subtext: 'Plugin tích hợp & tùy chỉnh',
+							icon: <Cpu className="w-4 h-4" />,
+							iconClassName: 'bg-purple-500/12 text-purple-400',
+						},
+						{
+							label: 'Phiên bản đang dùng (đã duyệt)',
+							value: kpiStats.approvedCount,
+							valueClassName: 'text-emerald-400',
+							subtext: 'Sẵn sàng cho phát hiện',
+							icon: <Layers className="w-4 h-4" />,
+							iconClassName: 'bg-emerald-500/12 text-emerald-400',
+						},
+						{
+							label: 'PR-AUC tốt nhất',
+							value: kpiStats.bestPrAuc !== null ? kpiStats.bestPrAuc.toFixed(4) : '—',
+							valueClassName: 'text-amber-400',
+							subtext: kpiStats.bestRunName,
+							icon: <Award className="w-4 h-4" />,
+							iconClassName: 'bg-amber-500/12 text-amber-400',
+						},
+					]}
+				/>
 
 				{/* Tabs & Filter Bar */}
-				<div className="flex flex-wrap items-center justify-between gap-3 border-b border-dark-800 pb-3">
+				<div className="flex flex-wrap items-center justify-between gap-3">
 					<div className="flex items-center gap-2">
 						<button
 							type="button"
 							onClick={() => setActiveTab('runs')}
-							className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'runs'
-								? 'bg-brand-500 text-white shadow-glow-blue'
-								: 'bg-dark-900 text-slate-400 hover:text-slate-200 border border-dark-800'
+							className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${activeTab === 'runs'
+								? 'bg-brand-600 text-white shadow-sm'
+								: 'bg-dark-900 text-slate-300 hover:text-slate-100 border border-dark-700/60'
 								}`}
 						>
 							Lượt huấn luyện ({runs.length})
@@ -346,16 +314,16 @@ export const ModelHubView: React.FC = () => {
 						<button
 							type="button"
 							onClick={() => setActiveTab('registry')}
-							className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${activeTab === 'registry'
-								? 'bg-brand-500 text-white shadow-glow-blue'
-								: 'bg-dark-900 text-slate-400 hover:text-slate-200 border border-dark-800'
+							className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${activeTab === 'registry'
+								? 'bg-brand-600 text-white shadow-sm'
+								: 'bg-dark-900 text-slate-300 hover:text-slate-100 border border-dark-700/60'
 								}`}
 						>
 							Model Registry ({models.length})
 						</button>
 					</div>
 
-					<div className="flex flex-wrap items-center gap-2.5">
+					<div className="flex flex-wrap items-center gap-2">
 						<div className="relative">
 							<Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
 							<input
@@ -363,12 +331,12 @@ export const ModelHubView: React.FC = () => {
 								value={searchQuery}
 								onChange={(e) => setSearchQuery(e.target.value)}
 								placeholder="Tìm tên lần chạy hoặc mô hình..."
-								className="pl-8 pr-3 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs text-slate-100 focus:border-brand-500 focus:outline-none w-56"
+								className="pl-8 pr-3 py-1.5 bg-dark-900 border border-dark-700/80 rounded-lg text-xs text-slate-100 focus:border-brand-500 focus:outline-none w-56"
 							/>
 						</div>
 
 						{activeTab === 'registry' && (
-							<label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-dark-900 border border-dark-700 text-xs text-slate-300 cursor-pointer select-none">
+							<label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-dark-900 border border-dark-700/80 text-xs text-slate-300 cursor-pointer select-none">
 								<input
 									type="checkbox"
 									checked={includeArchived}
@@ -385,7 +353,7 @@ export const ModelHubView: React.FC = () => {
 									value={statusFilter}
 									onChange={(e) => setStatusFilter(e.target.value)}
 									aria-label="Lọc theo trạng thái"
-									className="px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs text-slate-200 focus:border-brand-500 focus:outline-none"
+									className="px-2.5 py-1.5 bg-dark-900 border border-dark-700/80 rounded-lg text-xs text-slate-200 focus:border-brand-500 focus:outline-none"
 								>
 									<option value="ALL">Status: All</option>
 									<option value="COMPLETED">COMPLETED</option>
@@ -397,7 +365,7 @@ export const ModelHubView: React.FC = () => {
 									value={modelFilter}
 									onChange={(e) => setModelFilter(e.target.value)}
 									aria-label="Lọc theo mô hình"
-									className="px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs text-slate-200 focus:border-brand-500 focus:outline-none"
+									className="px-2.5 py-1.5 bg-dark-900 border border-dark-700/80 rounded-lg text-xs text-slate-200 focus:border-brand-500 focus:outline-none"
 								>
 									<option value="ALL">Model: All</option>
 									{models.map((m) => (
@@ -413,12 +381,12 @@ export const ModelHubView: React.FC = () => {
 
 				{/* Tab 1: Training Runs Table */}
 				{activeTab === 'runs' ? (
-					<div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden">
+					<div className="bg-dark-900 border border-dark-700/60 rounded-xl overflow-hidden shadow-sm">
 						<div className="overflow-x-auto">
 							<table className="w-full text-left border-collapse">
 								<caption className="sr-only">Danh sách các lần chạy huấn luyện mô hình</caption>
 								<thead>
-									<tr className="border-b border-dark-800 bg-dark-950/60 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+									<tr className="border-b border-dark-800 bg-dark-950/40 text-[11px] font-bold uppercase tracking-wider text-slate-400">
 										<th scope="col" className="py-3 px-4">Run Name</th>
 										<th scope="col" className="py-3 px-4">Algorithm / Model</th>
 										<th scope="col" className="py-3 px-4">Version</th>
@@ -534,7 +502,7 @@ export const ModelHubView: React.FC = () => {
 															<button
 																type="button"
 																onClick={() => navigate(`/models/runs/${run.run_id}`)}
-																className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] font-medium text-slate-200 transition inline-flex items-center gap-1"
+																className="px-2.5 py-1 rounded-lg bg-dark-800/70 hover:bg-dark-700 text-[11px] font-medium text-slate-200 transition inline-flex items-center gap-1"
 															>
 																<Eye className="w-3.5 h-3.5 text-brand-400" />
 																<span>Xem</span>
@@ -551,7 +519,7 @@ export const ModelHubView: React.FC = () => {
 																			model: modelObj,
 																		})
 																	}
-																	className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 transition inline-flex items-center gap-1"
+																	className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-300 transition inline-flex items-center gap-1"
 																>
 																	<Rocket className="w-3 h-3" />
 																	<span>Activate</span>
@@ -578,7 +546,7 @@ export const ModelHubView: React.FC = () => {
 							return (
 								<div
 									key={model.model_id}
-									className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden"
+									className="bg-dark-900 border border-dark-700/60 rounded-xl overflow-hidden shadow-sm"
 								>
 									<div
 										onClick={() => toggleExpandModel(model.model_id)}
@@ -606,19 +574,19 @@ export const ModelHubView: React.FC = () => {
 													</span>
 													<span
 														className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${model.execution_type === 'BUILTIN'
-															? 'bg-brand-500/15 text-brand-400 border border-brand-500/30'
-															: 'bg-purple-500/15 text-purple-400 border border-purple-500/30'
+															? 'bg-brand-500/12 text-brand-400'
+															: 'bg-purple-500/12 text-purple-400'
 															}`}
 													>
 														{model.execution_type}
 													</span>
 													{approvedCount > 0 && (
-														<span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+														<span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/12 text-emerald-400">
 															{approvedCount} APPROVED
 														</span>
 													)}
 													{model.status === 'ARCHIVED' && (
-														<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+														<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/12 text-amber-300">
 															<Archive className="w-3 h-3 text-amber-400" />
 															Đã lưu trữ
 														</span>
@@ -639,7 +607,7 @@ export const ModelHubView: React.FC = () => {
 												<button
 													type="button"
 													onClick={() => navigate(`/models/train?modelId=${model.model_id}`)}
-													className="px-3 py-1.5 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 text-xs font-semibold text-brand-300 transition flex items-center gap-1.5"
+													className="px-3 py-1.5 rounded-lg bg-brand-500/12 hover:bg-brand-500/20 text-xs font-semibold text-brand-300 transition flex items-center gap-1.5"
 												>
 													<Play className="w-3.5 h-3.5" />
 													<span>Huấn luyện mô hình</span>
@@ -654,7 +622,7 @@ export const ModelHubView: React.FC = () => {
 														onClick={() => void unarchiveModel(model.model_id)}
 														title="Khôi phục mô hình"
 														aria-label={`Khôi phục ${model.display_name || model.model_name}`}
-														className="p-1.5 rounded-lg bg-dark-800 hover:bg-emerald-500/20 border border-dark-700 text-slate-400 hover:text-emerald-300 transition"
+														className="p-1.5 rounded-lg bg-dark-800/80 hover:bg-emerald-500/20 text-slate-400 hover:text-emerald-300 transition"
 													>
 														<ArchiveRestore className="w-3.5 h-3.5" />
 													</button>
@@ -667,7 +635,7 @@ export const ModelHubView: React.FC = () => {
 														}}
 														title="Lưu trữ mô hình"
 														aria-label={`Lưu trữ ${model.display_name || model.model_name}`}
-														className="p-1.5 rounded-lg bg-dark-800 hover:bg-amber-500/20 border border-dark-700 text-slate-400 hover:text-amber-300 transition"
+														className="p-1.5 rounded-lg bg-dark-800/80 hover:bg-amber-500/20 text-slate-400 hover:text-amber-300 transition"
 													>
 														<Archive className="w-3.5 h-3.5" />
 													</button>
@@ -729,7 +697,7 @@ export const ModelHubView: React.FC = () => {
 																				<button
 																					type="button"
 																					onClick={() => navigate(`/models/runs/${ver.run_id}`)}
-																					className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] text-slate-200 transition"
+																					className="px-2.5 py-1 rounded-lg bg-dark-800/80 hover:bg-dark-700 text-[11px] text-slate-200 transition"
 																				>
 																					Xem lượt huấn luyện
 																				</button>
@@ -737,7 +705,7 @@ export const ModelHubView: React.FC = () => {
 																			<button
 																				type="button"
 																				onClick={() => setLineageVersion(ver)}
-																				className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] text-cyan-300 transition inline-flex items-center gap-1"
+																				className="px-2.5 py-1 rounded-lg bg-dark-800/80 hover:bg-dark-700 text-[11px] text-cyan-300 transition inline-flex items-center gap-1"
 																			>
 																				<GitBranch className="w-3 h-3" />
 																				<span>Phả hệ</span>
@@ -753,7 +721,7 @@ export const ModelHubView: React.FC = () => {
 																							model,
 																						})
 																					}
-																					className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 transition inline-flex items-center gap-1"
+																					className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-300 transition inline-flex items-center gap-1"
 																				>
 																					<Rocket className="w-3 h-3" />
 																					<span>
@@ -770,7 +738,7 @@ export const ModelHubView: React.FC = () => {
 																						onClick={() => void unarchiveModelVersion(model.model_id, ver.version_id)}
 																						title="Khôi phục phiên bản"
 																						aria-label={`Khôi phục phiên bản ${formatModelVersion(ver.semver)}`}
-																						className="p-1.5 rounded-lg bg-dark-800 hover:bg-emerald-500/20 border border-dark-700 text-slate-400 hover:text-emerald-300 transition"
+																						className="p-1.5 rounded-lg bg-dark-800/80 hover:bg-emerald-500/20 text-slate-400 hover:text-emerald-300 transition"
 																					>
 																						<ArchiveRestore className="w-3.5 h-3.5" />
 																					</button>
@@ -788,7 +756,7 @@ export const ModelHubView: React.FC = () => {
 																								: 'Lưu trữ phiên bản'
 																						}
 																						aria-label={`Lưu trữ phiên bản ${formatModelVersion(ver.semver)}`}
-																						className="p-1.5 rounded-lg bg-dark-800 hover:bg-amber-500/20 border border-dark-700 text-slate-400 hover:text-amber-300 transition disabled:opacity-40 disabled:cursor-not-allowed"
+																						className="p-1.5 rounded-lg bg-dark-800/80 hover:bg-amber-500/20 text-slate-400 hover:text-amber-300 transition disabled:opacity-40 disabled:cursor-not-allowed"
 																					>
 																						<Archive className="w-3.5 h-3.5" />
 																					</button>

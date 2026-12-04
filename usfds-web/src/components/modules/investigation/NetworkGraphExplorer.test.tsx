@@ -408,7 +408,7 @@ describe('NetworkGraphExplorer & Investigation network integration (ISS-041 / SU
 		);
 
 		expect(await wb.findByText('CASE-2026-0001')).toBeInTheDocument();
-		fireEvent.click(wb.getByRole('button', { name: /Đồ thị mạng lưới/i }));
+		fireEvent.click(wb.getByRole('tab', { name: /Đồ thị mạng lưới/i }));
 		expect(await wb.findByRole('link', { name: /Mở toàn màn hình/i })).toHaveAttribute(
 			'href',
 			'/investigation/network?seed_type=USER_ID&seed_value=U-1&case_id=c-1'

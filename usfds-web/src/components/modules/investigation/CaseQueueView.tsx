@@ -9,11 +9,14 @@ import {
 	Briefcase,
 	CheckCircle2,
 	ClipboardCheck,
-	Filter,
 	RefreshCw,
 	RotateCcw,
+	Search,
+	SlidersHorizontal,
+	X,
 } from 'lucide-react';
 import { investigationApi } from '../../../api/investigationApi';
+import { MetricStrip } from '../../common/MetricStrip';
 import {
 	BUTTON_PRIMARY_CLASS,
 	BUTTON_SECONDARY_CLASS,
@@ -22,7 +25,6 @@ import {
 	FormField,
 	INPUT_CLASS,
 	ScoreBar,
-	SectionCard,
 	StatusBadge,
 	formatCurrencyAmount,
 	formatDateTime,
@@ -42,6 +44,9 @@ const INITIAL_FILTERS: Record<string, string> = {
 	sort: 'priority',
 };
 
+const COMPACT_SELECT_CLASS =
+	'min-w-0 rounded-lg border border-dark-700/80 bg-dark-900 px-3 py-1.5 text-xs text-slate-200 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 transition-colors';
+
 export function CaseQueueView({
 	projectId,
 }: {
@@ -52,6 +57,7 @@ export function CaseQueueView({
 	const [searchParams, setSearchParams] = useSearchParams();
 	const [filters, setFilters] = useState<Record<string, string>>(INITIAL_FILTERS);
 	const [page, setPage] = useState(1);
+	const [showAdvanced, setShowAdvanced] = useState(false);
 	const deferredFilters = useDeferredValue(filters);
 
 	const userFilterParam = searchParams.get('user') || '';
@@ -88,111 +94,78 @@ export function CaseQueueView({
 		}
 	};
 
+	const advancedCount = [
+		filters.rule_code,
+		filters.min_score,
+		filters.max_score,
+		filters.min_amount,
+		filters.max_amount,
+	].filter(Boolean).length;
+
+	const hasAnyFilter =
+		advancedCount > 0 ||
+		Boolean(filters.q || filters.status || filters.priority || userFilterParam) ||
+		filters.sort !== 'priority';
+
 	const kpiItems = [
 		{
 			label: 'Hồ sơ đang mở',
 			value: formatNumber(kpisQuery.data?.open, 0),
 			subtext: 'Đang chờ chuyên viên phân loại',
-			icon: Briefcase,
-			accent: 'text-sky-400 bg-sky-500/10 border-sky-500/20',
+			icon: <Briefcase size={18} aria-hidden="true" />,
+			iconClassName: 'text-sky-400 bg-sky-500/12',
 		},
 		{
 			label: 'Nghiêm trọng chưa xử lý',
 			value: formatNumber(kpisQuery.data?.critical, 0),
 			subtext: 'Cần điều tra ngay',
-			icon: AlertTriangle,
-			accent: 'text-rose-400 bg-rose-500/10 border-rose-500/20',
+			icon: <AlertTriangle size={18} aria-hidden="true" />,
+			iconClassName: 'text-rose-400 bg-rose-500/12',
 		},
 		{
 			label: 'Đang xử lý',
 			value: formatNumber(kpisQuery.data?.in_progress, 0),
 			subtext: `Chờ khách hàng: ${formatNumber(kpisQuery.data?.pending_customer, 0)}`,
-			icon: ClipboardCheck,
-			accent: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+			icon: <ClipboardCheck size={18} aria-hidden="true" />,
+			iconClassName: 'text-amber-400 bg-amber-500/12',
 		},
 		{
 			label: 'Tỷ lệ gian lận đã xác nhận',
 			value: formatPercent(kpisQuery.data?.confirmed_fraud_ratio),
 			subtext: `Tổng đã xử lý: ${formatNumber(kpisQuery.data?.resolved, 0)} hồ sơ`,
-			icon: CheckCircle2,
-			accent: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+			icon: <CheckCircle2 size={18} aria-hidden="true" />,
+			iconClassName: 'text-emerald-400 bg-emerald-500/12',
 		},
 	];
 
 	return (
-		<div className="space-y-5">
-			<div
-				className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
-				aria-label="Thống kê hồ sơ"
-			>
-				{kpiItems.map((card) => {
-					const Icon = card.icon;
-					return (
-						<div
-							key={card.label}
-							className="flex items-start justify-between rounded-xl border border-dark-700/80 bg-dark-900 p-4 shadow-sm"
-						>
-							<div className="min-w-0 space-y-1">
-								<p className="text-xs font-medium text-slate-400">{card.label}</p>
-								<p className="font-mono text-2xl font-bold tabular-nums text-slate-100">
-									{card.value}
-								</p>
-								<p className="text-[11px] text-slate-400">{card.subtext}</p>
-							</div>
-							<span className={`rounded-lg border p-2.5 ${card.accent}`}>
-								<Icon size={18} aria-hidden="true" />
-							</span>
-						</div>
-					);
-				})}
-			</div>
+		<div className="space-y-4">
+			<MetricStrip aria-label="Thống kê hồ sơ" items={kpiItems} />
 
 			<ErrorNotice error={casesQuery.error || kpisQuery.error} />
 
-			<SectionCard
-				title="Bộ lọc hàng đợi đa chiều"
-				subtitle={
-					userFilterParam
-						? `Đang lọc hồ sơ theo ID người dùng liên quan: ${userFilterParam}`
-						: 'Thu hẹp hồ sơ theo mức ưu tiên, trạng thái, mã luật, điểm mô hình hoặc số tiền giao dịch'
-				}
-				badge={<Filter size={14} className="text-slate-400" aria-hidden="true" />}
-				actions={
-					<div className="flex items-center gap-2">
-						<button
-							type="button"
-							className={BUTTON_SECONDARY_CLASS}
-							onClick={handleResetFilters}
-						>
-							<RotateCcw size={14} />
-							<span>Đặt lại</span>
-						</button>
-						<button
-							type="button"
-							className={BUTTON_SECONDARY_CLASS}
-							disabled={casesQuery.isFetching}
-							onClick={() => {
-								void queryClient.invalidateQueries({ queryKey: ['investigation', projectId] });
-							}}
-						>
-							<RefreshCw size={14} className={casesQuery.isFetching ? 'animate-spin' : ''} />
-							<span>Làm mới</span>
-						</button>
-					</div>
-				}
-			>
-				<div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
-					<FormField name="Tìm kiếm (hồ sơ / sự kiện / người dùng)">
-						<input
-							className={INPUT_CLASS}
-							placeholder="CASE-2026-..., evt_..., usr_..."
-							value={filters.q}
-							onChange={(event) => handleFilterChange('q', event.target.value)}
-						/>
-					</FormField>
-					<FormField name="Trạng thái">
+			{/* Inline Primary Filter Toolbar */}
+			<div className="space-y-2.5">
+				<div className="flex flex-wrap items-center justify-between gap-2.5">
+					<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+						<div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+							<Search
+								size={14}
+								aria-hidden="true"
+								className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"
+							/>
+							<input
+								aria-label="Tìm kiếm hồ sơ, sự kiện, người dùng"
+								className="w-full min-w-0 rounded-lg border border-dark-700/80 bg-dark-900 py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 transition-colors"
+								placeholder="Tìm kiếm hồ sơ, sự kiện, người dùng..."
+								value={filters.q}
+								onChange={(event) => handleFilterChange('q', event.target.value)}
+							/>
+						</div>
+
 						<select
-							className={INPUT_CLASS}
+							aria-label="Trạng thái"
+							className={COMPACT_SELECT_CLASS}
 							value={filters.status}
 							onChange={(event) => handleFilterChange('status', event.target.value)}
 						>
@@ -203,10 +176,10 @@ export function CaseQueueView({
 								</option>
 							))}
 						</select>
-					</FormField>
-					<FormField name="Mức ưu tiên">
+
 						<select
-							className={INPUT_CLASS}
+							aria-label="Mức ưu tiên"
+							className={COMPACT_SELECT_CLASS}
 							value={filters.priority}
 							onChange={(event) => handleFilterChange('priority', event.target.value)}
 						>
@@ -217,64 +190,10 @@ export function CaseQueueView({
 								</option>
 							))}
 						</select>
-					</FormField>
-					<FormField name="Mã luật đã kích hoạt">
-						<input
-							className={INPUT_CLASS}
-							placeholder="e.g. R-001"
-							value={filters.rule_code}
-							onChange={(event) => handleFilterChange('rule_code', event.target.value)}
-						/>
-					</FormField>
-					<FormField name="Điểm mô hình tối thiểu" hint="0.00 - 1.00">
-						<input
-							type="number"
-							min="0"
-							max="1"
-							step="0.01"
-							placeholder="0.00"
-							className={INPUT_CLASS}
-							value={filters.min_score}
-							onChange={(event) => handleFilterChange('min_score', event.target.value)}
-						/>
-					</FormField>
-					<FormField name="Điểm mô hình tối đa" hint="0.00 - 1.00">
-						<input
-							type="number"
-							min="0"
-							max="1"
-							step="0.01"
-							placeholder="1.00"
-							className={INPUT_CLASS}
-							value={filters.max_score}
-							onChange={(event) => handleFilterChange('max_score', event.target.value)}
-						/>
-					</FormField>
-					<FormField name="Số tiền tối thiểu">
-						<input
-							type="number"
-							min="0"
-							step="any"
-							placeholder="0.00"
-							className={INPUT_CLASS}
-							value={filters.min_amount}
-							onChange={(event) => handleFilterChange('min_amount', event.target.value)}
-						/>
-					</FormField>
-					<FormField name="Số tiền tối đa">
-						<input
-							type="number"
-							min="0"
-							step="any"
-							placeholder="Bất kỳ"
-							className={INPUT_CLASS}
-							value={filters.max_amount}
-							onChange={(event) => handleFilterChange('max_amount', event.target.value)}
-						/>
-					</FormField>
-					<FormField name="Thứ tự sắp xếp">
+
 						<select
-							className={INPUT_CLASS}
+							aria-label="Thứ tự sắp xếp"
+							className={COMPACT_SELECT_CLASS}
 							value={filters.sort}
 							onChange={(event) => handleFilterChange('sort', event.target.value)}
 						>
@@ -282,31 +201,160 @@ export function CaseQueueView({
 							<option value="amount">Số tiền giao dịch giảm dần</option>
 							<option value="created">Mới tạo nhất trước</option>
 						</select>
-					</FormField>
-				</div>
-			</SectionCard>
+					</div>
 
-			<div className="overflow-hidden rounded-xl border border-dark-700/80 bg-dark-900 shadow-sm">
-				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-dark-700/80 bg-dark-850/50 px-4 py-3 text-xs text-slate-300">
+					<div className="flex items-center gap-2">
+						<button
+							type="button"
+							aria-expanded={showAdvanced || Boolean(userFilterParam)}
+							onClick={() => setShowAdvanced((prev) => !prev)}
+							className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+								showAdvanced || advancedCount > 0
+									? 'bg-brand-500/15 text-brand-300'
+									: 'bg-dark-900 border border-dark-700/70 text-slate-300 hover:bg-dark-800 hover:text-slate-100'
+							}`}
+						>
+							<SlidersHorizontal size={13} aria-hidden="true" />
+							<span>Bộ lọc nâng cao</span>
+							{advancedCount > 0 && (
+								<span className="rounded-full bg-brand-600 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-white">
+									{advancedCount}
+								</span>
+							)}
+						</button>
+
+						{hasAnyFilter && (
+							<button
+								type="button"
+								className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:bg-dark-800 hover:text-slate-100 transition-colors cursor-pointer"
+								onClick={handleResetFilters}
+							>
+								<RotateCcw size={13} aria-hidden="true" />
+								<span>Đặt lại</span>
+							</button>
+						)}
+
+						<button
+							type="button"
+							className={BUTTON_SECONDARY_CLASS}
+							disabled={casesQuery.isFetching}
+							onClick={() => {
+								void queryClient.invalidateQueries({ queryKey: ['investigation', projectId] });
+							}}
+						>
+							<RefreshCw size={13} className={casesQuery.isFetching ? 'animate-spin' : ''} aria-hidden="true" />
+							<span>Làm mới</span>
+						</button>
+					</div>
+				</div>
+
+				{/* Collapsible Advanced Filters */}
+				{(showAdvanced || Boolean(userFilterParam)) && (
+					<div className="rounded-xl border border-dark-700/60 bg-dark-900 p-3.5 space-y-3">
+						{userFilterParam && (
+							<div className="flex items-center justify-between gap-2 rounded-lg bg-brand-500/10 px-3 py-1.5 text-xs text-brand-300">
+								<span>
+									Đang lọc theo người dùng: <strong className="font-mono">{userFilterParam}</strong>
+								</span>
+								<button
+									type="button"
+									aria-label="Xóa lọc người dùng"
+									onClick={() => setSearchParams({})}
+									className="rounded p-0.5 hover:bg-brand-500/20"
+								>
+									<X size={13} aria-hidden="true" />
+								</button>
+							</div>
+						)}
+						<div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-5">
+							<FormField name="Mã luật đã kích hoạt">
+								<input
+									className={INPUT_CLASS}
+									placeholder="VD: R-001"
+									value={filters.rule_code}
+									onChange={(event) => handleFilterChange('rule_code', event.target.value)}
+								/>
+							</FormField>
+							<FormField name="Điểm mô hình tối thiểu" hint="0.00 - 1.00">
+								<input
+									type="number"
+									min="0"
+									max="1"
+									step="0.01"
+									placeholder="0.00"
+									className={INPUT_CLASS}
+									value={filters.min_score}
+									onChange={(event) => handleFilterChange('min_score', event.target.value)}
+								/>
+							</FormField>
+							<FormField name="Điểm mô hình tối đa" hint="0.00 - 1.00">
+								<input
+									type="number"
+									min="0"
+									max="1"
+									step="0.01"
+									placeholder="1.00"
+									className={INPUT_CLASS}
+									value={filters.max_score}
+									onChange={(event) => handleFilterChange('max_score', event.target.value)}
+								/>
+							</FormField>
+							<FormField name="Số tiền tối thiểu">
+								<input
+									type="number"
+									min="0"
+									step="any"
+									placeholder="0.00"
+									className={INPUT_CLASS}
+									value={filters.min_amount}
+									onChange={(event) => handleFilterChange('min_amount', event.target.value)}
+								/>
+							</FormField>
+							<FormField name="Số tiền tối đa">
+								<input
+									type="number"
+									min="0"
+									step="any"
+									placeholder="Bất kỳ"
+									className={INPUT_CLASS}
+									value={filters.max_amount}
+									onChange={(event) => handleFilterChange('max_amount', event.target.value)}
+								/>
+							</FormField>
+						</div>
+					</div>
+				)}
+			</div>
+
+			{/* Case Queue Table */}
+			<div className="overflow-hidden rounded-xl border border-dark-700/60 bg-dark-900 shadow-sm">
+				<div className="flex flex-wrap items-center justify-between gap-2 border-b border-dark-800 px-4 py-2.5 text-xs text-slate-300">
 					<span className="font-medium">
-						Showing <strong className="font-mono text-slate-100">{casesQuery.data?.items.length ?? 0}</strong> of{' '}
-						<strong className="font-mono text-slate-100">{formatNumber(casesQuery.data?.total, 0)}</strong> cases
+						Hiển thị{' '}
+						<strong className="font-mono tabular-nums text-slate-100">
+							{casesQuery.data?.items.length ?? 0}
+						</strong>{' '}
+						/{' '}
+						<strong className="font-mono tabular-nums text-slate-100">
+							{formatNumber(casesQuery.data?.total, 0)}
+						</strong>{' '}
+						hồ sơ
 					</span>
 					<span className="text-[11px] text-slate-400">
-						Nhấp vào mã hồ sơ hoặc Điều tra để mở không gian làm việc 3 cột
+						Nhấp vào mã hồ sơ hoặc Điều tra để mở không gian điều tra hồ sơ
 					</span>
 				</div>
 
 				<div className="overflow-x-auto" aria-busy={casesQuery.isFetching}>
 					<table className="w-full min-w-[1040px] text-left text-xs">
 						<caption className="sr-only">Hàng đợi hồ sơ điều tra</caption>
-						<thead className="border-b border-dark-700/80 bg-dark-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+						<thead className="border-b border-dark-800 bg-dark-950/40 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
 							<tr>
 								<th scope="col" className="px-4 py-3">Mã hồ sơ / sự kiện</th>
 								<th scope="col" className="px-3 py-3">Người dùng liên quan</th>
-								<th scope="col" className="px-3 py-3">Số tiền & thời gian giao dịch</th>
+								<th scope="col" className="px-3 py-3">Số tiền &amp; thời gian giao dịch</th>
 								<th scope="col" className="px-3 py-3">Điểm mô hình / ưu tiên</th>
-								<th scope="col" className="px-3 py-3">Thao tác & luật đã kích hoạt</th>
+								<th scope="col" className="px-3 py-3">Thao tác &amp; luật đã kích hoạt</th>
 								<th scope="col" className="px-3 py-3">Mức ưu tiên</th>
 								<th scope="col" className="px-3 py-3">Trạng thái</th>
 								<th scope="col" className="px-3 py-3">Thời gian tạo</th>
@@ -315,7 +363,7 @@ export function CaseQueueView({
 						</thead>
 						<tbody className="divide-y divide-dark-800">
 							{casesQuery.data?.items.map((item) => (
-								<tr key={item.case_id} className="hover:bg-dark-850/60 transition-colors">
+								<tr key={item.case_id} className="hover:bg-dark-850/50 transition-colors">
 									<td className="max-w-56 px-4 py-3">
 										<Link
 											className="block break-all font-mono font-semibold text-brand-400 hover:text-brand-300 hover:underline"
@@ -324,7 +372,7 @@ export function CaseQueueView({
 											{item.case_code}
 										</Link>
 										<span className="mt-0.5 block break-all font-mono text-[11px] text-slate-400">
-											Event: {item.event_id}
+											Sự kiện: {item.event_id}
 										</span>
 									</td>
 									<td className="max-w-40 break-all px-3 py-3 font-mono text-slate-200">
@@ -351,7 +399,7 @@ export function CaseQueueView({
 												item.triggered_rule_codes.map((code) => (
 													<span
 														key={code}
-														className="rounded border border-dark-700 bg-dark-950 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+														className="rounded bg-dark-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
 													>
 														{code}
 													</span>
@@ -379,7 +427,7 @@ export function CaseQueueView({
 												className={BUTTON_PRIMARY_CLASS}
 											>
 												<span>Điều tra</span>
-												<ArrowUpRight size={14} />
+												<ArrowUpRight size={14} aria-hidden="true" />
 											</Link>
 										</div>
 									</td>
@@ -399,7 +447,7 @@ export function CaseQueueView({
 					) : null}
 				</div>
 
-				<div className="flex items-center justify-between border-t border-dark-700/80 bg-dark-850/30 px-4 py-3 text-xs text-slate-300">
+				<div className="flex items-center justify-between border-t border-dark-800 px-4 py-2.5 text-xs text-slate-300">
 					<span>Trang {page}</span>
 					<div className="flex items-center gap-2">
 						<button
@@ -409,7 +457,7 @@ export function CaseQueueView({
 							onClick={() => setPage(page - 1)}
 							aria-label="Trang trước"
 						>
-							<ArrowLeft size={14} />
+							<ArrowLeft size={14} aria-hidden="true" />
 							<span>Trước</span>
 						</button>
 						<button
@@ -424,7 +472,7 @@ export function CaseQueueView({
 							aria-label="Trang sau"
 						>
 							<span>Sau</span>
-							<ArrowRight size={14} />
+							<ArrowRight size={14} aria-hidden="true" />
 						</button>
 					</div>
 				</div>
@@ -432,4 +480,3 @@ export function CaseQueueView({
 		</div>
 	);
 }
-
