@@ -16,6 +16,21 @@ export interface ChartThemeTokens {
 	tooltipText: string;
 	canvasDot: string;
 	inactiveBar: string;
+	graphCanvasBg: string;
+	graphNodeCriticalBg: string;
+	graphNodeCriticalBorder: string;
+	graphNodeWarningBg: string;
+	graphNodeWarningBorder: string;
+	graphNodeNormalBg: string;
+	graphNodeNormalBorder: string;
+	graphSeedRing: string;
+	graphSelectedBorder: string;
+	graphFocusBorder: string;
+	graphPatternBorder: string;
+	graphEdgeFlagged: string;
+	graphEdgeNormal: string;
+	graphLabelText: string;
+	graphLabelBg: string;
 }
 
 const DARK_CHART_TOKENS: ChartThemeTokens = {
@@ -29,6 +44,21 @@ const DARK_CHART_TOKENS: ChartThemeTokens = {
 	tooltipText: '#F1F5F9',
 	canvasDot: '#334155',
 	inactiveBar: '#334155',
+	graphCanvasBg: '#020617',
+	graphNodeCriticalBg: '#E11D48',
+	graphNodeCriticalBorder: '#FDA4AF',
+	graphNodeWarningBg: '#D97706',
+	graphNodeWarningBorder: '#FCD34D',
+	graphNodeNormalBg: '#1E293B',
+	graphNodeNormalBorder: '#64748B',
+	graphSeedRing: '#60A5FA',
+	graphSelectedBorder: '#38BDF8',
+	graphFocusBorder: '#93C5FD',
+	graphPatternBorder: '#FB7185',
+	graphEdgeFlagged: '#F59E0B',
+	graphEdgeNormal: '#475569',
+	graphLabelText: '#F1F5F9',
+	graphLabelBg: '#020617',
 };
 
 const LIGHT_CHART_TOKENS: ChartThemeTokens = {
@@ -42,6 +72,21 @@ const LIGHT_CHART_TOKENS: ChartThemeTokens = {
 	tooltipText: '#0F172A',
 	canvasDot: '#CBD5E1',
 	inactiveBar: '#CBD5E1',
+	graphCanvasBg: '#F8FAFC',
+	graphNodeCriticalBg: '#DC2626',
+	graphNodeCriticalBorder: '#FCA5A5',
+	graphNodeWarningBg: '#D97706',
+	graphNodeWarningBorder: '#FDE68A',
+	graphNodeNormalBg: '#475569',
+	graphNodeNormalBorder: '#94A3B8',
+	graphSeedRing: '#2563EB',
+	graphSelectedBorder: '#0284C7',
+	graphFocusBorder: '#2563EB',
+	graphPatternBorder: '#E11D48',
+	graphEdgeFlagged: '#D97706',
+	graphEdgeNormal: '#94A3B8',
+	graphLabelText: '#0F172A',
+	graphLabelBg: '#FFFFFF',
 };
 
 export function resolveStoredTheme(raw: string | null | undefined): ThemeMode {

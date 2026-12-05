@@ -518,4 +518,133 @@ describe('NetworkGraphExplorer & Investigation network integration (ISS-041 / SU
 			expect(hubsFetchCount).toBeGreaterThan(beforeSyncHubsCalls);
 		});
 	});
+
+	it('supports layout/label controls, client-side risk filter, pattern spotlight, seed pivot, directory search, and fullscreen Escape', async () => {
+		const mixedSubgraph = {
+			...SUBGRAPH_PAYLOAD,
+			nodes: [
+				...SUBGRAPH_PAYLOAD.nodes,
+				{
+					id: 'USER_ID:U-NORMAL',
+					entity_type: 'USER_ID',
+					entity_value: 'U-NORMAL',
+					label: 'U-NORMAL',
+					tx_count: 1,
+					flagged_tx_count: 0,
+					total_amount: 45,
+					max_model_score: 0.05,
+					distinct_users: 0,
+					merchant_category: null,
+					risk_status: 'NORMAL',
+					is_blacklisted: false,
+					open_case_count: 0,
+					resolved_fraud_count: 0,
+					case_ids: [],
+					is_super_node: false,
+					is_seed: false,
+					pattern_tags: [],
+				},
+			],
+			edges: [
+				...SUBGRAPH_PAYLOAD.edges,
+				{
+					id: 'USER_ID:U-NORMAL->DEVICE_ID:DEV-HUB',
+					source: 'USER_ID:U-NORMAL',
+					target: 'DEVICE_ID:DEV-HUB',
+					rel_type: 'USED_DEVICE',
+					entity_type: 'DEVICE_ID',
+					entity_value: 'DEV-HUB',
+					user_id: 'U-NORMAL',
+					tx_count: 1,
+					flagged_tx_count: 0,
+					total_amount: 45,
+					max_model_score: 0.05,
+					first_tx_at: '2026-11-10T01:00:00Z',
+					last_tx_at: '2026-11-10T01:00:00Z',
+				},
+			],
+		};
+
+		const requestedSeeds: { type: string | null; value: string | null }[] = [];
+
+		server.use(
+			http.get(`${API}/v1/network/engine-status`, () => HttpResponse.json({ success: true, data: LADYBUG_ENGINE_STATUS })),
+			http.get(`${API}/v1/network/hubs`, () => HttpResponse.json({ success: true, data: HUBS_PAYLOAD })),
+			http.get(`${API}/v1/network/subgraph`, ({ request }) => {
+				const url = new URL(request.url);
+				requestedSeeds.push({
+					type: url.searchParams.get('seed_type'),
+					value: url.searchParams.get('seed_value'),
+				});
+				return HttpResponse.json({ success: true, data: mixedSubgraph });
+			})
+		);
+
+		renderWithProviders(
+			<NetworkGraphExplorer
+				projectId={PROJECT_ID}
+				readOnly={false}
+				initialSeedType="USER_ID"
+				initialSeedValue="U-1"
+			/>
+		);
+
+		// Wait for subgraph load
+		expect(await screen.findByText('U-NORMAL')).toBeInTheDocument();
+
+		// 1. Layout & label mode controls
+		const concentricBtn = screen.getByRole('button', { name: 'Đồng tâm' });
+		const coseBtn = screen.getByRole('button', { name: 'Lực đẩy' });
+		const breadthBtn = screen.getByRole('button', { name: 'Phân cấp' });
+		expect(concentricBtn).toHaveAttribute('aria-pressed', 'true');
+		fireEvent.click(coseBtn);
+		expect(coseBtn).toHaveAttribute('aria-pressed', 'true');
+		fireEvent.click(breadthBtn);
+		expect(breadthBtn).toHaveAttribute('aria-pressed', 'true');
+
+		const labelBtn = screen.getByRole('button', { name: /Nhãn: Thông minh/i });
+		fireEvent.click(labelBtn);
+		expect(screen.getByRole('button', { name: /Nhãn: Tất cả/i })).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: /Nhãn: Tất cả/i }));
+		expect(screen.getByRole('button', { name: /Ẩn nhãn/i })).toBeInTheDocument();
+
+		// 2. Client-side risk filter hides NORMAL nodes while keeping seed/risky nodes
+		const riskyFilterBtn = screen.getByRole('button', { name: /Chỉ hiện rủi ro/i });
+		fireEvent.click(riskyFilterBtn);
+		expect(riskyFilterBtn).toHaveAttribute('aria-pressed', 'true');
+		expect(screen.queryByText('U-NORMAL')).toBeNull();
+		expect(screen.getByText('U-1')).toBeInTheDocument();
+		fireEvent.click(riskyFilterBtn);
+		expect(screen.getByText('U-NORMAL')).toBeInTheDocument();
+
+		// 3. Interactive pattern spotlight + 1-click Chọn cụm
+		const patternBtn = screen.getByRole('button', { name: /Cụm chia sẻ DEVICE_ID/i });
+		expect(patternBtn).toHaveAttribute('aria-pressed', 'false');
+		fireEvent.click(patternBtn);
+		expect(patternBtn).toHaveAttribute('aria-pressed', 'true');
+
+		fireEvent.click(screen.getByRole('button', { name: /Chọn cụm \(2\)/i }));
+		expect(screen.getByText(/Bỏ chọn \(2\)/i)).toBeInTheDocument();
+
+		// 4. Directory quick-search filters nodes & edges
+		const searchInput = screen.getByLabelText(/Lọc nhanh nút hoặc cạnh trong đồ thị/i);
+		fireEvent.change(searchInput, { target: { value: 'U-NORMAL' } });
+		expect(screen.getByText(/Nút trên đồ thị \(1\)/i)).toBeInTheDocument();
+		expect(screen.getByText(/Cạnh liên kết \(1\)/i)).toBeInTheDocument();
+		fireEvent.change(searchInput, { target: { value: '' } });
+
+		// 5. Fullscreen toggle & Escape closes fullscreen
+		const fsBtn = screen.getByRole('button', { name: /Xem đồ thị toàn màn hình/i });
+		fireEvent.click(fsBtn);
+		expect(screen.getByRole('button', { name: /Thu nhỏ khung đồ thị/i })).toBeInTheDocument();
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(screen.getByRole('button', { name: /Xem đồ thị toàn màn hình/i })).toBeInTheDocument();
+
+		// 6. Focusing a non-seed node and clicking "Đặt làm hạt giống" triggers a new subgraph fetch
+		fireEvent.click(screen.getByRole('button', { name: /Thiết bị\s*DEV-HUB/i }));
+		fireEvent.click(await screen.findByRole('button', { name: /Đặt làm hạt giống/i }));
+		await waitFor(() => {
+			expect(requestedSeeds).toContainEqual({ type: 'DEVICE_ID', value: 'DEV-HUB' });
+		});
+	});
 });
