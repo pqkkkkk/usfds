@@ -28,6 +28,55 @@ export const defaultHandlers = [
 		})
 	),
 	http.get(`${API}/v1/projects`, () => HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })),
+	http.get(`${API}/v1/system-metadata/label-feedback-policy`, () =>
+		HttpResponse.json({
+			success: true,
+			data: {
+				config: {
+					unflagged_policy: 'assume_legit_after_maturity',
+					unflagged_params: { maturity_days: 7 },
+					readiness_policy: 'threshold_ratio',
+					readiness_params: { threshold_ratio: 0.8, min_verified_cases: 1, max_wait_days: 30 },
+					min_labeled_rows: 20,
+					min_positive_samples: 1,
+					min_negative_samples: 1,
+					debounce_seconds: 120,
+					allow_manual_promote: true,
+				},
+				available_unflagged_policies: [
+					{
+						policy_key: 'assume_legit_after_maturity',
+						display_name: 'Giả định hợp lệ sau thời gian chờ chín nhãn',
+						description: 'Gán nhãn 0 cho giao dịch ALLOW sau maturity_days ngày.',
+						params_schema: [
+							{
+								name: 'maturity_days',
+								label: 'Số ngày chờ chín (maturity_days)',
+								param_type: 'int',
+								default: 7,
+								min_value: 0,
+							},
+						],
+					},
+				],
+				available_readiness_policies: [
+					{
+						policy_key: 'threshold_ratio',
+						display_name: 'Đạt tỷ lệ xác minh & thời gian chờ',
+						description: 'Đạt tỷ lệ ca điều tra hoàn tất tối thiểu.',
+						params_schema: [
+							{ name: 'threshold_ratio', label: 'Tỷ lệ xác minh tối thiểu', param_type: 'float', default: 0.8 },
+						],
+					},
+				],
+				updated_at: '2026-12-06T00:00:00Z',
+				updated_by: 'system',
+			},
+		})
+	),
+	http.get(`${API}/v1/datasets/:datasetId/feedback-jobs`, () =>
+		HttpResponse.json({ success: true, data: [] })
+	),
 ];
 
 export const server = setupServer(...defaultHandlers);

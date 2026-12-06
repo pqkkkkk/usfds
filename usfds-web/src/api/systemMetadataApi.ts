@@ -1,7 +1,9 @@
 import { apiClient } from './client';
 import type {
 	CreateSystemColumnPayload,
+	LabelFeedbackPolicyResponse,
 	SystemColumnMetadata,
+	UpdateLabelFeedbackPolicyPayload,
 	UpdateSystemColumnPayload,
 } from '@/types/systemMetadata';
 
@@ -44,5 +46,26 @@ export const systemMetadataApi = {
 		if (!res.success) {
 			throw new Error(res.error || res.message || 'Không thể xóa cột siêu dữ liệu');
 		}
+	},
+
+	getLabelFeedbackPolicy: async (): Promise<LabelFeedbackPolicyResponse> => {
+		const res = await apiClient.get<LabelFeedbackPolicyResponse>('/v1/system-metadata/label-feedback-policy');
+		if (!res.success || !res.data) {
+			throw new Error(res.error || res.message || 'Không thể tải cấu hình chính sách phản hồi nhãn');
+		}
+		return res.data;
+	},
+
+	updateLabelFeedbackPolicy: async (
+		payload: UpdateLabelFeedbackPolicyPayload
+	): Promise<LabelFeedbackPolicyResponse> => {
+		const res = await apiClient.put<LabelFeedbackPolicyResponse>(
+			'/v1/system-metadata/label-feedback-policy',
+			payload
+		);
+		if (!res.success || !res.data) {
+			throw new Error(res.error || res.message || 'Không thể cập nhật chính sách phản hồi nhãn');
+		}
+		return res.data;
 	},
 };

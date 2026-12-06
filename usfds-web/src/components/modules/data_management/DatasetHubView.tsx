@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Plus,
   CheckCircle2,
+  Clock,
   ArrowRight,
   ShieldAlert,
   Layers
@@ -16,10 +17,11 @@ import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import { ImportDatasetModal } from './ImportDatasetModal';
+import { CombineDatasetsModal } from './CombineDatasetsModal';
 import { useDatasetList } from '../../../hooks/useDatasetList';
 import { useProject } from '../../../hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
-import type { DatasetDetailResponse, DatasetResponse } from '../../../types/dataset';
+import type { CombineDatasetsRequest, DatasetDetailResponse, DatasetResponse } from '../../../types/dataset';
 
 export const DatasetHubView = () => {
   const navigate = useNavigate();
@@ -28,6 +30,7 @@ export const DatasetHubView = () => {
   const isProjectArchived = currentProject?.status === 'ARCHIVED';
   const canCreateDataset = features.createDataset.allowed && !isProjectArchived;
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isCombineModalOpen, setIsCombineModalOpen] = useState(false);
   const [archivingDataset, setArchivingDataset] = useState<DatasetResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -35,10 +38,15 @@ export const DatasetHubView = () => {
     datasets: filteredDatasets,
     isLoading,
     isArchiving,
+    isCombining,
     searchQuery,
     setSearchQuery,
     selectedStageTab,
     setSelectedStageTab,
+    purposeFilter,
+    setPurposeFilter,
+    readinessFilter,
+    setReadinessFilter,
     includeArchived,
     setIncludeArchived,
     selectedIds,
@@ -48,11 +56,25 @@ export const DatasetHubView = () => {
     toggleSelectAll,
     archiveDataset,
     unarchiveDataset,
+    combineDatasets,
     refetch,
     hasNextPage,
     isFetchingNextPage,
     fetchNextPage,
   } = useDatasetList(currentProjectId);
+
+  const selectedReadyDatasets = filteredDatasets.filter(
+    (d) =>
+      selectedIds.includes(d.dataset_id) &&
+      d.status !== 'ARCHIVED' &&
+      (d.training_readiness || 'READY') === 'READY'
+  );
+
+  const handleCombineSubmit = async (payload: CombineDatasetsRequest) => {
+    const detail = await combineDatasets(payload);
+    setIsCombineModalOpen(false);
+    navigate(`/datasets/${detail.dataset.dataset_id}`);
+  };
 
   const handleImportSuccess = (detail: DatasetDetailResponse) => {
     refetch();
@@ -98,6 +120,16 @@ export const DatasetHubView = () => {
             >
               <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-brand-400' : ''}`} />
             </button>
+            {canCreateDataset && selectedReadyDatasets.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => setIsCombineModalOpen(true)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-2"
+              >
+                <Layers className="w-4 h-4" />
+                <span>Gộp tập dữ liệu ({selectedReadyDatasets.length})</span>
+              </button>
+            )}
             {canCreateDataset && (
               <button
                 onClick={() => setIsImportModalOpen(true)}
@@ -187,49 +219,100 @@ export const DatasetHubView = () => {
         </div>
 
         {/* Filter Bar Controls */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          {/* Stage Tabs */}
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-dark-900 border border-dark-800">
-            <button
-              onClick={() => setSelectedStageTab('all')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'all'
-                ? 'bg-brand-500 text-white font-bold shadow-glow-blue'
-                : 'text-slate-400 hover:text-slate-200'
-                }`}
-            >
-              Tất cả ({metrics.totalDatasetsCount})
-            </button>
-            <button
-              onClick={() => setSelectedStageTab('raw')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'raw'
-                ? 'bg-amber-600 text-white font-bold'
-                : 'text-slate-400 hover:text-slate-200'
-                }`}
-            >
-              Raw ({metrics.rawCount})
-            </button>
-            <button
-              onClick={() => setSelectedStageTab('mapped')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'mapped'
-                ? 'bg-emerald-600 text-white font-bold'
-                : 'text-slate-400 hover:text-slate-200'
-                }`}
-            >
-              Mapped ({metrics.mappedCount})
-            </button>
-            <button
-              onClick={() => setSelectedStageTab('ready')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'ready'
-                ? 'bg-purple-600 text-white font-bold'
-                : 'text-slate-400 hover:text-slate-200'
-                }`}
-            >
-              Sẵn sàng cho mô hình ({metrics.readyDatasetsCount})
-            </button>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Stage Tabs */}
+            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-dark-900 border border-dark-800">
+              <button
+                onClick={() => setSelectedStageTab('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'all'
+                  ? 'bg-brand-500 text-white font-bold shadow-glow-blue'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Tất cả ({metrics.totalDatasetsCount})
+              </button>
+              <button
+                onClick={() => setSelectedStageTab('raw')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'raw'
+                  ? 'bg-amber-600 text-white font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Raw ({metrics.rawCount})
+              </button>
+              <button
+                onClick={() => setSelectedStageTab('mapped')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'mapped'
+                  ? 'bg-emerald-600 text-white font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Mapped ({metrics.mappedCount})
+              </button>
+              <button
+                onClick={() => setSelectedStageTab('ready')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${selectedStageTab === 'ready'
+                  ? 'bg-purple-600 text-white font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Sẵn sàng cho mô hình ({metrics.readyDatasetsCount})
+              </button>
+            </div>
+
+            {/* Purpose & Readiness Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-dark-900 border border-dark-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setPurposeFilter('all');
+                  setReadinessFilter('all');
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${purposeFilter === 'all' && readinessFilter === 'all'
+                  ? 'bg-dark-700 text-slate-100 font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Tất cả nguồn
+              </button>
+              <button
+                type="button"
+                onClick={() => setPurposeFilter('TRAINING')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${purposeFilter === 'TRAINING'
+                  ? 'bg-emerald-600/80 text-white font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Huấn luyện
+              </button>
+              <button
+                type="button"
+                onClick={() => setPurposeFilter('INFERENCE')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${purposeFilter === 'INFERENCE'
+                  ? 'bg-sky-600 text-white font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Inference ({metrics.inferenceCount})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setReadinessFilter((prev) => (prev === 'PENDING_LABELS' ? 'all' : 'PENDING_LABELS'))
+                }
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${readinessFilter === 'PENDING_LABELS'
+                  ? 'bg-amber-600 text-white font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
+                  }`}
+              >
+                Chờ nhãn ({metrics.pendingLabelsCount})
+              </button>
+            </div>
           </div>
 
           {/* Toggle & Search Box */}
-          <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+          <div className="flex flex-wrap items-center justify-end gap-3 w-full">
             <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-dark-900 border border-dark-800 text-xs text-slate-300 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -262,6 +345,7 @@ export const DatasetHubView = () => {
                   <th className="py-3.5 px-4 w-10">
                     <input
                       type="checkbox"
+                      aria-label="Chọn tất cả tập dữ liệu"
                       checked={isAllSelected}
                       onChange={toggleSelectAll}
                       className="rounded border-dark-700 text-brand-500 focus:ring-brand-500"
@@ -302,6 +386,7 @@ export const DatasetHubView = () => {
                         <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
+                            aria-label={`Chọn tập dữ liệu ${dataset.dataset_name}`}
                             checked={isChecked}
                             onChange={() => toggleSelectRow(dataset.dataset_id)}
                             className="rounded border-dark-700 text-brand-500 focus:ring-brand-500"
@@ -310,11 +395,32 @@ export const DatasetHubView = () => {
 
                         {/* Tên Dataset & Description */}
                         <td className="py-3.5 px-4">
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-2">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold text-slate-100 font-mono group-hover:text-brand-300 transition">
                                 {dataset.dataset_name}
                               </span>
+                              {(dataset.dataset_purpose || 'TRAINING') === 'INFERENCE' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                  Inference
+                                </span>
+                              )}
+                              {dataset.training_readiness === 'PENDING_LABELS' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  <Clock className="w-3 h-3 text-amber-400" aria-hidden="true" />
+                                  Chờ nhãn
+                                </span>
+                              ) : (dataset.dataset_purpose || 'TRAINING') === 'INFERENCE' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                                  Sẵn sàng
+                                </span>
+                              ) : null}
+                              {dataset.latest_feedback_job && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-dark-800 text-slate-300 border border-dark-700">
+                                  Feedback: {dataset.latest_feedback_job.status}
+                                </span>
+                              )}
                               {dataset.status === 'ARCHIVED' && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                                   <Archive className="w-3 h-3 text-amber-400" />
@@ -472,6 +578,16 @@ export const DatasetHubView = () => {
         isSubmitting={isArchiving}
         onConfirm={handleConfirmArchive}
         onCancel={() => setArchivingDataset(null)}
+      />
+
+      {/* Combine Datasets Modal */}
+      <CombineDatasetsModal
+        isOpen={isCombineModalOpen}
+        projectId={currentProjectId || ''}
+        selectedDatasets={selectedReadyDatasets}
+        isSubmitting={isCombining}
+        onClose={() => setIsCombineModalOpen(false)}
+        onSubmit={handleCombineSubmit}
       />
     </div>
   );

@@ -19,3 +19,4 @@ export * from './useTrainingRunDetail';
 export * from './useInsightEngineStatus';
 export * from './useCustomReports';
 export * from './useCaseWorkbench';
+export * from './useLabelFeedbackPolicy';

@@ -235,11 +235,11 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
   - [x] [server] Thêm `providers/feedback.py`, `services/feedback_poller.py`, wiring trong `api.py`, `config.py`, `dependencies.py`, `providers/repos.py`, `deploy/.env.example` (+ `on_before_dispatch` commit hook ở `providers/{detection,training}.py` & `dispatchers.py` để tránh pre-commit queue race)
   - [x] [server] Mở rộng `system_metadata_router.py`, `dataset_router.py` và các Pydantic schemas
   - [x] [verify] `./scripts/test.sh worker server`
-- [ ] **M4 — Web UI (System Metadata Policy, Dataset Hub/Workspace, Combine, Training Wizard)** (`usfds-web`): Giao diện quản trị policy động, lịch sử & trạng thái job phản hồi nhãn, nút Sync/Promote/Combine, lọc dataset `READY` ở Training.
-  - [ ] [tests] Viết trước vitest + MSW tests M4 (`SystemMetadata.test.tsx`, `DatasetHubView.test.tsx`, cập nhật `featureVisibilityModules.test.tsx`)
-  - [ ] [web] Cập nhật types, API clients, hooks (`useLabelFeedbackPolicy`, `hooks/index.ts`, `useDatasetList`, `useDatasetPipeline`)
-  - [ ] [web] Thêm `LabelFeedbackPolicySection`, `FeedbackReadinessBanner`, `CombineDatasetsModal`; cập nhật `SystemMetadataAdminTab`, `DatasetHubView`, `DataPipelineWorkspace`, `DatasetLineageExplorer`, `TrainingWizardView`
-  - [ ] [verify] `./scripts/test.sh web` và `cd usfds-web && npm run build && npm run lint`
+- [x] **M4 — Web UI (System Metadata Policy, Dataset Hub/Workspace, Combine, Training Wizard)** (`usfds-web`): Giao diện quản trị policy động, lịch sử & trạng thái job phản hồi nhãn, nút Sync/Promote/Combine, lọc dataset `READY` ở Training.
+  - [x] [tests] Viết trước vitest + MSW tests M4 (`SystemMetadata.test.tsx`, `DatasetHubView.test.tsx`, cập nhật `featureVisibilityModules.test.tsx`, + Blob.stream polyfill trong `src/test/setup.ts`)
+  - [x] [web] Cập nhật types, API clients, hooks (`useLabelFeedbackPolicy`, `hooks/index.ts`, `useDatasetList`)
+  - [x] [web] Thêm `LabelFeedbackPolicySection`, `FeedbackReadinessBanner`, `CombineDatasetsModal`; cập nhật `SystemMetadataAdminTab`, `DatasetHubView`, `DataPipelineWorkspace`, `DatasetLineageExplorer`, `TrainingWizardView`
+  - [x] [verify] `./scripts/test.sh web` và `npm --prefix usfds-web run build && npm --prefix usfds-web run lint`
 - [ ] **M5 — Architecture doc-sync, full suite & adversarial review** (`docs/arch`, `docs/features`, all packages): Đồng bộ tài liệu kiến trúc (`INV-015`) & `inference/suc-spec.md:179`, chạy toàn bộ test suite và chạy `usfds-review`.
   - [ ] [docs] Hoàn thiện `docs/arch/{01-context-and-runtime,02-data-and-lifecycle-flows,04-data-model-erd}.md`, `docs/arch/modules/{data-and-features,detection-and-rules,investigation-and-graph}.md`, và `docs/features/detection/inference/suc-spec.md:179` (kèm `[26-12-06]`)
   - [ ] [verify] `./scripts/test.sh` (toàn bộ 5 packages + `test_architecture_guards.py` + `test_migrations.py` + `test_route_security_guard.py` + `test_worker_guards.py`)
@@ -249,6 +249,7 @@ Checkpoint log (the agent appends one line per finished milestone):
 - [26-12-06] M1 done: `./scripts/test.sh core infra` passed (`core`: 296 passed / 15 skipped; `infra`: 78 passed; Alembic revision `7d903ab3c2fb` verified).
 - [26-12-06] M2 done: `./scripts/test.sh core infra worker` passed (`core`: 296 passed / 15 skipped; `infra`: 80 passed; `worker`: 17 passed).
 - [26-12-06] M3 done: `./scripts/test.sh worker server` passed (`worker`: 17 passed; `server`: 99 passed, including closed-loop E2E `[sync,queue]`, queue commit race fix, and `InlineJobQueue` retry dedup).
+- [26-12-06] M4 done: `./scripts/test.sh web` passed (38 files / 138 tests), `tsc -b && vite build` passed, `oxlint` passed (0 errors).
 
 ## 7. Review hotspots (filled in after implementation)
 - —

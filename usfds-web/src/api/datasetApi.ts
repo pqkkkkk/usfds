@@ -1,14 +1,19 @@
 import { apiClient } from './client';
 import { storageApi, type PresignedDownloadUrlResponse } from './storageApi';
 import type {
+  CombineDatasetsRequest,
   DatasetResponse,
   DatasetStatus,
+  DatasetPurpose,
   DatasetDetailResponse,
   DatasetArtifactResponse,
   ImportDatasetRequest,
   DataMappingConfig,
   FeatureEngineeringConfig,
-  ExportDatasetRequest
+  ExportDatasetRequest,
+  LabelFeedbackJobResponse,
+  PromoteReadinessResponse,
+  TrainingReadiness,
 } from '../types/dataset';
 import type { ApiResponse, CursorPage } from '@/types';
 
@@ -19,13 +24,22 @@ export const datasetApi = {
   listDatasets: async (
     projectId: string,
     search?: string,
-    pagination?: { limit?: number; cursor?: string; includeArchived?: boolean; status?: DatasetStatus }
+    pagination?: {
+      limit?: number;
+      cursor?: string;
+      includeArchived?: boolean;
+      status?: DatasetStatus;
+      purpose?: DatasetPurpose | string;
+      readiness?: TrainingReadiness | string;
+    }
   ): Promise<ApiResponse<CursorPage<DatasetResponse>>> => {
     return apiClient.get<CursorPage<DatasetResponse>>('/v1/datasets', {
       project_id: projectId,
       search: search,
       ...(pagination?.status ? { status: pagination.status } : {}),
       ...(pagination?.includeArchived ? { include_archived: true } : {}),
+      ...(pagination?.purpose ? { purpose: pagination.purpose } : {}),
+      ...(pagination?.readiness ? { readiness: pagination.readiness } : {}),
       limit: pagination?.limit,
       cursor: pagination?.cursor,
     });
@@ -156,5 +170,45 @@ export const datasetApi = {
     } catch (err: any) {
       return { success: false, error: err.message || 'Export failed' };
     }
+  },
+
+  listFeedbackJobs: async (
+    datasetId: string,
+    projectId: string,
+    limit: number = 20
+  ): Promise<ApiResponse<LabelFeedbackJobResponse[]>> => {
+    return apiClient.get<LabelFeedbackJobResponse[]>(
+      `/v1/datasets/${datasetId}/feedback-jobs`,
+      { project_id: projectId, limit }
+    );
+  },
+
+  triggerFeedbackSync: async (
+    datasetId: string,
+    projectId: string
+  ): Promise<ApiResponse<LabelFeedbackJobResponse>> => {
+    return apiClient.post<LabelFeedbackJobResponse>(
+      `/v1/datasets/${datasetId}/feedback-sync`,
+      {},
+      { project_id: projectId }
+    );
+  },
+
+  promoteReadiness: async (
+    datasetId: string,
+    projectId: string,
+    reason: string
+  ): Promise<ApiResponse<PromoteReadinessResponse>> => {
+    return apiClient.post<PromoteReadinessResponse>(
+      `/v1/datasets/${datasetId}/promote-readiness`,
+      { reason },
+      { project_id: projectId }
+    );
+  },
+
+  combineDatasets: async (
+    payload: CombineDatasetsRequest
+  ): Promise<ApiResponse<DatasetDetailResponse>> => {
+    return apiClient.post<DatasetDetailResponse>('/v1/datasets/combine', payload);
   },
 };
