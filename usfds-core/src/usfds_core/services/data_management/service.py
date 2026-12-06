@@ -8,11 +8,13 @@ import pandas as pd
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
 from usfds_core.domain.entities.enums import (
     DataClassification,
+    DatasetPurpose,
     DatasetStatus,
     FeatureSetStatus,
     FeatureStatus,
     PipelineStage,
     ProjectStatus,
+    TrainingReadiness,
 )
 from usfds_core.domain.entities.feature import DatasetArtifactFeatureLink, Feature
 from usfds_core.domain.exceptions import ResourceConflictError
@@ -24,6 +26,7 @@ from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactR
 from usfds_core.repositories.base_dataset_repo import IDatasetRepository
 from usfds_core.repositories.base_detection_job_repo import IDetectionJobRepository
 from usfds_core.repositories.base_feature_repo import IFeatureRepository, IFeatureSetRepository
+from usfds_core.repositories.base_feedback_repo import ILabelFeedbackJobRepository
 from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_system_metadata_repo import ISystemColumnMetadataRepository
 from usfds_core.repositories.base_training_run_repo import ITrainingRunRepository
@@ -70,6 +73,7 @@ class DataManagementService:
         fe_service: Optional[FeatureEngineeringExecutionService] = None,
         feature_repo: Optional[IFeatureRepository] = None,
         feature_set_repo: Optional[IFeatureSetRepository] = None,
+        feedback_job_repo: Optional[ILabelFeedbackJobRepository] = None,
     ) -> None:
         self.dataset_repo = dataset_repo
         self.artifact_repo = artifact_repo
@@ -81,6 +85,7 @@ class DataManagementService:
         self.metadata_repo = metadata_repo
         self.feature_repo = feature_repo
         self.feature_set_repo = feature_set_repo
+        self.feedback_job_repo = feedback_job_repo
 
         self.profiling_service = profiling_service or DataProfilingService()
         self.validation_service = validation_service or DataQualityValidationService()
@@ -127,12 +132,26 @@ class DataManagementService:
                 f"Tập dữ liệu '{dataset.dataset_name}' đang ở trạng thái ARCHIVED, không thể chạy biến đổi mới."
             )
 
+    def _require_training_ready(self, dataset: Dataset) -> None:
+        readiness = (
+            dataset.training_readiness.value
+            if hasattr(dataset.training_readiness, "value")
+            else str(dataset.training_readiness or TrainingReadiness.READY.value)
+        )
+        if readiness != TrainingReadiness.READY.value:
+            raise ResourceConflictError(
+                f"Tập dữ liệu '{dataset.dataset_name}' đang ở trạng thái '{readiness}', "
+                "chưa sẵn sàng cho kỹ thuật đặc trưng hoặc huấn luyện."
+            )
+
     def list_datasets(
         self,
         project_id: Optional[UUID] = None,
         search: Optional[str] = None,
         include_archived: bool = False,
         status: Optional[Union[DatasetStatus, str]] = None,
+        purpose: Optional[Union[DatasetPurpose, str]] = None,
+        readiness: Optional[Union[TrainingReadiness, str]] = None,
     ) -> List[Tuple[Dataset, List[DatasetArtifact]]]:
         """Lists datasets with their associated artifacts."""
         datasets = self.dataset_repo.list_all(
@@ -140,6 +159,8 @@ class DataManagementService:
             search=search,
             include_archived=include_archived,
             status=status,
+            purpose=purpose,
+            readiness=readiness,
         )
         results: List[Tuple[Dataset, List[DatasetArtifact]]] = []
         for ds in datasets:
@@ -174,6 +195,13 @@ class DataManagementService:
         ds_status = dataset.status.value if hasattr(dataset.status, "value") else str(dataset.status)
         if ds_status == DatasetStatus.ARCHIVED.value:
             raise ResourceConflictError(f"Tập dữ liệu '{dataset.dataset_name}' đã ở trạng thái ARCHIVED.")
+
+        if self.feedback_job_repo is not None:
+            active_fb = self.feedback_job_repo.get_active_by_dataset(dataset_id)
+            if active_fb is not None:
+                raise DatasetInUseError(
+                    f"Không thể lưu trữ dataset '{dataset_id}' vì đang có tiến trình đồng bộ phản hồi nhãn ở trạng thái {active_fb.status}."
+                )
 
         artifacts = self.artifact_repo.list_by_dataset(dataset_id)
         artifact_ids = [a.artifact_id for a in artifacts]
@@ -261,6 +289,13 @@ class DataManagementService:
             raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
         self._require_writable_project(dataset.project_id)
         self._require_active_dataset(dataset)
+        ds_purpose = (
+            dataset.dataset_purpose.value
+            if hasattr(dataset.dataset_purpose, "value")
+            else str(dataset.dataset_purpose or DatasetPurpose.TRAINING.value)
+        )
+        if ds_purpose == DatasetPurpose.INFERENCE.value:
+            self._require_training_ready(dataset)
 
         artifacts = self.artifact_repo.list_by_dataset(dataset_id)
         raw_art = next((a for a in artifacts if a.pipeline_stage == PipelineStage.RAW), None)
@@ -287,6 +322,7 @@ class DataManagementService:
             raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
         self._require_writable_project(dataset.project_id)
         self._require_active_dataset(dataset)
+        self._require_training_ready(dataset)
 
         requested_mapped_id = config.mapped_artifact_id or config.parent_artifact_id
         mapped_art: Optional[DatasetArtifact] = None

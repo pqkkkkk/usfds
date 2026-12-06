@@ -261,3 +261,46 @@ erDiagram
 ```
 
 The warehouse facts (`C5`) are stored as per-job Parquet files (read on demand by `DuckDBAnalyticEngine`) and optionally materialized into an external OLAP store (e.g. ClickHouse `fact_transactions` via `ClickHouseAnalyticEngine`), tracked per job in `olap_sync_state`; analytics sessions join OLTP `fraud_cases` (module 5) in real time for `VERIFIED_CASE` ground truth, and `custom_reports` stores saved user-built report configurations. <!-- [26-11-30] -->
+
+
+### Label Feedback Loop & System Configs <!-- [26-12-06] -->
+
+- `datasets` gains `dataset_purpose` (`TRAINING | INFERENCE`, default `TRAINING`), `training_readiness` (`READY | PENDING_LABELS`, default `READY`), and `source_metadata` (JSON).
+- `system_configs` stores configurable runtime metadata (including key `label_feedback` for policy registries & Hard ML Gates).
+- `label_feedback_jobs` is the append-only synchronization execution ledger (no `attempt_count`; concurrency enforced by partial unique index `uq_active_feedback_job_per_dataset` on `(dataset_id) WHERE status IN ('PENDING', 'RUNNING')`).
+
+```mermaid
+erDiagram
+    projects ||--o{ label_feedback_jobs : "scopes"
+    datasets ||--o{ label_feedback_jobs : "syncs"
+    dataset_artifacts ||--o{ label_feedback_jobs : "produces result_artifact_id"
+    system_configs {
+        string config_id PK
+        string config_key UK
+        string category
+        json config_value
+        string updated_by
+        datetime created_at
+        datetime updated_at
+    }
+    label_feedback_jobs {
+        string job_id PK
+        string project_id FK
+        string dataset_id FK
+        string trigger_source
+        string status
+        string source_watermark
+        string planned_artifact_id
+        string result_artifact_id FK
+        string label_fingerprint
+        json policy_snapshot
+        json summary
+        datetime next_maturity_at
+        text error_message
+        string created_by
+        datetime created_at
+        datetime started_at
+        datetime completed_at
+        float duration_seconds
+    }
+```

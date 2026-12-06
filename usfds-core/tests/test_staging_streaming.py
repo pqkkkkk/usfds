@@ -2,12 +2,18 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
-from uuid import uuid4
+from uuid import UUID, uuid4
 import zipfile
 
 import pandas as pd
 
-from usfds_core.domain.entities.enums import ExecutionType, LogicalDataType, ProjectStatus
+from usfds_core.domain.entities.enums import (
+	DatasetPurpose,
+	ExecutionType,
+	LogicalDataType,
+	ProjectStatus,
+	TrainingReadiness,
+)
 from usfds_core.domain.entities.system import Project
 from usfds_core.domain.schemas.project_schema import ColumnSchemaSpec, ProjectRawSchema
 from usfds_core.repositories.in_memory_repos import (
@@ -132,8 +138,14 @@ class TestStagingStreamingAndCleanup(unittest.TestCase):
 			input_file_path=staged_key,
 		)
 
-		self.assertEqual(resolved_path, f"datasets/{project.project_id}/inferences/inputs/{job_id}/staged_batch.csv")
+		self.assertIn("dataset_id", meta)
+		self.assertIn("target_artifact_id", meta)
+		self.assertEqual(resolved_path, f"datasets/{meta['dataset_id']}/raw/staged_batch.csv")
 		self.assertTrue(self.storage.exists(resolved_path))
+		ds = self.dataset_repo.get_by_id(UUID(meta["dataset_id"]))
+		self.assertIsNotNone(ds)
+		self.assertEqual(ds.dataset_purpose, DatasetPurpose.INFERENCE)
+		self.assertEqual(ds.training_readiness, TrainingReadiness.PENDING_LABELS)
 		# Staged input is streamed via save_file + open_local_path, NEVER loaded into Python via read_bytes
 		self.assertEqual(self.storage.read_bytes_calls, [])
 		self.assertEqual(len(self.storage.save_file_calls), 1)

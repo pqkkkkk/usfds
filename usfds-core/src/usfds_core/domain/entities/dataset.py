@@ -5,8 +5,10 @@ from uuid import UUID, uuid4
 
 from usfds_core.domain.entities.enums import (
     DataClassification,
+    DatasetPurpose,
     DatasetStatus,
     PipelineStage,
+    TrainingReadiness,
     ValidationStatus,
 )
 
@@ -22,6 +24,9 @@ class Dataset:
     description: Optional[str] = None
     contains_pii: bool = False
     data_classification: Optional[Union[DataClassification, str]] = None
+    dataset_purpose: Union[DatasetPurpose, str] = DatasetPurpose.TRAINING
+    training_readiness: Union[TrainingReadiness, str] = TrainingReadiness.READY
+    source_metadata: Optional[Dict[str, Any]] = None
     status: Union[DatasetStatus, str] = DatasetStatus.ACTIVE
     archived_at: Optional[datetime] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
