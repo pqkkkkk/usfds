@@ -1332,15 +1332,15 @@ def test_builtin_ds_own_mutate_isolation_and_project_admin_override(server_setti
 			"amount_column": "amount",
 			"target_column": "label",
 		}
-		# ds2 can read ds1's dataset (200), but CANNOT map schema (403) or archive it (403)
+		# ds2 can read (200) and update/run pipeline (201, PROJECT scope) on ds1's dataset, but CANNOT archive it (403, OWN scope)
 		assert test_client.get(f"/api/v1/datasets/{ds1_dataset_id}", params={"project_id": proj_a}, headers=ds2_headers).status_code == 200
-		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/schema-mapping", json=mapping_payload, headers=ds2_headers).status_code == 403
+		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/schema-mapping", json=mapping_payload, headers=ds2_headers).status_code == 201
 		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/archive", params={"project_id": proj_a}, headers=ds2_headers).status_code == 403
 
 		# ds1 maps schema and runs feature engineering on own dataset (201)
 		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/schema-mapping", json=mapping_payload, headers=ds1_headers).status_code == 201
 		fe_payload = {"enable_hour_of_day": True, "enable_amount_ratios": True, "enable_velocity_features": False}
-		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/feature-engineering", json=fe_payload, headers=ds2_headers).status_code == 403
+		assert test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/feature-engineering", json=fe_payload, headers=ds2_headers).status_code == 201
 		fe_res = test_client.post(f"/api/v1/datasets/{ds1_dataset_id}/feature-engineering", json=fe_payload, headers=ds1_headers)
 		assert fe_res.status_code == 201, fe_res.text
 		fe_artifact_id = fe_res.json()["data"]["artifact_id"]

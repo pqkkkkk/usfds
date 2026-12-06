@@ -256,6 +256,14 @@ class Settings(BaseModel):
         default_factory=lambda: os.getenv("USFDS_OLAP_SYNC_AUTO", "true").lower() == "true",
         description="Automatically trigger OLAP sync after DetectionJob completion when engine requires_sync",
     )
+    feedback_poller_enabled: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_FEEDBACK_POLLER_ENABLED", "true").lower() == "true",
+        description="Enable background label feedback sync poller",
+    )
+    feedback_poll_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("USFDS_FEEDBACK_POLL_INTERVAL_SECONDS", "30.0")),
+        description="Polling interval in seconds for label feedback sync scheduler",
+    )
 
 
 settings = Settings()

@@ -34,6 +34,7 @@ def server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 		"clickhouse_host": "",
 		"clickhouse_password": "",
 		"olap_sync_auto": True,
+		"feedback_poller_enabled": False,
 	}
 	for name, value in overrides.items():
 		monkeypatch.setattr(settings, name, value)

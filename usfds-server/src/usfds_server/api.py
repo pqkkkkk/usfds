@@ -42,6 +42,7 @@ from usfds_server.routers import (
 )
 from usfds_server.schemas.base_response import ApiResponse
 
+from usfds_server.services.feedback_poller import LabelFeedbackPoller
 from usfds_server.services.remote_poller import RemoteTrainingPoller
 from usfds_server.providers.training import get_remote_provider_registry
 from usfds_server import dependencies as _server_deps
@@ -59,8 +60,20 @@ async def lifespan(app: FastAPI):
             interval_seconds=settings.remote_poll_interval_seconds,
         )
         remote_poller.start()
+    feedback_poller: LabelFeedbackPoller | None = None
+    if settings.feedback_poller_enabled:
+        feedback_poller = LabelFeedbackPoller(
+            session_factory_getter=lambda: _server_deps._session_factory,
+            storage_getter=lambda: get_storage(),
+            job_queue_getter=lambda: _server_deps.get_job_queue(),
+            dispatch_backend_getter=lambda: settings.dispatch_backend,
+            interval_seconds=settings.feedback_poll_interval_seconds,
+        )
+        feedback_poller.start()
     yield
-    # Shutdown: Stop background poller and clean up connections
+    # Shutdown: Stop background pollers and clean up connections
+    if feedback_poller is not None:
+        await feedback_poller.stop()
     if remote_poller is not None:
         await remote_poller.stop()
     teardown_infrastructure()

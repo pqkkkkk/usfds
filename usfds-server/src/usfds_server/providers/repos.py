@@ -6,8 +6,10 @@ from usfds_infra.database import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
 	SqlGraphSyncRepository,
+	SqlLabelFeedbackJobRepository,
 	SqlOlapSyncRepository,
 	SqlSystemColumnMetadataRepository,
+	SqlSystemConfigRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
 	SqliteDetectionJobRepository,
@@ -96,3 +98,11 @@ def get_olap_sync_repo(session: Session = Depends(get_db)) -> SqlOlapSyncReposit
 
 def get_custom_report_repo(session: Session = Depends(get_db)) -> SqlCustomReportRepository:
 	return SqlCustomReportRepository(session)
+
+
+def get_system_config_repo(session: Session = Depends(get_db)) -> SqlSystemConfigRepository:
+	return SqlSystemConfigRepository(session)
+
+
+def get_label_feedback_job_repo(session: Session = Depends(get_db)) -> SqlLabelFeedbackJobRepository:
+	return SqlLabelFeedbackJobRepository(session)

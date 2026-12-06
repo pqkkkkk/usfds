@@ -44,15 +44,21 @@ class InlineJobQueue:
 		self._context_factory = context_factory
 		self.jobs: List[Dict[str, Any]] = []
 
-	def _run(self, queue_name: str, job_name: str, data: Dict[str, Any], **job_options: Any) -> Any:
+	def _prepare_record(self, queue_name: str, job_name: str, data: Dict[str, Any], **job_options: Any) -> Dict[str, Any]:
 		handlers = _QUEUE_HANDLERS.get(queue_name)
 		if handlers is None or job_name not in handlers:
 			raise ValueError(f"Unknown job '{job_name}' on queue '{queue_name}'")
 		payload = json.loads(json.dumps(data, allow_nan=False))
 		record: Dict[str, Any] = {"queue": queue_name, "name": job_name, "data": payload, "state": "active", **job_options}
 		self.jobs.append(record)
+		return record
+
+	def _execute_record(self, record: Dict[str, Any]) -> Any:
+		handlers = _QUEUE_HANDLERS[record["queue"]]
+		record["state"] = "active"
+		record.pop("failed_reason", None)
 		try:
-			result = handlers[job_name](self._context_factory(), payload)
+			result = handlers[record["name"]](self._context_factory(), record["data"])
 		except Exception as e:
 			record["state"] = "failed"
 			record["failed_reason"] = f"{type(e).__name__}: {e}"
@@ -60,6 +66,10 @@ class InlineJobQueue:
 		record["state"] = "completed"
 		record["return_value"] = json.loads(json.dumps(result, allow_nan=False)) if result is not None else None
 		return record["return_value"]
+
+	def _run(self, queue_name: str, job_name: str, data: Dict[str, Any], **job_options: Any) -> Any:
+		record = self._prepare_record(queue_name, job_name, data, **job_options)
+		return self._execute_record(record)
 
 	def enqueue(
 		self,
@@ -74,11 +84,12 @@ class InlineJobQueue:
 		# stop early on NON_RETRYABLE_ERRORS, and mirror BullMQ terminal failure DB sync.
 		del backoff_ms
 		payload_json = json.loads(json.dumps(data, allow_nan=False))
+		record = self._prepare_record(queue_name, job_name, payload_json, job_id=job_id, attempts=attempts)
 		max_attempts = max(1, int(attempts))
 		last_exc: Optional[Exception] = None
 		for _attempt in range(max_attempts):
 			try:
-				self._run(queue_name, job_name, payload_json, job_id=job_id, attempts=attempts)
+				self._execute_record(record)
 				return
 			except Exception as exc:
 				last_exc = exc

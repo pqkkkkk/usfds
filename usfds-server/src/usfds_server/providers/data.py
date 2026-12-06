@@ -7,6 +7,7 @@ from usfds_core.services.project_management.project_service import ProjectManage
 from usfds_infra.database import (
     SqlFeatureRepository,
     SqlFeatureSetRepository,
+    SqlLabelFeedbackJobRepository,
     SqlSystemColumnMetadataRepository,
     SqliteDatasetArtifactRepository,
     SqliteDatasetRepository,
@@ -21,6 +22,7 @@ from usfds_server.providers.repos import (
     get_detection_job_repo,
     get_feature_repo,
     get_feature_set_repo,
+    get_label_feedback_job_repo,
     get_project_repo,
     get_system_metadata_repo,
     get_training_run_repo,
@@ -45,6 +47,7 @@ def get_data_management_service(
     metadata_repo: SqlSystemColumnMetadataRepository = Depends(get_system_metadata_repo),
     feature_repo: SqlFeatureRepository = Depends(get_feature_repo),
     feature_set_repo: SqlFeatureSetRepository = Depends(get_feature_set_repo),
+    feedback_job_repo: SqlLabelFeedbackJobRepository = Depends(get_label_feedback_job_repo),
     storage: LocalFileStorage = Depends(get_storage),
 ) -> DataManagementService:
     return DataManagementService(
@@ -58,4 +61,5 @@ def get_data_management_service(
         metadata_repo=metadata_repo,
         feature_repo=feature_repo,
         feature_set_repo=feature_set_repo,
+        feedback_job_repo=feedback_job_repo,
     )

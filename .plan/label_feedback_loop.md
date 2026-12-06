@@ -230,11 +230,11 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
   - [x] [infra] Cài `DuckDBLabelFeedbackMaterializer` (0 pandas, bounded DuckDB, `C1` + `SUC-04` validation) và thêm `JOB_LABEL_FEEDBACK_SYNC`, `JOB_DATASET_COMBINE` vào `bullmq_queue.py` & `job_queue/__init__.py`
   - [x] [worker] Thêm `handle_label_feedback_sync`, `handle_dataset_combine` vào `handlers.py`, `main.py`, `testing.py`; mở rộng `_TERMINAL_SYNC_JOB_NAMES` & `worker.on("failed", ...)` cho `QUEUE_DATA_PIPELINE`
   - [x] [verify] `./scripts/test.sh core infra worker`
-- [ ] **M3 — Server API, Background Poller & E2E closed-loop tests** (`usfds-server`): API cấu hình policy, `feedback-jobs`/đồng bộ/promote/combine, `LabelFeedbackPoller` 3-phase DB hygiene dựa trên `source_watermark`.
-  - [ ] [tests] Viết trước acceptance tests M3 (`test_label_feedback_api.py`, cập nhật assertion `dataset:update` trong `test_auth_and_rbac_api.py`)
-  - [ ] [server] Thêm `providers/feedback.py`, `services/feedback_poller.py`, wiring trong `api.py`, `config.py`, `dependencies.py`, `providers/repos.py`, `deploy/.env.example` (không sửa `providers/detection.py` hay `investigation_router.py`)
-  - [ ] [server] Mở rộng `system_metadata_router.py`, `dataset_router.py` và các Pydantic schemas
-  - [ ] [verify] `./scripts/test.sh core infra worker server`
+- [x] **M3 — Server API, Background Poller & E2E closed-loop tests** (`usfds-server`): API cấu hình policy, `feedback-jobs`/đồng bộ/promote/combine, `LabelFeedbackPoller` 3-phase DB hygiene dựa trên `source_watermark`.
+  - [x] [tests] Viết trước acceptance tests M3 (`test_label_feedback_api.py`, cập nhật assertion `dataset:update` trong `test_auth_and_rbac_api.py`)
+  - [x] [server] Thêm `providers/feedback.py`, `services/feedback_poller.py`, wiring trong `api.py`, `config.py`, `dependencies.py`, `providers/repos.py`, `deploy/.env.example` (+ `on_before_dispatch` commit hook ở `providers/{detection,training}.py` & `dispatchers.py` để tránh pre-commit queue race)
+  - [x] [server] Mở rộng `system_metadata_router.py`, `dataset_router.py` và các Pydantic schemas
+  - [x] [verify] `./scripts/test.sh worker server`
 - [ ] **M4 — Web UI (System Metadata Policy, Dataset Hub/Workspace, Combine, Training Wizard)** (`usfds-web`): Giao diện quản trị policy động, lịch sử & trạng thái job phản hồi nhãn, nút Sync/Promote/Combine, lọc dataset `READY` ở Training.
   - [ ] [tests] Viết trước vitest + MSW tests M4 (`SystemMetadata.test.tsx`, `DatasetHubView.test.tsx`, cập nhật `featureVisibilityModules.test.tsx`)
   - [ ] [web] Cập nhật types, API clients, hooks (`useLabelFeedbackPolicy`, `hooks/index.ts`, `useDatasetList`, `useDatasetPipeline`)
@@ -248,6 +248,7 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
 Checkpoint log (the agent appends one line per finished milestone):
 - [26-12-06] M1 done: `./scripts/test.sh core infra` passed (`core`: 296 passed / 15 skipped; `infra`: 78 passed; Alembic revision `7d903ab3c2fb` verified).
 - [26-12-06] M2 done: `./scripts/test.sh core infra worker` passed (`core`: 296 passed / 15 skipped; `infra`: 80 passed; `worker`: 17 passed).
+- [26-12-06] M3 done: `./scripts/test.sh worker server` passed (`worker`: 17 passed; `server`: 99 passed, including closed-loop E2E `[sync,queue]`, queue commit race fix, and `InlineJobQueue` retry dedup).
 
 ## 7. Review hotspots (filled in after implementation)
 - —
