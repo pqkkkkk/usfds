@@ -34,9 +34,9 @@ export const defaultHandlers = [
 			data: {
 				config: {
 					unflagged_policy: 'assume_legit_after_maturity',
-					unflagged_params: { maturity_days: 7 },
+					unflagged_params: { maturity_days: 7, maturity_reference: 'tx_timestamp' },
 					readiness_policy: 'threshold_ratio',
-					readiness_params: { threshold_ratio: 0.8, min_verified_cases: 1, max_wait_days: 30 },
+					readiness_params: { min_verified_cases: 1, min_resolution_ratio: 0.8 },
 					min_labeled_rows: 20,
 					min_positive_samples: 1,
 					min_negative_samples: 1,
@@ -46,15 +46,26 @@ export const defaultHandlers = [
 				available_unflagged_policies: [
 					{
 						policy_key: 'assume_legit_after_maturity',
-						display_name: 'Giả định hợp lệ sau thời gian chờ chín nhãn',
+						display_name: 'Mặc định hợp lệ sau thời gian trưởng thành (ALLOW → 0)',
 						description: 'Gán nhãn 0 cho giao dịch ALLOW sau maturity_days ngày.',
 						params_schema: [
 							{
 								name: 'maturity_days',
-								label: 'Số ngày chờ chín (maturity_days)',
-								param_type: 'int',
-								default: 7,
+								label: 'Số ngày trưởng thành (maturity_days)',
+								param_type: 'integer',
+								default: 0,
 								min_value: 0,
+								max_value: 365,
+							},
+							{
+								name: 'maturity_reference',
+								label: 'Mốc thời gian tính trưởng thành',
+								param_type: 'select',
+								default: 'tx_timestamp',
+								options: [
+									{ value: 'tx_timestamp', label: 'Thời điểm giao dịch (tx_timestamp)' },
+									{ value: 'job_completed_at', label: 'Thời điểm hoàn tất phát hiện (job_completed_at)' },
+								],
 							},
 						],
 					},
@@ -62,10 +73,24 @@ export const defaultHandlers = [
 				available_readiness_policies: [
 					{
 						policy_key: 'threshold_ratio',
-						display_name: 'Đạt tỷ lệ xác minh & thời gian chờ',
+						display_name: 'Ngưỡng số ca xác minh tối thiểu & tỷ lệ giải quyết cảnh báo',
 						description: 'Đạt tỷ lệ ca điều tra hoàn tất tối thiểu.',
 						params_schema: [
-							{ name: 'threshold_ratio', label: 'Tỷ lệ xác minh tối thiểu', param_type: 'float', default: 0.8 },
+							{
+								name: 'min_verified_cases',
+								label: 'Số ca đã xác minh tối thiểu',
+								param_type: 'integer',
+								default: 1,
+								min_value: 0,
+							},
+							{
+								name: 'min_resolution_ratio',
+								label: 'Tỷ lệ cảnh báo đã giải quyết tối thiểu (0.0 – 1.0)',
+								param_type: 'number',
+								default: 0.8,
+								min_value: 0,
+								max_value: 1,
+							},
 						],
 					},
 				],

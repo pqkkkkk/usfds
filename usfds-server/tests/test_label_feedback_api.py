@@ -308,6 +308,31 @@ def test_feedback_poller_locks_handles_running_watermark_change_and_skips_repeat
 	assert manual_res.status_code == 202, manual_res.text
 	assert manual_res.json()["data"]["status"] in ("COMPLETED", "SKIPPED")
 
+	# 4. Queue-mode enqueue failure cleans up PENDING job so no orphaned lock remains (INV-008)
+	class _FailingQueue:
+		def enqueue(self, *_args, **_kwargs):
+			raise RuntimeError("Simulated queue broker outage")
+
+	prev_backend = settings.dispatch_backend
+	prev_queue = dependencies._job_queue
+	try:
+		settings.dispatch_backend = "queue"
+		dependencies._job_queue = _FailingQueue()
+		fail_sync = client.post(f"/api/v1/datasets/{inf_ds_id}/feedback-sync", params={"project_id": proj_id})
+		assert fail_sync.status_code == 503, fail_sync.text
+	finally:
+		settings.dispatch_backend = prev_backend
+		dependencies._job_queue = prev_queue
+
+	with session_scope(dependencies._session_factory) as s:
+		jobs = SqlLabelFeedbackJobRepository(s).list_by_dataset(UUID(inf_ds_id))
+		assert jobs[0].status == FeedbackJobStatus.FAILED
+		assert "Simulated queue broker outage" in (jobs[0].error_message or "")
+
+	# Lock is released so immediate retry in sync mode succeeds (202, not 409)
+	retry_sync = client.post(f"/api/v1/datasets/{inf_ds_id}/feedback-sync", params={"project_id": proj_id})
+	assert retry_sync.status_code == 202, retry_sync.text
+
 
 @pytest.mark.parametrize("dispatch_mode", ["sync", "queue"])
 def test_e2e_closed_loop_detection_investigate_poller_fe_train_and_combine(
@@ -541,3 +566,170 @@ def test_e2e_closed_loop_detection_investigate_poller_fe_train_and_combine(
 			json={"reason": "Cross project check reason"},
 			headers=admin_h,
 		).status_code == 404
+
+
+def test_combine_datasets_rbac_read_scope_and_isolation(server_settings, monkeypatch):
+	"""INV-002 / INV-003: POST /datasets/combine enforces dataset:read scope + per-source owner_id,
+	anti-404-oracle across projects, and blocks PENDING_LABELS source datasets (409)."""
+	from usfds_server.api import app
+
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "dispatch_backend", "sync")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+	with TestClient(app) as client:
+		admin_h = _login_headers(client, "admin", "AdminPass123!")
+		proj1 = client.post("/api/v1/projects", json={"project_name": "Combine Auth P1"}, headers=admin_h).json()["data"]["project_id"]
+		proj2 = client.post("/api/v1/projects", json={"project_name": "Combine Auth P2"}, headers=admin_h).json()["data"]["project_id"]
+
+		roles = client.get("/api/v1/rbac/roles", headers=admin_h).json()["data"]
+		ds_role = next(r for r in roles if r["name"] == "data_scientist")
+
+		# Custom role: dataset:create PROJECT + dataset:read OWN (cannot read teammate's datasets)
+		own_role_res = client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "combine_own_reader",
+				"display_name": "Combine Own Reader",
+				"scope": "PROJECT",
+				"grants": [
+					{"permission_code": "dataset:create", "grant_scope": "PROJECT"},
+					{"permission_code": "dataset:read", "grant_scope": "OWN"},
+					{"permission_code": "project:read", "grant_scope": "PROJECT"},
+				],
+			},
+			headers=admin_h,
+		)
+		assert own_role_res.status_code == 201, own_role_res.text
+		own_role_id = own_role_res.json()["data"]["role_id"]
+
+		# Custom role: dataset:create ONLY (no dataset:read at all)
+		no_read_role_res = client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "combine_no_read",
+				"display_name": "Combine No Read",
+				"scope": "PROJECT",
+				"grants": [
+					{"permission_code": "dataset:create", "grant_scope": "PROJECT"},
+					{"permission_code": "project:read", "grant_scope": "PROJECT"},
+				],
+			},
+			headers=admin_h,
+		)
+		assert no_read_role_res.status_code == 201, no_read_role_res.text
+		no_read_role_id = no_read_role_res.json()["data"]["role_id"]
+
+		assert client.post(
+			f"/api/v1/projects/{proj1}/members",
+			json={"username": "own_user", "password": "OwnPass123!", "role_id": own_role_id},
+			headers=admin_h,
+		).status_code == 201
+		assert client.post(
+			f"/api/v1/projects/{proj1}/members",
+			json={"username": "noread_user", "password": "NoReadPass123!", "role_id": no_read_role_id},
+			headers=admin_h,
+		).status_code == 201
+		assert client.post(
+			f"/api/v1/projects/{proj1}/members",
+			json={"username": "peer_ds", "password": "PeerPass123!", "role_id": ds_role["role_id"]},
+			headers=admin_h,
+		).status_code == 201
+
+		own_h = _login_headers(client, "own_user", "OwnPass123!")
+		noread_h = _login_headers(client, "noread_user", "NoReadPass123!")
+		peer_h = _login_headers(client, "peer_ds", "PeerPass123!")
+
+		csv_a1 = Path(server_settings.storage_dir) / "c_a1.csv"
+		csv_a2 = Path(server_settings.storage_dir) / "c_a2.csv"
+		csv_b = Path(server_settings.storage_dir) / "c_b.csv"
+		csv_p2 = Path(server_settings.storage_dir) / "c_p2.csv"
+		_make_training_csv(csv_a1, n_rows=20)
+		_make_training_csv(csv_a2, n_rows=20)
+		_make_training_csv(csv_b, n_rows=20)
+		_make_training_csv(csv_p2, n_rows=20)
+
+		def _imp_and_map(csv_p: Path, name: str, pid: str, hdrs: dict[str, str]) -> str:
+			r = client.post("/api/v1/datasets/import", json={"file_path": str(csv_p), "dataset_name": name, "project_id": pid}, headers=hdrs)
+			assert r.status_code == 201, r.text
+			did = r.json()["data"]["dataset"]["dataset_id"]
+			m = client.post(
+				f"/api/v1/datasets/{did}/schema-mapping",
+				json={"event_id_column": "event_id", "user_id_column": "user_id", "time_column": "timestamp", "amount_column": "amount", "target_column": "label"},
+				headers=admin_h,
+			)
+			assert m.status_code == 201, m.text
+			return did
+
+		ds_a1 = _imp_and_map(csv_a1, "ds_a1", proj1, own_h)
+		ds_a2 = _imp_and_map(csv_a2, "ds_a2", proj1, own_h)
+		ds_b = _imp_and_map(csv_b, "ds_b", proj1, peer_h)
+		ds_p2 = _imp_and_map(csv_p2, "ds_p2", proj2, admin_h)
+
+		# Inference PENDING_LABELS dataset in proj1
+		assert client.post(
+			"/api/v1/rules",
+			json={"project_id": proj1, "rule_code": "R-COMB-RBAC", "name": "High Amt", "condition": {">": [{"var": "amount"}, 800]}, "action": "REJECT", "status": "ACTIVE"},
+			headers=admin_h,
+		).status_code == 201
+		inf_csv = Path(server_settings.storage_dir) / "c_inf.csv"
+		_make_unlabeled_inference_csv(inf_csv)
+		det = client.post("/api/v1/detection/jobs", json={"project_id": proj1, "input_file_path": str(inf_csv), "use_rules": True}, headers=admin_h)
+		assert det.status_code == 201, det.text
+		ds_pending = det.json()["data"]["summary_metrics"]["dataset_id"]
+
+		# 1. Missing dataset:read entirely -> 403
+		assert client.post(
+			"/api/v1/datasets/combine",
+			json={"project_id": proj1, "dataset_ids": [ds_a1, ds_a2], "dataset_name": "fail_no_read"},
+			headers=noread_h,
+		).status_code == 403
+
+		# 2. GrantScope.OWN combining another member's dataset -> 403
+		assert client.post(
+			"/api/v1/datasets/combine",
+			json={"project_id": proj1, "dataset_ids": [ds_a1, ds_b], "dataset_name": "fail_other_owner"},
+			headers=own_h,
+		).status_code == 403
+
+		# 3. Cross-project dataset & non-existent UUID -> both return 404 (INV-002 anti-oracle)
+		missing_id = str(uuid4())
+		assert client.post(
+			"/api/v1/datasets/combine",
+			json={"project_id": proj1, "dataset_ids": [ds_a1, ds_p2], "dataset_name": "fail_cross_proj"},
+			headers=own_h,
+		).status_code == 404
+		assert client.post(
+			"/api/v1/datasets/combine",
+			json={"project_id": proj1, "dataset_ids": [ds_a1, missing_id], "dataset_name": "fail_missing_id"},
+			headers=own_h,
+		).status_code == 404
+		assert client.post(
+			f"/api/v1/datasets/{missing_id}/feedback-sync",
+			params={"project_id": proj1},
+			headers=admin_h,
+		).status_code == 404
+		assert client.post(
+			f"/api/v1/datasets/{missing_id}/promote-readiness",
+			params={"project_id": proj1},
+			json={"reason": "Missing dataset oracle parity check"},
+			headers=admin_h,
+		).status_code == 404
+
+		# 4. PENDING_LABELS dataset -> 409
+		assert client.post(
+			"/api/v1/datasets/combine",
+			json={"project_id": proj1, "dataset_ids": [ds_b, ds_pending], "dataset_name": "fail_pending"},
+			headers=peer_h,
+		).status_code == 409
+
+		# 5. Combining own two READY datasets -> 201
+		ok = client.post(
+			"/api/v1/datasets/combine",
+			json={"project_id": proj1, "dataset_ids": [ds_a1, ds_a2], "dataset_name": "ok_own_combine"},
+			headers=own_h,
+		)
+		assert ok.status_code == 201, ok.text
+
+

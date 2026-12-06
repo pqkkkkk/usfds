@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. -->
+<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] Updated table count (32), added datasets feedback columns, system_configs & label_feedback_jobs. -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -75,6 +75,9 @@ erDiagram
         string user_id FK "UQ(project_id, dataset_name)"
         string status "ACTIVE | ARCHIVED"
         datetime archived_at "nullable"
+        string dataset_purpose "TRAINING | INFERENCE"
+        string training_readiness "READY | PENDING_LABELS"
+        json source_metadata "nullable"
     }
     dataset_artifacts {
         string artifact_id PK

@@ -150,7 +150,9 @@ export function LabelFeedbackPolicySection() {
 			);
 		}
 
-		const isNumeric = spec.param_type === 'int' || spec.param_type === 'float';
+		const isInt = spec.param_type === 'integer' || spec.param_type === 'int';
+		const isFloat = spec.param_type === 'number' || spec.param_type === 'float';
+		const isNumeric = isInt || isFloat;
 		return (
 			<div key={spec.name} className="space-y-1">
 				<label htmlFor={inputId} className="block text-xs text-slate-300 font-medium">
@@ -161,14 +163,24 @@ export function LabelFeedbackPolicySection() {
 					type={isNumeric ? 'number' : 'text'}
 					min={spec.min_value ?? undefined}
 					max={spec.max_value ?? undefined}
-					step={spec.param_type === 'float' ? '0.01' : '1'}
+					step={isFloat ? '0.01' : isInt ? '1' : undefined}
 					value={rawVal === null || rawVal === undefined ? '' : String(rawVal)}
 					onChange={(e) => {
 						const v = e.target.value;
-						if (spec.param_type === 'int') {
-							onChange({ ...params, [spec.name]: v === '' ? 0 : parseInt(v, 10) });
-						} else if (spec.param_type === 'float') {
-							onChange({ ...params, [spec.name]: v === '' ? 0 : parseFloat(v) });
+						if (isInt) {
+							if (v === '') {
+								onChange({ ...params, [spec.name]: '' });
+							} else {
+								const parsed = parseInt(v, 10);
+								onChange({ ...params, [spec.name]: Number.isNaN(parsed) ? '' : parsed });
+							}
+						} else if (isFloat) {
+							if (v === '') {
+								onChange({ ...params, [spec.name]: '' });
+							} else {
+								const parsed = parseFloat(v);
+								onChange({ ...params, [spec.name]: Number.isNaN(parsed) ? '' : parsed });
+							}
 						} else {
 							onChange({ ...params, [spec.name]: v });
 						}
@@ -180,6 +192,27 @@ export function LabelFeedbackPolicySection() {
 		);
 	};
 
+	const validateNumericParams = (
+		desc: FeedbackPolicyDescriptor | undefined,
+		params: PolicyParamMap
+	): { ok: true; clean: PolicyParamMap } | { ok: false; message: string } => {
+		const clean: PolicyParamMap = { ...params };
+		for (const spec of desc?.params_schema ?? []) {
+			const isInt = spec.param_type === 'integer' || spec.param_type === 'int';
+			const isFloat = spec.param_type === 'number' || spec.param_type === 'float';
+			if (!isInt && !isFloat) {
+				continue;
+			}
+			const raw = clean[spec.name] ?? spec.default;
+			const num = typeof raw === 'number' ? raw : raw === '' || raw === null || raw === undefined ? NaN : Number(raw);
+			if (Number.isNaN(num)) {
+				return { ok: false, message: `Tham số "${spec.label}" yêu cầu giá trị số hợp lệ.` };
+			}
+			clean[spec.name] = isInt ? Math.trunc(num) : num;
+		}
+		return { ok: true, clean };
+	};
+
 	const handleSubmit = async (e: FormEvent) => {
 		e.preventDefault();
 		if (!draft) {
@@ -187,8 +220,22 @@ export function LabelFeedbackPolicySection() {
 		}
 		setLocalError(null);
 		setSavedBanner(null);
+		const uCheck = validateNumericParams(selectedUnflaggedDesc, draft.unflagged_params);
+		if (!uCheck.ok) {
+			setLocalError(uCheck.message);
+			return;
+		}
+		const rCheck = validateNumericParams(selectedReadinessDesc, draft.readiness_params);
+		if (!rCheck.ok) {
+			setLocalError(rCheck.message);
+			return;
+		}
 		try {
-			await updatePolicy(draft);
+			await updatePolicy({
+				...draft,
+				unflagged_params: uCheck.clean,
+				readiness_params: rCheck.clean,
+			});
 			setSavedBanner('Đã lưu cấu hình chính sách phản hồi nhãn. Các lần đồng bộ tiếp theo sẽ tự áp dụng.');
 		} catch (err) {
 			setLocalError(err instanceof Error ? err.message : 'Không thể lưu chính sách phản hồi nhãn');

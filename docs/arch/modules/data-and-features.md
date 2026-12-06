@@ -1,10 +1,11 @@
 # Module 2 — Data Management, System Metadata & Feature Engineering
-<!-- [26-11-27] Created. [26-11-28] English rewrite; P-01 registry. [26-11-29] Archive-only lifecycle (ISS-065). [26-12-03] Fixed /api/v1/ paths, deduplicated C1/C2/C4 & archive rules to 02, clarified pandas allowlist scope. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; P-01 registry. [26-11-29] Archive-only lifecycle (ISS-065). [26-12-03] Fixed /api/v1/ paths, deduplicated C1/C2/C4 & archive rules to 02, clarified pandas allowlist scope. [26-12-06] Added Label Feedback Loop (DatasetPurpose, TrainingReadiness, Combine Datasets, system_configs, label_feedback_jobs, DuckDBLabelFeedbackMaterializer). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
-  - Ingests raw datasets (CSV / Parquet), locks and validates `ProjectRawSchema`, profiles and quality-checks data with bounded DuckDB.
-  - Owns **system metadata** — the `P-01` registry (`SystemColumnMetadata`: 5 immutable `CORE` columns + `DOMAIN` columns); maps source columns to system columns (`DataMappingService`).
+  - Ingests raw datasets (CSV / Parquet), locks and validates `ProjectRawSchema`, profiles and quality-checks data with bounded DuckDB. Supports `DatasetPurpose` (`TRAINING` ready immediately vs. `INFERENCE` created `PENDING_LABELS` and unlocked automatically or manually after label feedback). <!-- [26-12-06] -->
+  - Owns **system metadata** — the `P-01` registry (`SystemColumnMetadata`: 5 immutable `CORE` columns + `DOMAIN` columns) and system-wide configurable policies in `system_configs` (key `label_feedback`); maps source columns to system columns (`DataMappingService`). <!-- [26-12-06] -->
+  - Materializes verified investigation labels + matured/unflagged feedback back into immutable child `MAPPED` artifacts via `DuckDBLabelFeedbackMaterializer` (`0 pandas`) and combines selected `READY` datasets (`LabelFeedbackSyncService.combine_datasets`). <!-- [26-12-06] -->
   - Manages the dynamic feature catalog (`Feature`, `FeatureSet`, dependency DAG, compatibility checks, preview) and runs the **two-tier feature compiler**: Tier 1 DuckDB (`VELOCITY` / `EXPRESSION` + `TARGET_RATE`), Tier 2 subprocess (`PYTHON_CODE`).
   - Prepares data in two tiers (`FEATURE_ENGINEERED` keeps identifiers and time) with optional flat `PRE_PROCESSED`.
 - **Does not:** train or score models; drop `event_id`, `user_id`, `timestamp` at `FEATURE_ENGINEERED` (`BR-DM-07`, `INV-009`).
@@ -13,8 +14,8 @@
 
 | Resource | Owned | Boundary |
 |---|---|---|
-| Datasets & lineage | `datasets`, `dataset_artifacts` (`parent_artifact_id`), `datasets/{dataset_id}/{raw,mapped,artifacts}/...` | Archive-only (`POST /api/v1/datasets/{id}/{archive,unarchive}`, `dataset:archive`); archive guards & `raw_schema` lock rules in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#4-state-machines) & `INV-011`. |
-| System metadata | `system_column_metadata` | The 5 `CORE` columns (`event_id`, `timestamp`, `amount`, `user_id`, `label`) cannot be deleted (`400`); `DOMAIN` rows retain hard delete. `ml_role` decides `non_ml_columns` (`C1`). |
+| Datasets & lineage | `datasets` (`dataset_purpose`, `training_readiness`, `source_metadata`), `dataset_artifacts` (`parent_artifact_id`), `label_feedback_jobs`, `datasets/{dataset_id}/{raw,mapped,artifacts}/...` <!-- [26-12-06] --> | Archive-only (`POST /api/v1/datasets/{id}/{archive,unarchive}`, `dataset:archive`); archive guards & `raw_schema` lock rules in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#4-state-machines) & `INV-011`. `dataset:update` is `PROJECT`-scoped (for feedback sync/promote). <!-- [26-12-06] --> |
+| System metadata | `system_column_metadata`, `system_configs` <!-- [26-12-06] --> | The 5 `CORE` columns (`event_id`, `timestamp`, `amount`, `user_id`, `label`) cannot be deleted (`400`); `DOMAIN` rows retain hard delete. `ml_role` decides `non_ml_columns` (`C1`). `system_configs` stores system-wide runtime config (including key `label_feedback`). <!-- [26-12-06] --> |
 | Features & lineage | `features`, `feature_dependencies`, `feature_sets`, `feature_set_items`, `dataset_artifact_features`, `dataset_artifact_feature_sets` | `project_id IS NULL` = built-in catalog. Archive-only (`POST /api/v1/{features,feature-sets}/{id}/{archive,unarchive}`, `feature:archive`); transitions & `409` guards in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#4-state-machines) & `INV-011`. |
 
 ## 3. Shared contracts
@@ -30,6 +31,7 @@
 ```mermaid
 flowchart LR
     RAW["RAW\n(DuckDB ingestion\n+ lock ProjectRawSchema)"] --> MAP["MAPPED\n(DuckDB coercion\n+ metadata snapshot)"]
+    FB["LabelFeedbackSyncService\n(pluggable policies + watermark\nDuckDBLabelFeedbackMaterializer)"] -.->|"new child MAPPED artifact\n+ READY promotion"| MAP
     MAP --> SPLIT["TemporalDataSplitter\n(split BEFORE fit)"]
     SPLIT --> FE["FEATURE_ENGINEERED\n(cleanser + CompiledFeaturePipeline\nkeeps event_id, user_id, timestamp)"]
     FE -.->|"optional tabular"| PP["PRE_PROCESSED\n(drop non_ml_columns\nscale / encode / SMOTE)"]
@@ -39,6 +41,6 @@ flowchart LR
 
 ## 5. Known traps & code / spec map
 - Mapping writes `timestamp` as `VARCHAR` without milliseconds (`%Y-%m-%d %H:%M:%S`); downstream consumers must parse it.
-- `ingestion.py` and `mapping.py` stream with bounded DuckDB, while legacy paths in `data_management/{service,profiling,validation}.py` alongside `features/` and `preprocessing/` remain in `PANDAS_IMPORT_ALLOWLIST` (`INV-016`, `ISS-055`).
-- **Code:** `usfds-core/src/usfds_core/services/{data_management,features,preprocessing}/`, `usfds-server/src/usfds_server/routers/{dataset,feature,system_metadata}_router.py`, `usfds-worker/src/usfds_worker/handlers.py` (`handle_dataset_ingestion`, `handle_schema_mapping`, `handle_feature_engineering`).
+- `ingestion.py`, `mapping.py`, and `DuckDBLabelFeedbackMaterializer` (`usfds_infra/feedback/duckdb_materializer.py`) stream with bounded DuckDB (`0 pandas`), while legacy paths in `data_management/{service,profiling,validation}.py` alongside `features/` and `preprocessing/` remain in `PANDAS_IMPORT_ALLOWLIST` (`INV-016`, `ISS-055`). <!-- [26-12-06] -->
+- **Code:** `usfds-core/src/usfds_core/services/{data_management,feedback,features,preprocessing}/` (specifically `services/feedback/{config_service,policies,ports,sync_service}.py`), `usfds-infra/src/usfds_infra/{database/tables/feedback.py,database/repos/feedback.py,feedback/duckdb_materializer.py}`, `usfds-server/src/usfds_server/{providers/feedback.py,services/feedback_poller.py,routers/{dataset,feature,system_metadata}_router.py}`, `usfds-worker/src/usfds_worker/handlers.py` (`handle_dataset_ingestion`, `handle_schema_mapping`, `handle_feature_engineering`, `handle_label_feedback_sync`, `handle_dataset_combine`). <!-- [26-12-06] -->
 - **Spec:** [`data_management/`](../../features/data_management/), [`feature_management/context-modeling.md`](../../features/feature_management/context-modeling.md), [`critical_changes.md`](../../features/critical_changes.md).

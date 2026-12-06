@@ -1,11 +1,11 @@
 # 01 — System Context, Packages & Runtime (As-Built)
-<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine, OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. [26-12-03] Fixed table count (30), ClickHouse port (8123), ResourceConflictError & waiting-children, and FE skill reference. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine, OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. [26-12-03] Fixed table count (30), ClickHouse port (8123), ResourceConflictError & waiting-children, and FE skill reference. [26-12-06] Updated table count (32), added LabelFeedbackPoller, label_feedback_sync & dataset_combine queue jobs. -->
 
 Three views of the running system: **system boundary**, **package structure (Clean Architecture)**, and **runtime & deployment**.
 
 ## 1. System context
 
-USFDS is a fraud detection system deployed for **one organization** (not multi-tenant) when they self-host it. Inside it, a **`Project` is a workspace isolation boundary**: every business resource (`datasets`, `features`, `rules`, `models`, `detection_jobs`, `fraud_cases`, warehouse files) is scoped by `project_id` (`INV-002`). Exceptions are the system-wide `BUILTIN` catalog (built-in models, built-in features) and `system_column_metadata`.
+USFDS is a fraud detection system deployed for **one organization** (not multi-tenant) when they self-host it. Inside it, a **`Project` is a workspace isolation boundary**: every business resource (`datasets`, `features`, `rules`, `models`, `detection_jobs`, `fraud_cases`, warehouse files) is scoped by `project_id` (`INV-002`). Exceptions are the system-wide `BUILTIN` catalog (built-in models, built-in features), `system_column_metadata`, and `system_configs` <!-- [26-12-06] -->.
 
 ```mermaid
 flowchart LR
@@ -38,7 +38,7 @@ flowchart TD
 |---|---|---|---|
 | `usfds-core` | Domain entities, enums, ports (repository, storage, compute, dispatcher, notifier), business / ML / analytics services | none | Must not import `sqlalchemy`, `fastapi`, `boto3`, `bullmq`, `modal`, `usfds_infra`, `usfds_server`, `usfds_worker`. Direct `duckdb` / `ladybug` imports are frozen legacy (`P-04`, `ISS-057`). |
 | `usfds-infra` | Infrastructure adapters: ORM tables + Alembic migrations, SQL / S3 / local / BullMQ / Modal / JWT implementations, PostgreSQL-compat test guard | `usfds-core` | Only package that touches SQLAlchemy, boto3, BullMQ, Modal SDK. |
-| `usfds-server` | FastAPI composition root, routers, DI providers, auth/RBAC enforcement, `RemoteTrainingPoller` | `usfds-core`, `usfds-infra` (dev: `usfds-worker`) | No complex business logic; no direct ORM queries outside repositories/providers. |
+| `usfds-server` | FastAPI composition root, routers, DI providers, auth/RBAC enforcement, `RemoteTrainingPoller`, `LabelFeedbackPoller` <!-- [26-12-06] --> | `usfds-core`, `usfds-infra` (dev: `usfds-worker`) | No complex business logic; no direct ORM queries outside repositories/providers. |
 | `usfds-worker` | Consumer for heavy jobs on 4 BullMQ queues; `InlineJobQueue` test double | `usfds-core`, `usfds-infra` | Runs with PostgreSQL + S3; every executor runs via `asyncio.to_thread` to keep the BullMQ lock alive. |
 | `usfds-web` | UI (browser SPA or Electron desktop) | HTTP only | Layers `components → hooks (React Query) → api/client.ts` (skill `usfds-frontend-change`). |
 
@@ -59,7 +59,7 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 
 | Concept | As-built | Notes |
 |---|---|---|
-| OLTP DB | PostgreSQL (SQLite locally), 30 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). |
+| OLTP DB | PostgreSQL (SQLite locally), 32 ORM tables via Alembic <!-- [26-12-06] --> | See [`04-data-model-erd.md`](04-data-model-erd.md). |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
 | Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`USFDS_OLAP_ENGINE=duckdb\|clickhouse`): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
 | Graph DB | **Pluggable `IGraphEngineProvider`** (`USFDS_GRAPH_ENGINE=ladybug\|apache_age`) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
@@ -74,7 +74,7 @@ flowchart LR
     Client -.->|"Presigned PUT/GET"| S3["RustFS / S3"]
     subgraph Server["usfds-server"]
         API["FastAPI / dispatch"]
-        Poller["RemoteTrainingPoller"]
+        Poller["RemoteTrainingPoller /<br/>LabelFeedbackPoller"]
     end
     subgraph PG["PostgreSQL"]
         DB["OLTP tables"]
@@ -109,6 +109,8 @@ flowchart LR
 | `usfds-batch-inference` (`batch_inference`) | `batch_inference` | Fire-and-forget | `attempts=1`; skips terminal status |
 | `usfds-batch-inference` (`batch_inference`) | `rule_backtest` | Request/reply | 300 s, `attempts=1` |
 | `usfds-data-pipeline` (`data_pipeline`) | `dataset_ingestion`, `schema_mapping`, `feature_engineering` | Request/reply | 300 s, `attempts=1` |
+| `usfds-data-pipeline` (`data_pipeline`) | `label_feedback_sync` | Fire-and-forget (`enqueue` by `LabelFeedbackPoller` or manual API) | **`attempts=3`**; idempotent `planned_artifact_id` overwrite, append-only `label_feedback_jobs` (`INV-008`) <!-- [26-12-06] --> |
+| `usfds-data-pipeline` (`data_pipeline`) | `dataset_combine` | Request/reply (`enqueue_and_wait`) | 300 s, `attempts=1`; bounded DuckDB union of `READY` datasets <!-- [26-12-06] --> |
 | `usfds-analytics` (`analytics`) | `insight_report` | Request/reply | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`** |
 | `usfds-analytics` (`analytics`) | `graph_sync` | Fire-and-forget (`enqueue`) | **`attempts=3`**, exponential backoff; 3-phase DB hygiene (`INV-008`), non-blocking post-inference sync (`ISS-066`) <!-- [26-11-30] --> |
 | `usfds-analytics` (`analytics`) | `olap_sync` | Fire-and-forget post-inference / request-reply manual sync | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`**, 3-phase DB hygiene (`INV-008`, `ISS-067`) <!-- [26-11-30] --> |

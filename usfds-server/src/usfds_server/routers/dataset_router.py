@@ -331,6 +331,22 @@ def combine_datasets(
 ) -> ApiResponse[DatasetDetailResponse]:
     """Combine >= 2 ACTIVE READY datasets (at MAPPED stage) into a new TRAINING READY dataset."""
     authz.require_project_permission(actor, "dataset:create", req.project_id, action="create")
+    authz.require_project_scope(actor, "dataset:read", req.project_id)
+    seen_ids: set[UUID] = set()
+    for src_id in req.dataset_ids:
+        if src_id in seen_ids:
+            continue
+        seen_ids.add(src_id)
+        try:
+            src_ds, _, _ = service.get_dataset(src_id)
+        except (LookupError, ValueError) as e:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        if src_ds.project_id != req.project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Dataset '{src_id}' not found in project '{req.project_id}'.",
+            )
+        authz.require_project_permission(actor, "dataset:read", req.project_id, owner_id=src_ds.user_id)
     try:
         if settings.dispatch_backend == "queue":
             res = get_job_queue().enqueue_and_wait(
@@ -463,7 +479,10 @@ def trigger_dataset_feedback_sync(
 
     authz.require_project_scope(actor, "dataset:update", project_id)
     try:
-        dataset, _, _ = service.get_dataset(dataset_id)
+        try:
+            dataset, _, _ = service.get_dataset(dataset_id)
+        except (LookupError, ValueError) as e:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
         if dataset.project_id != project_id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -480,14 +499,27 @@ def trigger_dataset_feedback_sync(
         )
         if settings.dispatch_backend == "queue":
             db.commit()
-            get_job_queue().enqueue(
-                QUEUE_DATA_PIPELINE,
-                JOB_LABEL_FEEDBACK_SYNC,
-                {"job_id": str(job.job_id)},
-                job_id=str(job.job_id),
-                attempts=3,
-                backoff_ms=5000,
-            )
+            try:
+                get_job_queue().enqueue(
+                    QUEUE_DATA_PIPELINE,
+                    JOB_LABEL_FEEDBACK_SYNC,
+                    {"job_id": str(job.job_id)},
+                    job_id=str(job.job_id),
+                    attempts=3,
+                    backoff_ms=5000,
+                )
+            except Exception as exc:
+                try:
+                    sync_service.record_execution_failure(
+                        job.job_id, exc, mark_failed_on_transient=True
+                    )
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"Failed to enqueue label feedback sync job: {exc}",
+                )
             refreshed = feedback_job_repo.get_by_id(job.job_id) or job
             return ApiResponse.ok(
                 data=_build_feedback_job_response(refreshed),
@@ -524,7 +556,10 @@ def promote_dataset_training_readiness(
     """Manually unlock a PENDING_LABELS INFERENCE dataset for training when Hard ML Gates pass."""
     authz.require_project_scope(actor, "dataset:update", project_id)
     try:
-        dataset, artifacts, _ = service.get_dataset(dataset_id)
+        try:
+            dataset, artifacts, _ = service.get_dataset(dataset_id)
+        except (LookupError, ValueError) as e:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
         if dataset.project_id != project_id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

@@ -290,9 +290,9 @@ describe('Admin LabelFeedbackPolicySection', () => {
 					data: {
 						config: {
 							unflagged_policy: 'assume_legit_after_maturity',
-							unflagged_params: { maturity_days: 7 },
+							unflagged_params: { maturity_days: 7, maturity_reference: 'tx_timestamp' },
 							readiness_policy: 'threshold_ratio',
-							readiness_params: { threshold_ratio: 0.8, min_verified_cases: 1, max_wait_days: 30 },
+							readiness_params: { min_verified_cases: 1, min_resolution_ratio: 0.8 },
 							min_labeled_rows: 20,
 							min_positive_samples: 1,
 							min_negative_samples: 1,
@@ -302,21 +302,32 @@ describe('Admin LabelFeedbackPolicySection', () => {
 						available_unflagged_policies: [
 							{
 								policy_key: 'assume_legit_after_maturity',
-								display_name: 'Giả định hợp lệ sau thời gian chờ chín nhãn',
+								display_name: 'Mặc định hợp lệ sau thời gian trưởng thành (ALLOW → 0)',
 								description: 'Gán nhãn 0 cho ALLOW sau N ngày.',
 								params_schema: [
 									{
 										name: 'maturity_days',
-										label: 'Số ngày chờ chín (maturity_days)',
-										param_type: 'int',
-										default: 7,
+										label: 'Số ngày trưởng thành (maturity_days)',
+										param_type: 'integer',
+										default: 0,
 										min_value: 0,
+										max_value: 365,
+									},
+									{
+										name: 'maturity_reference',
+										label: 'Mốc thời gian tính trưởng thành',
+										param_type: 'select',
+										default: 'tx_timestamp',
+										options: [
+											{ value: 'tx_timestamp', label: 'Thời điểm giao dịch (tx_timestamp)' },
+											{ value: 'job_completed_at', label: 'Thời điểm hoàn tất phát hiện (job_completed_at)' },
+										],
 									},
 								],
 							},
 							{
-								policy_key: 'exclude_unflagged',
-								display_name: 'Loại trừ giao dịch chưa gắn cờ',
+								policy_key: 'verified_only',
+								display_name: 'Chỉ sử dụng nhãn đã điều tra xác minh (bỏ ALLOW)',
 								description: 'Chỉ giữ giao dịch đã được điều tra xác nhận.',
 								params_schema: [],
 							},
@@ -324,26 +335,35 @@ describe('Admin LabelFeedbackPolicySection', () => {
 						available_readiness_policies: [
 							{
 								policy_key: 'threshold_ratio',
-								display_name: 'Đạt tỷ lệ xác minh & thời gian chờ',
+								display_name: 'Ngưỡng số ca xác minh tối thiểu & tỷ lệ giải quyết cảnh báo',
 								description: 'Đạt tỷ lệ ca điều tra tối thiểu.',
 								params_schema: [
 									{
-										name: 'threshold_ratio',
-										label: 'Tỷ lệ xác minh tối thiểu',
-										param_type: 'float',
+										name: 'min_verified_cases',
+										label: 'Số ca đã xác minh tối thiểu',
+										param_type: 'integer',
+										default: 1,
+										min_value: 0,
+									},
+									{
+										name: 'min_resolution_ratio',
+										label: 'Tỷ lệ cảnh báo đã giải quyết tối thiểu (0.0 – 1.0)',
+										param_type: 'number',
 										default: 0.8,
+										min_value: 0,
+										max_value: 1,
 									},
 								],
 							},
 							{
 								policy_key: 'verified_count_only',
-								display_name: 'Theo số ca điều tra đã xác minh',
+								display_name: 'Chỉ yêu cầu đạt số lượng ca xác minh tối thiểu',
 								description: 'Chỉ kiểm tra số ca tối thiểu.',
 								params_schema: [
 									{
 										name: 'min_verified_cases',
-										label: 'Số ca xác minh tối thiểu (min_verified_cases)',
-										param_type: 'int',
+										label: 'Số ca đã xác minh tối thiểu',
+										param_type: 'integer',
 										default: 5,
 										min_value: 1,
 									},
@@ -378,16 +398,26 @@ describe('Admin LabelFeedbackPolicySection', () => {
 			/Chính sách xử lý giao dịch chưa bị gắn cờ/i
 		)) as HTMLSelectElement;
 		expect(unflaggedSelect.options).toHaveLength(2);
-		expect(screen.getByLabelText(/Số ngày chờ chín \(maturity_days\)/i)).toBeInTheDocument();
+		const maturityInput = screen.getByLabelText(/Số ngày trưởng thành \(maturity_days\)/i) as HTMLInputElement;
+		expect(maturityInput).toHaveAttribute('type', 'number');
+		const ratioInput = screen.getByLabelText(/Tỷ lệ cảnh báo đã giải quyết tối thiểu/i) as HTMLInputElement;
+		expect(ratioInput).toHaveAttribute('type', 'number');
+		expect(ratioInput).toHaveAttribute('step', '0.01');
 
 		const readinessSelect = screen.getByLabelText(
 			/Chính sách điều kiện sẵn sàng huấn luyện/i
 		) as HTMLSelectElement;
 		fireEvent.change(readinessSelect, { target: { value: 'verified_count_only' } });
 
-		const minCasesInput = await screen.findByLabelText(/Số ca xác minh tối thiểu \(min_verified_cases\)/i);
-		fireEvent.change(minCasesInput, { target: { value: '12' } });
+		const minCasesInput = (await screen.findByLabelText(/Số ca đã xác minh tối thiểu/i)) as HTMLInputElement;
+		expect(minCasesInput).toHaveAttribute('type', 'number');
+		// Empty numeric input shows Vietnamese client-side error instead of crashing API
+		fireEvent.change(minCasesInput, { target: { value: '' } });
+		fireEvent.click(screen.getByRole('button', { name: /Lưu chính sách phản hồi nhãn/i }));
+		expect(await screen.findByText(/yêu cầu giá trị số hợp lệ/i)).toBeInTheDocument();
+		expect(capturedPutBody).toBeNull();
 
+		fireEvent.change(minCasesInput, { target: { value: '12' } });
 		fireEvent.click(screen.getByRole('button', { name: /Lưu chính sách phản hồi nhãn/i }));
 
 		await waitFor(() => expect(capturedPutBody).not.toBeNull());

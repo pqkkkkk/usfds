@@ -53,7 +53,7 @@ export interface PolicyParamOption {
 export interface FeedbackPolicyParamSpec {
 	name: string;
 	label: string;
-	param_type: 'int' | 'float' | 'boolean' | 'string' | 'select' | string;
+	param_type: 'integer' | 'number' | 'int' | 'float' | 'boolean' | 'string' | 'select' | string;
 	default?: string | number | boolean | null;
 	min_value?: number | null;
 	max_value?: number | null;
