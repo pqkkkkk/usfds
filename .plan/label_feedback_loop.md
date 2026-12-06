@@ -1,7 +1,7 @@
 # Plan: Vòng lặp Phản hồi Nhãn Tự động (Label Feedback Loop) & Chính sách Cấu hình Hệ thống
 
-> **Task ID:** `label_feedback_loop` (= this file name) · **Issues:** ISS-070 (đề xuất cấp mới khi merge), đóng góp một phần ISS-058 (`P-01`) · **Spec:** `docs/features/investigation/suc-spec.md` (`SUC-18`, `BR-IV-04`), `docs/features/detection/inference/suc-spec.md` (`SUC-15`, `SUC-16`), Notion `5.3 Thiết kế kiến trúc hệ thống` (`5.3.2–5.3.3`)
-> **Conflict verdict:** `PARALLEL-SAFE` · **Status:** Approved (26-12-06) — In progress (M1)
+> **Task ID:** `label_feedback_loop` (= this file name) · **Issues:** ISS-070, đóng góp một phần ISS-058 (`P-01`) · **Spec:** `docs/features/investigation/suc-spec.md` (`SUC-18`, `BR-IV-04`), `docs/features/detection/inference/suc-spec.md` (`SUC-15`, `SUC-16`), Notion `5.3 Thiết kế kiến trúc hệ thống` (`5.3.2–5.3.3`)
+> **Conflict verdict:** `PARALLEL-SAFE` · **Status:** Done (26-12-06)
 
 ## 1. Context (facts)
 - Dữ liệu tải lên trực tiếp cho tác vụ phát hiện (`POST /api/v1/detection/jobs` với `input_file_path`) hiện chỉ được sao chép vào `datasets/{project_id}/inferences/inputs/{job_id}/...` với `job.target_artifact_id = None` ([`inference_service.py:738-798`](usfds-core/src/usfds_core/services/inference/inference_service.py#L738-L798), `:888-904`), nằm ngoài mô hình quản lý `datasets` / `dataset_artifacts`.
