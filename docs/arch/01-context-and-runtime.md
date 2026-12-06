@@ -1,11 +1,11 @@
 # 01 — System Context, Packages & Runtime (As-Built)
-<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine, OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. [26-12-03] Fixed table count (30), ClickHouse port (8123), ResourceConflictError & waiting-children, and FE skill reference. [26-12-06] Updated table count (32), added LabelFeedbackPoller, label_feedback_sync & dataset_combine queue jobs. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine, OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. [26-12-03] Fixed table count (30), ClickHouse port (8123), ResourceConflictError & waiting-children, and FE skill reference. [26-12-06] Consolidated system_configs into system_settings (36 ORM tables); added IngestionSchedulerPoller, LabelFeedbackPoller, DuckDBLabelFeedbackMaterializer, and source_ingestion / label_feedback_sync / dataset_combine queue jobs. -->
 
 Three views of the running system: **system boundary**, **package structure (Clean Architecture)**, and **runtime & deployment**.
 
 ## 1. System context
 
-USFDS is a fraud detection system deployed for **one organization** (not multi-tenant) when they self-host it. Inside it, a **`Project` is a workspace isolation boundary**: every business resource (`datasets`, `features`, `rules`, `models`, `detection_jobs`, `fraud_cases`, warehouse files) is scoped by `project_id` (`INV-002`). Exceptions are the system-wide `BUILTIN` catalog (built-in models, built-in features), `system_column_metadata`, and `system_configs` <!-- [26-12-06] -->.
+USFDS is a fraud detection system deployed for **one organization** (not multi-tenant) when they self-host it. Inside it, a **`Project` is a workspace isolation boundary**: every business resource (`datasets`, `features`, `rules`, `models`, `detection_jobs`, `fraud_cases`, warehouse files) is scoped by `project_id` (`INV-002`). Exceptions are the system-wide `BUILTIN` catalog (built-in models, built-in features), `system_column_metadata`, and `system_settings` (`ingestion.policy`, `label_feedback`) <!-- [26-12-06] -->.
 
 ```mermaid
 flowchart LR
@@ -37,8 +37,8 @@ flowchart TD
 | Package | Role | Allowed internal deps | Boundary |
 |---|---|---|---|
 | `usfds-core` | Domain entities, enums, ports (repository, storage, compute, dispatcher, notifier), business / ML / analytics services | none | Must not import `sqlalchemy`, `fastapi`, `boto3`, `bullmq`, `modal`, `usfds_infra`, `usfds_server`, `usfds_worker`. Direct `duckdb` / `ladybug` imports are frozen legacy (`P-04`, `ISS-057`). |
-| `usfds-infra` | Infrastructure adapters: ORM tables + Alembic migrations, SQL / S3 / local / BullMQ / Modal / JWT implementations, PostgreSQL-compat test guard | `usfds-core` | Only package that touches SQLAlchemy, boto3, BullMQ, Modal SDK. |
-| `usfds-server` | FastAPI composition root, routers, DI providers, auth/RBAC enforcement, `RemoteTrainingPoller`, `LabelFeedbackPoller` <!-- [26-12-06] --> | `usfds-core`, `usfds-infra` (dev: `usfds-worker`) | No complex business logic; no direct ORM queries outside repositories/providers. |
+| `usfds-infra` | Infrastructure adapters: ORM tables + Alembic migrations, SQL / S3 / local / BullMQ / Modal / JWT implementations, `IDataSourceConnector`, `DuckDBLabelFeedbackMaterializer`, PostgreSQL-compat test guard <!-- [26-12-06] --> | `usfds-core` | Only package that touches SQLAlchemy, boto3, BullMQ, Modal SDK. |
+| `usfds-server` | FastAPI composition root, routers, DI providers, auth/RBAC enforcement, `RemoteTrainingPoller`, `IngestionSchedulerPoller`, `LabelFeedbackPoller` <!-- [26-12-06] --> | `usfds-core`, `usfds-infra` (dev: `usfds-worker`) | No complex business logic; no direct ORM queries outside repositories/providers. |
 | `usfds-worker` | Consumer for heavy jobs on 4 BullMQ queues; `InlineJobQueue` test double | `usfds-core`, `usfds-infra` | Runs with PostgreSQL + S3; every executor runs via `asyncio.to_thread` to keep the BullMQ lock alive. |
 | `usfds-web` | UI (browser SPA or Electron desktop) | HTTP only | Layers `components → hooks (React Query) → api/client.ts` (skill `usfds-frontend-change`). |
 
@@ -59,7 +59,7 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 
 | Concept | As-built | Notes |
 |---|---|---|
-| OLTP DB | PostgreSQL (SQLite locally), 37 ORM tables via Alembic <!-- [26-12-06] +5 ISS-070 ingestion tables, +2 ISS-071 feedback tables --> | See [`04-data-model-erd.md`](04-data-model-erd.md). |
+| OLTP DB | PostgreSQL (SQLite locally), 36 ORM tables via Alembic <!-- [26-12-06] +5 ISS-070 ingestion tables, +1 ISS-071 label_feedback_jobs table (system_configs consolidated into system_settings) --> | See [`04-data-model-erd.md`](04-data-model-erd.md). |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
 | Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`USFDS_OLAP_ENGINE=duckdb\|clickhouse`): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
 | Graph DB | **Pluggable `IGraphEngineProvider`** (`USFDS_GRAPH_ENGINE=ladybug\|apache_age`) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
@@ -74,7 +74,7 @@ flowchart LR
     Client -.->|"Presigned PUT/GET"| S3["RustFS / S3"]
     subgraph Server["usfds-server"]
         API["FastAPI / dispatch"]
-        Poller["RemoteTrainingPoller /<br/>LabelFeedbackPoller"]
+        Poller["RemoteTrainingPoller /<br/>IngestionSchedulerPoller /<br/>LabelFeedbackPoller"]
     end
     subgraph PG["PostgreSQL"]
         DB["OLTP tables"]
@@ -117,7 +117,7 @@ flowchart LR
 | `usfds-analytics` (`analytics`) | `olap_sync` | Fire-and-forget post-inference / request-reply manual sync | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`**, 3-phase DB hygiene (`INV-008`, `ISS-067`) <!-- [26-11-30] --> |
 
 <!-- [26-12-06] ISS-070 -->
-**Data source ingestion runtime (`ISS-070`).** External sources are read by pluggable `IDataSourceConnector` adapters (`usfds-infra/ingestion/`, `P-02`): `sql_database` (PostgreSQL; SQLite only with `USFDS_INGESTION_ALLOW_SQLITE=true`) and `external_s3`; Banking Push API (`POST /api/v1/datasets/ingest/push`) writes a temp file → `IFileStorage.upload_file`. Connection secrets are Fernet/MultiFernet-encrypted (`USFDS_CREDENTIALS_ENCRYPTION_KEY`, shared by server and worker; refused in `AUTH_MODE=required` when unset) and never returned by the API. Auto-Pull: `IngestionSchedulerPoller` in `usfds-server` (tick `USFDS_INGESTION_SCHEDULER_TICK_SECONDS`, gated by DB policy `ingestion.policy.scheduler_enabled`) claims due `ingestion_schedules` by compare-and-set on `next_run_at` + live-run guard, then enqueues `source_ingestion`. Business limits (max file size, batch/row caps, timeouts, min/default interval, stale-run timeout) live in `system_settings` key `ingestion.policy` (`P-01`); env holds only infrastructure/secrets. SSRF guard blocks link-local, IPv4/IPv6 loopback, unspecified (`0.0.0.0`, `::`), CGNAT (`100.64.0.0/10`) and cloud metadata hosts; DNS rebinding is a documented residual risk. Push API hardening: the API key is verified (read-only) before the body is read, multipart requires `Content-Length` (`411` otherwise) and is capped by `max_file_size_mb`, and the DB transaction is committed before the body streams so no connection or write lock is held during the upload; a RUNNING run older than `stale_run_timeout_minutes` is failed on BullMQ redelivery, and an enqueue failure marks the run `FAILED`.
+**Data source ingestion runtime (`ISS-070`).** External sources are read by pluggable `IDataSourceConnector` adapters (`usfds-infra/ingestion/`, `P-02`): `sql_database` (PostgreSQL; SQLite only with `USFDS_INGESTION_ALLOW_SQLITE=true`) and `external_s3`; Banking Push API (`POST /api/v1/datasets/ingest/push`) writes a temp file → `IFileStorage.upload_file`. Connection secrets are Fernet/MultiFernet-encrypted (`USFDS_CREDENTIALS_ENCRYPTION_KEY`, shared by server and worker; refused in `AUTH_MODE=required` when unset) and never returned by the API. Auto-Pull: `IngestionSchedulerPoller` in `usfds-server` (tick `USFDS_INGESTION_SCHEDULER_TICK_SECONDS`, gated by DB policy `ingestion.policy.scheduler_enabled`) claims due `ingestion_schedules` by compare-and-set on `next_run_at` + live-run guard, then enqueues `source_ingestion`. Business limits (max file size, batch/row caps, timeouts, min/default interval, stale-run timeout) live in `system_settings` key `ingestion.policy` (`P-01`); env holds only infrastructure/secrets. SSRF guard blocks link-local, IPv4/IPv6 loopback, unspecified (`0.0.0.0`, `::`), CGNAT (`100.64.0.0/10`) and cloud metadata hosts, with DNS-rebinding mitigation via libpq `hostaddr` pinning (`sql_database`) and per-client `urllib3` `PoolManager` DNS pinning (`external_s3`); schedule execution enforces a single live run per schedule via `uq_active_ingestion_run_per_schedule` <!-- [26-12-06] -->. Push API hardening: the API key is verified (read-only) before the body is read, multipart requires `Content-Length` (`411` otherwise) and is capped by `max_file_size_mb`, and the DB transaction is committed before the body streams so no connection or write lock is held during the upload; a RUNNING run older than `stale_run_timeout_minutes` is failed on BullMQ redelivery, and an enqueue failure marks the run `FAILED`.
 
 Failure semantics (`ISS-021`, `INV-008`):
 - Deterministic errors (`ValueError`, `LookupError`, `FileNotFoundError`, `TypeError`, `MemoryError`, `ResourceConflictError`) are wrapped in `bullmq.UnrecoverableError` → no retry; the server re-raises the original exception.
