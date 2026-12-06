@@ -171,8 +171,8 @@ from usfds_server.providers.repos import (  # noqa: E402
 	get_project_repo,
 	get_rule_repo,
 	get_rule_version_repo,
-	get_system_config_repo,
 	get_system_metadata_repo,
+	get_system_settings_repo,
 	get_training_run_repo,
 )
 from usfds_server.providers.project import get_project_management_service  # noqa: E402
@@ -228,7 +228,7 @@ __all__ = [
 	"get_analytic_engine_registry",
 	"get_system_metadata_repo",
 	"get_system_metadata_service",
-	"get_system_config_repo",
+	"get_system_settings_repo",
 	"get_label_feedback_job_repo",
 	"get_label_feedback_config_service",
 	"get_label_feedback_sync_service",

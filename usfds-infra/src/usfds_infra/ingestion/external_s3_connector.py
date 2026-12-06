@@ -29,7 +29,11 @@ from usfds_core.services.data_management.ingestion_ports import (
 	WatermarkWindow,
 	parse_watermark_datetime,
 )
-from usfds_infra.ingestion.network_guard import DEFAULT_BLOCKED_CIDRS, assert_url_allowed
+from usfds_infra.ingestion.network_guard import (
+	DEFAULT_BLOCKED_CIDRS,
+	assert_url_allowed,
+	pin_urllib3_pool_manager_dns,
+)
 from usfds_infra.ingestion.sql_connector import _json_safe, _scrub
 
 _EXT_KIND = {".csv": "csv", ".parquet": "parquet", ".pq": "parquet", ".json": "json"}
@@ -94,8 +98,10 @@ class ExternalS3Connector(IDataSourceConnector):
 		if not bucket:
 			raise ValueError("Thiếu bucket.")
 		endpoint = str(config.get("endpoint_url") or "").strip() or None
+		pinned_host: Optional[str] = None
+		validated_ips: List[str] = []
 		if endpoint:
-			assert_url_allowed(
+			pinned_host, validated_ips = assert_url_allowed(
 				endpoint,
 				blocked_cidrs=self._blocked_cidrs,
 				allow_private_networks=self._allow_private_networks,
@@ -122,6 +128,10 @@ class ExternalS3Connector(IDataSourceConnector):
 			),
 			**kwargs,
 		)
+		if pinned_host and validated_ips:
+			http_session = getattr(getattr(client, "_endpoint", None), "http_session", None)
+			pool_mgr = getattr(http_session, "_manager", None)
+			pin_urllib3_pool_manager_dns(pool_mgr, pinned_host, validated_ips[0])
 		return client, bucket
 
 	@staticmethod
@@ -161,7 +171,8 @@ class ExternalS3Connector(IDataSourceConnector):
 			upper = _to_utc(parse_watermark_datetime(watermark.to_value)) if watermark.to_value else None
 			objects = [
 				o for o in objects
-				if (lower is None or o["LastModified"] > lower) and (upper is None or o["LastModified"] <= upper)
+				if (lower is None or _to_utc(o["LastModified"]) > lower)
+				and (upper is None or _to_utc(o["LastModified"]) <= upper)
 			]
 		objects.sort(key=lambda o: o["Key"])
 		kinds = {_kind_of(o["Key"]) for o in objects}
@@ -269,9 +280,33 @@ class ExternalS3Connector(IDataSourceConnector):
 		objects, kind = self._candidates(client, bucket, allowed_prefix, spec, watermark)
 		if not objects:
 			return ExtractResult(row_count=0)
+		truncated_backlog = False
 		total_size = sum(int(o["Size"]) for o in objects)
 		if total_size > max_bytes:
-			raise ValueError(f"Tổng dung lượng {total_size} byte của các object vượt giới hạn {max_bytes} byte.")
+			if watermark is None:
+				raise ValueError(f"Tổng dung lượng {total_size} byte của các object vượt giới hạn {max_bytes} byte.")
+			# Chunk at the last complete LastModified boundary within max_bytes so subsequent incremental pulls catch up.
+			ordered = sorted(objects, key=lambda o: (_to_utc(o["LastModified"]), o["Key"]))
+			selected: List[Dict[str, Any]] = []
+			running_bytes = 0
+			idx = 0
+			while idx < len(ordered):
+				ts = _to_utc(ordered[idx]["LastModified"])
+				group: List[Dict[str, Any]] = []
+				group_bytes = 0
+				while idx < len(ordered) and _to_utc(ordered[idx]["LastModified"]) == ts:
+					group.append(ordered[idx])
+					group_bytes += int(ordered[idx]["Size"])
+					idx += 1
+				if running_bytes + group_bytes > max_bytes:
+					break
+				selected.extend(group)
+				running_bytes += group_bytes
+			if not selected:
+				raise ValueError(f"Tổng dung lượng {total_size} byte của các object vượt giới hạn {max_bytes} byte.")
+			objects = selected
+			total_size = running_bytes
+			truncated_backlog = True
 		tmp = tempfile.mkdtemp(prefix="usfds-s3-pull-")
 		try:
 			locals_: List[str] = []
@@ -306,9 +341,12 @@ class ExternalS3Connector(IDataSourceConnector):
 		finally:
 			shutil.rmtree(tmp, ignore_errors=True)
 		newest = max(_to_utc(o["LastModified"]) for o in objects)
+		meta: Dict[str, Any] = {"objects": len(objects), "source_bytes": total_size}
+		if truncated_backlog:
+			meta["truncated_backlog"] = True
 		return ExtractResult(
 			row_count=row_count,
 			bytes_written=os.path.getsize(dest_path),
 			max_watermark=newest.isoformat(),
-			meta={"objects": len(objects), "source_bytes": total_size},
+			meta=meta,
 		)

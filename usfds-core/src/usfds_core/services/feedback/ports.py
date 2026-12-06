@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence
 from uuid import UUID
 
-from usfds_core.domain.entities.case import Case
+from usfds_core.domain.entities.case import Case, FeedbackCaseRecord
 from usfds_core.domain.entities.enums import ValidationStatus
 from usfds_core.domain.entities.feedback import FeedbackPolicyConfig
 from usfds_core.domain.entities.system_metadata import SystemColumnMetadata
@@ -81,7 +81,7 @@ class ILabelFeedbackMaterializer(ABC):
 		predictions_path: str,
 		detection_job_id: UUID,
 		detection_completed_at: Optional[datetime],
-		cases: Sequence[Case],
+		cases: Sequence[Case | FeedbackCaseRecord],
 		column_ctx: FeedbackColumnContext,
 		policy_config: FeedbackPolicyConfig,
 		previous_fingerprint: Optional[str] = None,

@@ -6,7 +6,7 @@ from usfds_core.services.feedback import LabelFeedbackConfigService, LabelFeedba
 from usfds_infra.database import (
 	SqlLabelFeedbackJobRepository,
 	SqlSystemColumnMetadataRepository,
-	SqlSystemConfigRepository,
+	SqlSystemSettingsRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
 	SqliteDetectionJobRepository,
@@ -25,16 +25,16 @@ from usfds_server.providers.repos import (
 	get_label_feedback_job_repo,
 	get_model_version_repo,
 	get_project_repo,
-	get_system_config_repo,
 	get_system_metadata_repo,
+	get_system_settings_repo,
 	get_training_run_repo,
 )
 
 
 def get_label_feedback_config_service(
-	config_repo: SqlSystemConfigRepository = Depends(get_system_config_repo),
+	settings_repo: SqlSystemSettingsRepository = Depends(get_system_settings_repo),
 ) -> LabelFeedbackConfigService:
-	return LabelFeedbackConfigService(config_repo=config_repo)
+	return LabelFeedbackConfigService(settings_repo=settings_repo)
 
 
 def get_label_feedback_sync_service(

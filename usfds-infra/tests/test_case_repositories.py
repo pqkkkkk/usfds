@@ -156,3 +156,21 @@ def test_case_repo_works_without_assigned_to_under_pg_compat(db_session):
 	assert not hasattr(items[0], "assigned_to")
 	kpis = repo.kpis(project_id)
 	assert kpis["open"] == 1
+
+
+def test_list_feedback_records_by_project_returns_lightweight_projection(db_session):
+	"""Feedback sync uses narrow projection instead of hydrating full Case JSON blobs."""
+	project_id = uuid4()
+	repo = SqliteCaseRepository(db_session)
+	c1 = Case(project_id, "EV-FB-1", "U1", datetime.now(timezone.utc), 100.0, RuleAction.REVIEW, None, case_code="CF-1")
+	c1.status = CaseStatus.RESOLVED_FRAUD
+	c2 = Case(project_id, "EV-FB-2", "U2", datetime.now(timezone.utc), 200.0, RuleAction.ALLOW, None, case_code="CF-2")
+	repo.save(c1)
+	repo.save(c2)
+	db_session.flush()
+
+	records = repo.list_feedback_records_by_project(project_id)
+	assert [(r.event_id, r.status, r.verified_label, r.version) for r in records] == [
+		("EV-FB-1", CaseStatus.RESOLVED_FRAUD, 1, 1),
+		("EV-FB-2", CaseStatus.OPEN, None, 1),
+	]

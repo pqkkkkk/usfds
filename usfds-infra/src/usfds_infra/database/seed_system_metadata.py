@@ -2,11 +2,12 @@
 from typing import List
 from sqlalchemy.orm import Session
 
-from usfds_core.domain.entities.feedback import FeedbackPolicyConfig, SystemConfig
+from usfds_core.domain.entities.feedback import FeedbackPolicyConfig
 from usfds_core.domain.entities.system_metadata import SystemColumnMetadata
+from usfds_core.domain.entities.system_settings import SystemSetting
 from usfds_core.domain.schemas.system_metadata import build_default_system_columns
-from usfds_infra.database.repos.feedback import SqlSystemConfigRepository
 from usfds_infra.database.repos.system_metadata import SqlSystemColumnMetadataRepository
+from usfds_infra.database.repos.system_settings import SqlSystemSettingsRepository
 
 
 def seed_system_metadata(session: Session) -> List[SystemColumnMetadata]:
@@ -20,13 +21,13 @@ def seed_system_metadata(session: Session) -> List[SystemColumnMetadata]:
 		else:
 			seeded.append(existing)
 
-	config_repo = SqlSystemConfigRepository(session)
-	if config_repo.get_by_key("label_feedback") is None:
-		config_repo.save(
-			SystemConfig(
-				config_key="label_feedback",
+	settings_repo = SqlSystemSettingsRepository(session)
+	if settings_repo.get("label_feedback") is None:
+		settings_repo.upsert(
+			SystemSetting(
+				setting_key="label_feedback",
 				category="LABEL_FEEDBACK",
-				config_value=FeedbackPolicyConfig().to_dict(),
+				value=FeedbackPolicyConfig().to_dict(),
 				description="Chính sách phản hồi nhãn tự động & điều kiện sẵn sàng huấn luyện",
 				updated_by="system",
 			)

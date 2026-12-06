@@ -18,7 +18,7 @@ from usfds_infra.database.tables.auth import (
 	UserSessionModel,
 )
 from usfds_infra.database.tables.system_metadata import SystemColumnMetadataModel
-from usfds_infra.database.tables.feedback import LabelFeedbackJobModel, SystemConfigModel
+from usfds_infra.database.tables.feedback import LabelFeedbackJobModel
 from usfds_infra.database.tables.feature import (
 	DatasetArtifactFeatureModel,
 	DatasetArtifactFeatureSetModel,
@@ -57,7 +57,6 @@ __all__ = [
 	"SystemUserRoleModel",
 	"ProjectMemberModel",
 	"SystemColumnMetadataModel",
-	"SystemConfigModel",
 	"LabelFeedbackJobModel",
 	"FeatureModel",
 	"FeatureDependencyModel",

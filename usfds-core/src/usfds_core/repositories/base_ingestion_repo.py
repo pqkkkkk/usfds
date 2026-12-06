@@ -90,6 +90,14 @@ class IIngestionRunRepository(ABC):
 	def has_live_run_for_schedule(self, schedule_id: UUID, stale_before: datetime) -> bool:
 		raise NotImplementedError
 
+	def create_active_run(self, run: IngestionRun) -> IngestionRun:
+		"""Insert an active PENDING/RUNNING scheduled run, raising ResourceConflictError on duplicate active run."""
+		return self.save(run)
+
+	def expire_stale_runs_for_schedule(self, schedule_id: UUID, stale_before: datetime, now: datetime) -> int:
+		"""Mark timed-out PENDING/RUNNING runs for `schedule_id` as FAILED so a fresh run can proceed."""
+		return 0
+
 
 class IIngestionApiKeyRepository(ABC):
 	@abstractmethod

@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, system_configs, label_feedback_jobs (37 tables). -->
+<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -286,10 +286,13 @@ erDiagram
     users ||--o{ ingestion_api_keys : "created_by (RESTRICT)"
 
     system_settings {
-        string setting_key PK "e.g. ingestion.policy"
-        string category "ingestion | graph | warehouse"
+        string setting_key PK "e.g. ingestion.policy, label_feedback"
+        string category "ingestion | LABEL_FEEDBACK | graph | warehouse"
         json value "JSONB on PostgreSQL"
+        string updated_by "nullable"
         string updated_by_user_id FK "nullable"
+        datetime created_at
+        datetime updated_at
     }
 
     data_source_connections {
@@ -349,7 +352,7 @@ Every ingestion source converges on `DatasetIngestionService.import_dataset` (on
 ### Label Feedback Loop & System Configs <!-- [26-12-06] ISS-071 -->
 
 - `datasets` gains `dataset_purpose` (`TRAINING | INFERENCE`, default `TRAINING`), `training_readiness` (`READY | PENDING_LABELS`, default `READY`), and `source_metadata` (JSON).
-- `system_configs` stores configurable runtime metadata (including key `label_feedback` for policy registries & Hard ML Gates).
+- `system_settings` (with `setting_key = 'label_feedback'`) stores configurable runtime metadata for policy registries & Hard ML Gates (`system_configs` was consolidated into `system_settings`). <!-- [26-12-06] -->
 - `label_feedback_jobs` is the append-only synchronization execution ledger (no `attempt_count`; concurrency enforced by partial unique index `uq_active_feedback_job_per_dataset` on `(dataset_id) WHERE status IN ('PENDING', 'RUNNING')`).
 
 ```mermaid
@@ -357,15 +360,6 @@ erDiagram
     projects ||--o{ label_feedback_jobs : "scopes"
     datasets ||--o{ label_feedback_jobs : "syncs"
     dataset_artifacts ||--o{ label_feedback_jobs : "produces result_artifact_id"
-    system_configs {
-        string config_id PK
-        string config_key UK
-        string category
-        json config_value
-        string updated_by
-        datetime created_at
-        datetime updated_at
-    }
     label_feedback_jobs {
         string job_id PK
         string project_id FK

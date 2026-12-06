@@ -190,7 +190,11 @@ def update_ingestion_settings(
 	service: SystemSettingsService = Depends(get_system_settings_service),
 ) -> ApiResponse[IngestionPolicyConfig]:
 	try:
-		policy = service.update_ingestion_policy(request.model_dump(exclude_unset=True), updated_by_user_id=actor.user_id)
+		policy = service.update_ingestion_policy(
+			request.model_dump(exclude_unset=True),
+			updated_by_user_id=actor.user_id,
+			updated_by=actor.username,
+		)
 	except ValueError as e:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 	return ApiResponse.ok(data=policy, message="Ingestion policy updated")
@@ -328,7 +332,11 @@ def update_label_feedback_policy(
 	service: LabelFeedbackConfigService = Depends(get_label_feedback_config_service),
 ) -> ApiResponse[LabelFeedbackPolicyResponse]:
 	try:
-		updated = service.update_config(request.model_dump(mode="json"), updated_by=actor.username)
+		updated = service.update_config(
+			request.model_dump(mode="json"),
+			updated_by=actor.username,
+			updated_by_user_id=actor.user_id,
+		)
 		return ApiResponse.ok(
 			data=LabelFeedbackPolicyResponse.model_validate(updated),
 			message="Cập nhật chính sách phản hồi nhãn thành công",

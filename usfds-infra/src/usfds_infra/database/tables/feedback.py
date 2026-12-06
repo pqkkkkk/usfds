@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM tables for system_configs and append-only label_feedback_jobs (ISS-070)."""
+"""SQLAlchemy ORM tables for append-only label_feedback_jobs (ISS-071)."""
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -6,19 +6,7 @@ from uuid import uuid4
 from sqlalchemy import DateTime, Float, ForeignKey, Index, JSON, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from usfds_infra.database.base import Base, TimestampMixin
-
-
-class SystemConfigModel(Base, TimestampMixin):
-	"""Key-value configuration record persisted in `system_configs` (P-01)."""
-	__tablename__ = "system_configs"
-
-	config_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-	config_key: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
-	category: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
-	config_value: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
-	description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-	updated_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+from usfds_infra.database.base import Base
 
 
 class LabelFeedbackJobModel(Base):
@@ -74,4 +62,4 @@ class LabelFeedbackJobModel(Base):
 	)
 
 
-__all__ = ["LabelFeedbackJobModel", "SystemConfigModel"]
+__all__ = ["LabelFeedbackJobModel"]

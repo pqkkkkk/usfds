@@ -1,23 +1,10 @@
-"""Pure domain entities for System Config & Automated Label Feedback Jobs (ISS-070, P-01)."""
+"""Pure domain entities for Automated Label Feedback Jobs (ISS-071, P-01)."""
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Union
 from uuid import UUID, uuid4
 
 from usfds_core.domain.entities.enums import FeedbackJobStatus, FeedbackTriggerSource
-
-
-@dataclass
-class SystemConfig:
-	"""General-purpose key/value system configuration stored in `system_configs`."""
-	config_key: str
-	category: str
-	config_value: Dict[str, Any] = field(default_factory=dict)
-	config_id: UUID = field(default_factory=uuid4)
-	description: Optional[str] = None
-	updated_by: Optional[str] = None
-	created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-	updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 @dataclass
@@ -130,5 +117,4 @@ __all__ = [
 	"DatasetWatermarkSnapshot",
 	"FeedbackPolicyConfig",
 	"LabelFeedbackJob",
-	"SystemConfig",
 ]

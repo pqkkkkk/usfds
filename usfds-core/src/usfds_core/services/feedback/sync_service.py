@@ -5,7 +5,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from uuid import UUID, uuid4
 
-from usfds_core.domain.entities.case import AuditLog, Case
+from usfds_core.domain.entities.case import AuditLog, Case, FeedbackCaseRecord
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
 from usfds_core.domain.entities.detection import DetectionJob
 from usfds_core.domain.entities.enums import (
@@ -98,7 +98,7 @@ class PreparedFeedbackSyncContext:
 	planned_artifact_id: UUID
 	column_context: FeedbackColumnContext
 	policy_config: FeedbackPolicyConfig
-	cases: List[Case]
+	cases: List[Case | FeedbackCaseRecord]
 	previous_fingerprint: Optional[str]
 	previous_artifact_id: Optional[UUID]
 	previous_mapped_path: Optional[str]
@@ -515,7 +515,7 @@ class LabelFeedbackSyncService:
 			dataset_artifacts=artifacts,
 			detection_job=det_job,
 		)
-		cases = self.case_repo.list_by_project(dataset.project_id) if self.case_repo is not None else []
+		cases = self.case_repo.list_feedback_records_by_project(dataset.project_id) if self.case_repo is not None else []
 		prev_completed = self.feedback_job_repo.get_latest_completed_by_dataset(dataset.dataset_id)
 
 		prev_fingerprint: Optional[str] = None

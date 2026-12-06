@@ -11,7 +11,7 @@ import tempfile
 from typing import Any, Dict, List, Optional, Sequence
 from uuid import UUID
 
-from usfds_core.domain.entities.case import Case, OPEN_STATUSES
+from usfds_core.domain.entities.case import Case, FeedbackCaseRecord, OPEN_STATUSES
 from usfds_core.domain.entities.enums import LogicalDataType
 from usfds_core.domain.entities.feedback import FeedbackPolicyConfig
 from usfds_core.domain.entities.system_metadata import SystemColumnMetadata
@@ -56,13 +56,13 @@ def _norm_utc_naive(dt: Optional[datetime]) -> datetime:
 	return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _norm_case_sort_key(case: Case) -> tuple[datetime, datetime, int, str]:
+def _norm_case_sort_key(case: Case | FeedbackCaseRecord) -> tuple[datetime, datetime, int, str]:
 	upd = _norm_utc_naive(case.updated_at or case.created_at)
 	cre = _norm_utc_naive(case.created_at)
 	return (upd, cre, int(case.version or 1), str(case.case_id))
 
 
-def _dedup_cases_to_csv(cases: Sequence[Case], csv_path: Path) -> int:
+def _dedup_cases_to_csv(cases: Sequence[Case | FeedbackCaseRecord], csv_path: Path) -> int:
 	latest_by_event: Dict[str, Case] = {}
 	for c in cases:
 		ev = str(c.event_id or "").strip()
@@ -170,7 +170,7 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 		predictions_path: str,
 		detection_job_id: UUID,
 		detection_completed_at: Optional[datetime],
-		cases: Sequence[Case],
+		cases: Sequence[Case | FeedbackCaseRecord],
 		column_ctx: FeedbackColumnContext,
 		policy_config: FeedbackPolicyConfig,
 		previous_fingerprint: Optional[str] = None,

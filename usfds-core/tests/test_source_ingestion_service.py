@@ -104,6 +104,29 @@ class MemRuns(IIngestionRunRepository):
 			for r in self.rows.values()
 		)
 
+	def create_active_run(self, run):
+		if run.schedule_id is not None and any(
+			r.schedule_id == run.schedule_id
+			and r.status in (IngestionRunStatus.PENDING, IngestionRunStatus.RUNNING)
+			and r.run_id != run.run_id
+			for r in self.rows.values()
+		):
+			raise ResourceConflictError("Lịch này đang có lượt nạp chưa hoàn tất; vui lòng đợi lượt hiện tại kết thúc.")
+		return self.save(run)
+
+	def expire_stale_runs_for_schedule(self, schedule_id, stale_before, now):
+		count = 0
+		for r in self.rows.values():
+			if (
+				r.schedule_id == schedule_id
+				and r.status in (IngestionRunStatus.PENDING, IngestionRunStatus.RUNNING)
+				and r.created_at < stale_before
+			):
+				r.status = IngestionRunStatus.FAILED
+				r.finished_at = now
+				count += 1
+		return count
+
 
 class MemSchedules(IIngestionScheduleRepository):
 	def __init__(self, runs: MemRuns) -> None:

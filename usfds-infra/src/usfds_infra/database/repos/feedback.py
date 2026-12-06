@@ -1,4 +1,4 @@
-"""SQLAlchemy repositories for SystemConfig and append-only LabelFeedbackJob (ISS-070)."""
+"""SQLAlchemy repository for append-only LabelFeedbackJob (ISS-071)."""
 from datetime import datetime, timezone
 import hashlib
 from typing import Dict, List, Optional, Sequence
@@ -18,18 +18,14 @@ from usfds_core.domain.entities.enums import (
 from usfds_core.domain.entities.feedback import (
 	DatasetWatermarkSnapshot,
 	LabelFeedbackJob,
-	SystemConfig,
 )
 from usfds_core.domain.exceptions import ResourceConflictError
-from usfds_core.repositories.base_feedback_repo import (
-	ILabelFeedbackJobRepository,
-	ISystemConfigRepository,
-)
+from usfds_core.repositories.base_feedback_repo import ILabelFeedbackJobRepository
 from usfds_infra.database.case_models import CaseModel
 from usfds_infra.database.repos.model import SqliteTrainingRunRepository
 from usfds_infra.database.tables.dataset import DatasetArtifactModel
 from usfds_infra.database.tables.detection import DetectionJobModel
-from usfds_infra.database.tables.feedback import LabelFeedbackJobModel, SystemConfigModel
+from usfds_infra.database.tables.feedback import LabelFeedbackJobModel
 
 _ACTIVE_FEEDBACK_STATUSES = (
 	FeedbackJobStatus.PENDING.value,
@@ -47,69 +43,6 @@ def _utc(dt: Optional[datetime]) -> Optional[datetime]:
 	if dt.tzinfo is None:
 		return dt.replace(tzinfo=timezone.utc)
 	return dt.astimezone(timezone.utc)
-
-
-class SqlSystemConfigRepository(ISystemConfigRepository):
-	"""SQLAlchemy repository for key/value `system_configs`."""
-
-	def __init__(self, session: Session) -> None:
-		self.session = session
-
-	@staticmethod
-	def _to_entity(model: SystemConfigModel) -> SystemConfig:
-		return SystemConfig(
-			config_id=UUID(model.config_id),
-			config_key=model.config_key,
-			category=model.category,
-			config_value=dict(model.config_value or {}),
-			description=model.description,
-			updated_by=model.updated_by,
-			created_at=_utc(model.created_at) or datetime.now(timezone.utc),
-			updated_at=_utc(model.updated_at) or datetime.now(timezone.utc),
-		)
-
-	def get_by_key(self, config_key: str) -> Optional[SystemConfig]:
-		stmt = select(SystemConfigModel).where(SystemConfigModel.config_key == config_key)
-		model = self.session.execute(stmt).scalar_one_or_none()
-		return self._to_entity(model) if model else None
-
-	def save(self, config: SystemConfig) -> SystemConfig:
-		model = self.session.get(SystemConfigModel, str(config.config_id))
-		if model is None:
-			model = self.session.execute(
-				select(SystemConfigModel).where(SystemConfigModel.config_key == config.config_key)
-			).scalar_one_or_none()
-		sanitized_val = SqliteTrainingRunRepository._sanitize_json(dict(config.config_value or {}))
-		now = datetime.now(timezone.utc)
-		if model is None:
-			model = SystemConfigModel(
-				config_id=str(config.config_id),
-				config_key=config.config_key,
-				category=config.category,
-				config_value=sanitized_val,
-				description=config.description,
-				updated_by=config.updated_by,
-				created_at=_utc(config.created_at) or now,
-				updated_at=_utc(config.updated_at) or now,
-			)
-			self.session.add(model)
-		else:
-			model.category = config.category
-			model.config_value = sanitized_val
-			model.description = config.description
-			model.updated_by = config.updated_by
-			model.updated_at = _utc(config.updated_at) or now
-		self.session.flush()
-		return self._to_entity(model)
-
-	def list_by_category(self, category: str) -> List[SystemConfig]:
-		stmt = (
-			select(SystemConfigModel)
-			.where(SystemConfigModel.category == category)
-			.order_by(SystemConfigModel.config_key.asc())
-		)
-		models = self.session.execute(stmt).scalars().all()
-		return [self._to_entity(m) for m in models]
 
 
 class SqlLabelFeedbackJobRepository(ILabelFeedbackJobRepository):
@@ -409,4 +342,4 @@ class SqlLabelFeedbackJobRepository(ILabelFeedbackJobRepository):
 		return snapshots
 
 
-__all__ = ["SqlLabelFeedbackJobRepository", "SqlSystemConfigRepository"]
+__all__ = ["SqlLabelFeedbackJobRepository"]

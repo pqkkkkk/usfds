@@ -1,3 +1,4 @@
+import ipaddress
 import os
 import socket
 from datetime import datetime, timedelta, timezone
@@ -269,3 +270,66 @@ def test_build_data_source_registry_registers_both_connectors():
 	registry = build_data_source_registry()
 	assert registry.types() == ["external_s3", "sql_database"]
 	assert registry.resolve("sql_database").connector_type == "sql_database"
+
+
+def test_sql_connector_chunks_watermarked_backlog_at_boundary_and_pins_pg_hostaddr(source_db, tmp_path, monkeypatch):
+	"""Watermarked SQL pulls chunk at max_pull_rows without losing or duplicating rows; PG pins hostaddr against DNS rebinding."""
+	connector = SqlDatabaseConnector(allow_sqlite=True)
+	config = _config(source_db)
+	# transactions has 50 rows with 10 distinct per-hour watermark steps at id=1..50 (updated_at = BASE + i hours)
+	# Update rows so timestamps come in pairs (2 rows per timestamp) to verify boundary alignment!
+	w_engine = create_engine(f"sqlite:///{source_db}")
+	with w_engine.begin() as conn:
+		for i in range(50):
+			conn.exec_driver_sql(
+				"UPDATE transactions SET updated_at = ? WHERE id = ?",
+				((BASE + timedelta(hours=(i // 2))).strftime("%Y-%m-%d %H:%M:%S"), i + 1),
+			)
+	w_engine.dispose()
+
+	part1 = tmp_path / "chunk1.parquet"
+	res1 = _extract(
+		connector,
+		config,
+		{"table": "transactions"},
+		part1,
+		watermark=WatermarkWindow("updated_at", WatermarkType.TIMESTAMP, from_value=None, to_value=None),
+		max_rows=25,
+		batch_size=7,
+	)
+	assert res1.row_count == 24  # 12 pairs fit inside max_rows=25 (26 would split pair #13)
+	assert res1.meta.get("truncated_backlog") is True
+
+	part2 = tmp_path / "chunk2.parquet"
+	res2 = _extract(
+		connector,
+		config,
+		{"table": "transactions"},
+		part2,
+		watermark=WatermarkWindow("updated_at", WatermarkType.TIMESTAMP, from_value=res1.max_watermark, to_value=None),
+		max_rows=26,
+		batch_size=7,
+	)
+	assert res2.row_count == 26
+	ids1 = set(pq.read_table(part1).column("id").to_pylist())
+	ids2 = set(pq.read_table(part2).column("id").to_pylist())
+	assert len(ids1 | ids2) == 50 and ids1.isdisjoint(ids2)
+
+	monkeypatch.setattr(
+		"usfds_infra.ingestion.network_guard._resolve",
+		lambda _host: [ipaddress.ip_address("10.20.30.40")],
+	)
+	captured = {}
+
+	def _fake_create_engine(_url, **kwargs):
+		captured.update(kwargs.get("connect_args", {}))
+		class _Dummy:
+			pass
+		return _Dummy()
+
+	monkeypatch.setattr("usfds_infra.ingestion.sql_connector.create_engine", _fake_create_engine)
+	SqlDatabaseConnector()._build_engine(
+		{"dialect": "postgresql", "host": "db.internal.test", "port": 5432, "database": "core_bank", "allowed_tables": ["t"]},
+		{},
+	)
+	assert captured.get("hostaddr") == "10.20.30.40"

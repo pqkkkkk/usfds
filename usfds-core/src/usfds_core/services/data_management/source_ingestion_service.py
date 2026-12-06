@@ -435,7 +435,15 @@ class SourceIngestionService:
 			"watermark_type": schedule.watermark_type.value if schedule.watermark_type else None,
 			"schedule_name": schedule.name,
 		}
-		run = self._new_run(
+		problem: Optional[str] = None
+		try:
+			self._require_active_project(schedule.project_id)
+		except (LookupError, ResourceConflictError) as exc:
+			problem = str(exc)
+		if problem is None and (conn is None or not conn.is_active):
+			problem = "Kết nối nguồn dữ liệu không tồn tại hoặc đã bị vô hiệu hóa."
+		run = IngestionRun(
+			created_at=now,
 			project_id=schedule.project_id,
 			user_id=user_id,
 			source_type=conn.connector_type if conn else DataSourceType.SQL_DATABASE,
@@ -444,27 +452,22 @@ class SourceIngestionService:
 			watermark_from=schedule.last_watermark,
 			watermark_to=self._watermark_to(schedule.watermark_type, now),
 			options=options,
+			status=IngestionRunStatus.FAILED if problem is not None else IngestionRunStatus.PENDING,
+			error_message=problem,
+			finished_at=now if problem is not None else None,
 		)
-		problem: Optional[str] = None
-		try:
-			self._require_active_project(schedule.project_id)
-		except (LookupError, ResourceConflictError) as exc:
-			problem = str(exc)
-		if problem is None and (conn is None or not conn.is_active):
-			problem = "Kết nối nguồn dữ liệu không tồn tại hoặc đã bị vô hiệu hóa."
 		if problem is not None:
-			run.status = IngestionRunStatus.FAILED
-			run.error_message = problem
-			run.finished_at = now
-			self.run_repo.save(run)
-		return run
+			return self.run_repo.save(run)
+		return self.run_repo.create_active_run(run)
 
 	def trigger_schedule(self, schedule_id: UUID, user_id: UUID, project_id: Optional[UUID] = None) -> IngestionRun:
 		"""Manual 'run now'. Blocked while the schedule has a live run (same watermark_from would duplicate rows)."""
 		schedule = self.get_schedule(schedule_id, project_id)
 		self._require_active_project(schedule.project_id)
 		now = self.clock()
-		if self.run_repo.has_live_run_for_schedule(schedule.schedule_id, self._stale_before(now)):
+		stale_before = self._stale_before(now)
+		self.run_repo.expire_stale_runs_for_schedule(schedule.schedule_id, stale_before, now)
+		if self.run_repo.has_live_run_for_schedule(schedule.schedule_id, stale_before):
 			raise ResourceConflictError("Lịch này đang có lượt nạp chưa hoàn tất; vui lòng đợi lượt hiện tại kết thúc.")
 		conn = self.connection_repo.get_by_id(schedule.connection_id)
 		if conn is None or not conn.is_active:
@@ -477,10 +480,15 @@ class SourceIngestionService:
 		if not policy.scheduler_enabled:
 			return []
 		now = self.clock()
+		stale_before = self._stale_before(now)
 		runs: List[IngestionRun] = []
-		for schedule in self.schedule_repo.claim_due_schedules(now, self._stale_before(now), limit=limit):
+		for schedule in self.schedule_repo.claim_due_schedules(now, stale_before, limit=limit):
 			conn = self.connection_repo.get_by_id(schedule.connection_id)
-			runs.append(self._schedule_run(schedule, conn, schedule.user_id, now))
+			self.run_repo.expire_stale_runs_for_schedule(schedule.schedule_id, stale_before, now)
+			try:
+				runs.append(self._schedule_run(schedule, conn, schedule.user_id, now))
+			except ResourceConflictError:
+				continue
 		return runs
 
 	def trigger_pull(

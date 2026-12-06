@@ -4,6 +4,7 @@ from typing import List, Optional
 from uuid import UUID
 
 from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from usfds_core.domain.entities.enums import DataSourceType, IngestionRunStatus, WatermarkType
@@ -13,6 +14,7 @@ from usfds_core.domain.entities.ingestion import (
 	IngestionRun,
 	IngestionSchedule,
 )
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.repositories.base_ingestion_repo import (
 	IDataSourceConnectionRepository,
 	IIngestionApiKeyRepository,
@@ -306,6 +308,33 @@ class SqlIngestionRunRepository(IIngestionRunRepository):
 			IngestionRunModel.created_at >= stale_before,
 		)
 		return int(self.session.execute(stmt).scalar_one()) > 0
+
+	def create_active_run(self, run: IngestionRun) -> IngestionRun:
+		try:
+			with self.session.begin_nested():
+				return self.save(run)
+		except IntegrityError as exc:
+			raise ResourceConflictError(
+				"Lịch này đang có lượt nạp chưa hoàn tất; vui lòng đợi lượt hiện tại kết thúc."
+			) from exc
+
+	def expire_stale_runs_for_schedule(self, schedule_id: UUID, stale_before: datetime, now: datetime) -> int:
+		result = self.session.execute(
+			update(IngestionRunModel)
+			.where(
+				IngestionRunModel.schedule_id == str(schedule_id),
+				IngestionRunModel.status.in_(_LIVE_STATUSES),
+				IngestionRunModel.created_at < stale_before,
+			)
+			.values(
+				status=IngestionRunStatus.FAILED.value,
+				finished_at=now,
+				error_message="Lượt nạp quá thời gian chờ (stale timeout).",
+			)
+			.execution_options(synchronize_session=False)
+		)
+		self.session.flush()
+		return int(result.rowcount or 0)
 
 
 class SqlIngestionApiKeyRepository(IIngestionApiKeyRepository):

@@ -152,3 +152,55 @@ def test_system_settings_round_trips_policy_json_and_api_key_stores_only_hash(db
 	assert keys.get_by_hash("nope") is None
 	assert keys.list_by_project(project.project_id)[0].expires_at == NOW
 	assert keys.get_by_id(key.key_id).scopes == ["ingest:push"]
+
+
+def test_create_active_run_enforces_single_live_run_and_expires_stale(db_session, seeded):
+	"""DB partial index blocks duplicate live runs on same schedule; expire_stale_runs_for_schedule unblocks safely."""
+	from usfds_core.domain.exceptions import ResourceConflictError
+
+	user, project, conn = seeded
+	schedules = SqlIngestionScheduleRepository(db_session)
+	runs = SqlIngestionRunRepository(db_session)
+	sch = schedules.save(_schedule(user, project, conn))
+	db_session.flush()
+
+	stale_run = runs.create_active_run(
+		IngestionRun(
+			project_id=project.project_id,
+			user_id=user.user_id,
+			source_type=DataSourceType.SQL_DATABASE,
+			connection_id=conn.connection_id,
+			schedule_id=sch.schedule_id,
+			status=IngestionRunStatus.PENDING,
+			created_at=NOW - timedelta(hours=3),
+		)
+	)
+	with pytest.raises(ResourceConflictError):
+		runs.create_active_run(
+			IngestionRun(
+				project_id=project.project_id,
+				user_id=user.user_id,
+				source_type=DataSourceType.SQL_DATABASE,
+				connection_id=conn.connection_id,
+				schedule_id=sch.schedule_id,
+				status=IngestionRunStatus.PENDING,
+				created_at=NOW,
+			)
+		)
+
+	expired = runs.expire_stale_runs_for_schedule(sch.schedule_id, NOW - timedelta(minutes=30), NOW)
+	assert expired == 1
+	assert runs.get_by_id(stale_run.run_id).status == IngestionRunStatus.FAILED
+
+	fresh = runs.create_active_run(
+		IngestionRun(
+			project_id=project.project_id,
+			user_id=user.user_id,
+			source_type=DataSourceType.SQL_DATABASE,
+			connection_id=conn.connection_id,
+			schedule_id=sch.schedule_id,
+			status=IngestionRunStatus.PENDING,
+			created_at=NOW,
+		)
+	)
+	assert fresh.status == IngestionRunStatus.PENDING

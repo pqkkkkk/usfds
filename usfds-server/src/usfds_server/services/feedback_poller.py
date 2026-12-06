@@ -27,7 +27,7 @@ from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.database import (
 	SqlLabelFeedbackJobRepository,
 	SqlSystemColumnMetadataRepository,
-	SqlSystemConfigRepository,
+	SqlSystemSettingsRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
 	SqliteDetectionJobRepository,
@@ -76,7 +76,7 @@ class LabelFeedbackPoller:
 			dataset_repo=SqliteDatasetRepository(session),
 			artifact_repo=SqliteDatasetArtifactRepository(session),
 			feedback_job_repo=SqlLabelFeedbackJobRepository(session),
-			config_service=LabelFeedbackConfigService(SqlSystemConfigRepository(session)),
+			config_service=LabelFeedbackConfigService(SqlSystemSettingsRepository(session)),
 			file_storage=storage,
 			materializer=DuckDBLabelFeedbackMaterializer(storage),
 			detection_job_repo=SqliteDetectionJobRepository(session),
@@ -103,7 +103,7 @@ class LabelFeedbackPoller:
 			ds_repo = SqliteDatasetRepository(session)
 			proj_repo = SqliteProjectRepository(session)
 			fb_repo = SqlLabelFeedbackJobRepository(session)
-			cfg_svc = LabelFeedbackConfigService(SqlSystemConfigRepository(session))
+			cfg_svc = LabelFeedbackConfigService(SqlSystemSettingsRepository(session))
 			policy_cfg, policy_updated_at, _ = cfg_svc.get_config_record()
 
 			inf_datasets = ds_repo.list_all(

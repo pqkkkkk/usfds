@@ -1,10 +1,11 @@
-"""Service managing configurable Label Feedback policies stored in system_configs (P-01, P-02)."""
+"""Service managing configurable Label Feedback policies stored in unified `system_settings` (P-01, P-02)."""
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
-from uuid import uuid4
+from uuid import UUID
 
-from usfds_core.domain.entities.feedback import FeedbackPolicyConfig, SystemConfig
-from usfds_core.repositories.base_feedback_repo import ISystemConfigRepository
+from usfds_core.domain.entities.feedback import FeedbackPolicyConfig
+from usfds_core.domain.entities.system_settings import SystemSetting
+from usfds_core.repositories.base_system_settings_repo import ISystemSettingsRepository
 from usfds_core.services.feedback.policies import (
 	READINESS_POLICY_REGISTRY,
 	UNFLAGGED_POLICY_REGISTRY,
@@ -15,16 +16,16 @@ LABEL_FEEDBACK_CATEGORY = "LABEL_FEEDBACK"
 
 
 class LabelFeedbackConfigService:
-	"""Loads, validates against pluggable registries, and persists label_feedback system config."""
+	"""Loads, validates against pluggable registries, and persists `label_feedback` in `system_settings`."""
 
-	def __init__(self, config_repo: ISystemConfigRepository) -> None:
-		self.config_repo = config_repo
+	def __init__(self, settings_repo: ISystemSettingsRepository) -> None:
+		self.settings_repo = settings_repo
 
 	def get_config_record(self) -> Tuple[FeedbackPolicyConfig, Optional[datetime], Optional[str]]:
-		record = self.config_repo.get_by_key(LABEL_FEEDBACK_CONFIG_KEY)
+		record = self.settings_repo.get(LABEL_FEEDBACK_CONFIG_KEY)
 		if record is None:
 			return FeedbackPolicyConfig(), None, None
-		cfg = FeedbackPolicyConfig.from_dict(record.config_value)
+		cfg = FeedbackPolicyConfig.from_dict(record.value)
 		return cfg, record.updated_at, record.updated_by
 
 	def get_config(self) -> FeedbackPolicyConfig:
@@ -59,27 +60,26 @@ class LabelFeedbackConfigService:
 			allow_manual_promote=cfg.allow_manual_promote,
 		)
 
-	def update_config(self, payload: Dict[str, Any], updated_by: str) -> Dict[str, Any]:
+	def update_config(
+		self,
+		payload: Dict[str, Any],
+		updated_by: str,
+		updated_by_user_id: Optional[UUID] = None,
+	) -> Dict[str, Any]:
 		validated = self.validate_and_normalize(payload)
-		existing = self.config_repo.get_by_key(LABEL_FEEDBACK_CONFIG_KEY)
+		existing = self.settings_repo.get(LABEL_FEEDBACK_CONFIG_KEY)
 		now = datetime.now(timezone.utc)
-		if existing is None:
-			entity = SystemConfig(
-				config_id=uuid4(),
-				config_key=LABEL_FEEDBACK_CONFIG_KEY,
-				category=LABEL_FEEDBACK_CATEGORY,
-				config_value=validated.to_dict(),
-				description="Chính sách phản hồi nhãn tự động & điều kiện sẵn sàng huấn luyện",
-				updated_by=updated_by,
-				created_at=now,
-				updated_at=now,
-			)
-		else:
-			existing.config_value = validated.to_dict()
-			existing.updated_by = updated_by
-			existing.updated_at = now
-			entity = existing
-		self.config_repo.save(entity)
+		entity = SystemSetting(
+			setting_key=LABEL_FEEDBACK_CONFIG_KEY,
+			category=LABEL_FEEDBACK_CATEGORY,
+			value=validated.to_dict(),
+			description="Chính sách phản hồi nhãn tự động & điều kiện sẵn sàng huấn luyện",
+			updated_by=updated_by,
+			updated_by_user_id=updated_by_user_id if updated_by_user_id is not None else (existing.updated_by_user_id if existing else None),
+			created_at=existing.created_at if existing else now,
+			updated_at=now,
+		)
+		self.settings_repo.upsert(entity)
 		return self.get_config_with_catalog()
 
 

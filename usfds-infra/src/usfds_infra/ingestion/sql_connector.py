@@ -148,7 +148,7 @@ class SqlDatabaseConnector(IDataSourceConnector):
 		return "sql_database"
 
 	# ------------------------------------------------------------------ config / engine
-	def _forbidden_match(self, dialect: str, host: str, port: int, database: str) -> bool:
+	def _forbidden_match(self, dialect: str, host: str, port: int, database: str, resolved_ips: Sequence[str] = ()) -> bool:
 		for raw in self._forbidden:
 			try:
 				url = make_url(raw)
@@ -159,11 +159,10 @@ class SqlDatabaseConnector(IDataSourceConnector):
 				if url.database and os.path.realpath(url.database) == os.path.realpath(database):
 					return True
 			elif dialect == backend and dialect != "sqlite":
-				if (
-					str(url.host or "").lower() == host.lower()
-					and int(url.port or _DEFAULT_PG_PORT) == port
-					and (url.database or "") == database
-				):
+				if int(url.port or _DEFAULT_PG_PORT) != port or (url.database or "") != database:
+					continue
+				forb_host = str(url.host or "").lower()
+				if forb_host == host.lower() or forb_host in resolved_ips:
 					return True
 		return False
 
@@ -219,11 +218,14 @@ class SqlDatabaseConnector(IDataSourceConnector):
 			if not os.path.isfile(str(ca_path)):
 				raise ValueError("ssl_ca_path phải là tệp tồn tại.")
 			connect_args["sslrootcert"] = str(ca_path)
-		assert_host_allowed(
+		validated_ips = assert_host_allowed(
 			host,
 			blocked_cidrs=self._blocked_cidrs,
 			allow_private_networks=self._allow_private_networks,
 		)
+		if self._forbidden_match("postgresql", host, port, database, resolved_ips=validated_ips):
+			raise ValueError("Không được kết nối tới database nội bộ của USFDS.")
+		connect_args["hostaddr"] = validated_ips[0]
 		url = URL.create(
 			"postgresql+psycopg",
 			username=str(config.get("username") or "") or None,
@@ -399,6 +401,7 @@ class SqlDatabaseConnector(IDataSourceConnector):
 	) -> ExtractResult:
 		total_rows = 0
 		max_value: Any = None
+		truncated_backlog = False
 		writer: Optional[pq.ParquetWriter] = None
 		sink = None
 		with self._engine(config, secret) as (engine, dialect):
@@ -410,28 +413,69 @@ class SqlDatabaseConnector(IDataSourceConnector):
 				if clauses:
 					stmt = stmt.where(*clauses)
 				wm_index = list(table.columns.keys()).index(watermark.column) if wtype else None
+				if wm_index is not None:
+					stmt = stmt.order_by(table.columns[watermark.column].asc())
 				schema, converters = _build_arrow_schema(table)
 				result = conn.execution_options(stream_results=True).execute(stmt)
+
+				def _flush_chunk(chunk_rows: Sequence[Any]) -> None:
+					nonlocal writer, sink
+					if not chunk_rows:
+						return
+					if writer is None:
+						os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+						sink = open(dest_path, "wb")
+						writer = pq.ParquetWriter(sink, schema)
+					writer.write_table(_rows_to_arrow(chunk_rows, schema, converters))
+					if sink.tell() > max_bytes:
+						raise ValueError(f"Dung lượng dữ liệu nguồn vượt giới hạn {max_bytes} byte.")
+
 				try:
-					while True:
-						rows = result.fetchmany(batch_size)
-						if not rows:
-							break
-						total_rows += len(rows)
-						if total_rows > max_rows:
-							raise ValueError(f"Số dòng nguồn vượt max_pull_rows ({max_rows}). Hãy tăng ingestion.policy.max_pull_rows hoặc thu hẹp khoảng watermark.")
-						if wm_index is not None:
-							values = [r[wm_index] for r in rows if r[wm_index] is not None]
-							if values:
-								batch_max = max(values)
-								max_value = batch_max if max_value is None else max(max_value, batch_max)
-						if writer is None:
-							os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
-							sink = open(dest_path, "wb")
-							writer = pq.ParquetWriter(sink, schema)
-						writer.write_table(_rows_to_arrow(rows, schema, converters))
-						if sink.tell() > max_bytes:
-							raise ValueError(f"Dung lượng dữ liệu nguồn vượt giới hạn {max_bytes} byte.")
+					if wm_index is None:
+						while True:
+							rows = result.fetchmany(batch_size)
+							if not rows:
+								break
+							total_rows += len(rows)
+							if total_rows > max_rows:
+								raise ValueError(
+									f"Số dòng nguồn vượt max_pull_rows ({max_rows}). Hãy tăng ingestion.policy.max_pull_rows hoặc thu hẹp khoảng watermark."
+								)
+							_flush_chunk(rows)
+					else:
+						# Watermarked pull: buffer rows of the current watermark value so truncation at max_rows
+						# always aligns on a complete watermark boundary (zero skipped or duplicated rows).
+						_UNSET = object()
+						tail_wm: Any = _UNSET
+						tail_rows: List[Any] = []
+						stop = False
+						while not stop:
+							rows = result.fetchmany(batch_size)
+							if not rows:
+								break
+							for row in rows:
+								wm_val = row[wm_index]
+								if tail_wm is not _UNSET and wm_val != tail_wm:
+									_flush_chunk(tail_rows)
+									total_rows += len(tail_rows)
+									if tail_wm is not None:
+										max_value = tail_wm if max_value is None else max(max_value, tail_wm)
+									tail_rows = []
+								if total_rows + len(tail_rows) + 1 > max_rows:
+									if total_rows == 0:
+										raise ValueError(
+											f"Số dòng nguồn vượt max_pull_rows ({max_rows}). Hãy tăng ingestion.policy.max_pull_rows hoặc thu hẹp khoảng watermark."
+										)
+									truncated_backlog = True
+									stop = True
+									break
+								tail_wm = wm_val
+								tail_rows.append(row)
+						if not stop and tail_rows:
+							_flush_chunk(tail_rows)
+							total_rows += len(tail_rows)
+							if tail_wm is not None:
+								max_value = tail_wm if max_value is None else max(max_value, tail_wm)
 				finally:
 					result.close()
 					if writer is not None:
@@ -446,9 +490,12 @@ class SqlDatabaseConnector(IDataSourceConnector):
 		max_watermark = None
 		if max_value is not None:
 			max_watermark = max_value.isoformat() if wtype == WatermarkType.TIMESTAMP else str(max_value)
+		meta: Dict[str, Any] = {"table": table_name}
+		if truncated_backlog:
+			meta["truncated_backlog"] = True
 		return ExtractResult(
 			row_count=total_rows,
 			bytes_written=size,
 			max_watermark=max_watermark,
-			meta={"table": table_name},
+			meta=meta,
 		)

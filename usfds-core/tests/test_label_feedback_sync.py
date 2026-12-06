@@ -288,10 +288,12 @@ def test_skipped_identical_sync_preserves_manual_promote_ready_and_maturity(tmp_
 	from datetime import datetime, timezone
 	from usfds_core.domain.entities.detection import DetectionJob
 	from usfds_core.domain.entities.enums import FeedbackJobStatus, FeedbackTriggerSource
-	from usfds_core.domain.entities.feedback import FeedbackPolicyConfig, LabelFeedbackJob, SystemConfig
+	from usfds_core.domain.entities.feedback import FeedbackPolicyConfig, LabelFeedbackJob
+	from usfds_core.domain.entities.system_settings import SystemSetting
 	from usfds_core.domain.exceptions import ResourceConflictError
 	from usfds_core.repositories.base_case_repo import IAuditRepository, ICaseRepository
-	from usfds_core.repositories.base_feedback_repo import ILabelFeedbackJobRepository, ISystemConfigRepository
+	from usfds_core.repositories.base_feedback_repo import ILabelFeedbackJobRepository
+	from usfds_core.repositories.base_system_settings_repo import ISystemSettingsRepository
 	from usfds_core.repositories.in_memory_repos import (
 		InMemoryDatasetArtifactRepository,
 		InMemoryDatasetRepository,
@@ -320,15 +322,17 @@ def test_skipped_identical_sync_preserves_manual_promote_ready_and_maturity(tmp_
 		def list_for_entity(self, project_id, entity_type, entity_id):
 			return list(self.logs)
 
-	class _MemSysConfigRepo(ISystemConfigRepository):
+	class _MemSysSettingsRepo(ISystemSettingsRepository):
 		def __init__(self) -> None:
-			self.items: dict[str, SystemConfig] = {}
-		def get_by_key(self, config_key: str):
-			return self.items.get(config_key)
-		def save(self, config: SystemConfig) -> SystemConfig:
-			self.items[config.config_key] = config
-			return config
-		def list_by_category(self, category: str):
+			self.items: dict[str, SystemSetting] = {}
+		def get(self, setting_key: str):
+			return self.items.get(setting_key)
+		def upsert(self, setting: SystemSetting) -> SystemSetting:
+			self.items[setting.setting_key] = setting
+			return setting
+		def list_by_category(self, category=None):
+			if category is None:
+				return list(self.items.values())
 			return [c for c in self.items.values() if c.category == category]
 
 	class _MemFeedbackJobRepo(ILabelFeedbackJobRepository):
@@ -370,7 +374,7 @@ def test_skipped_identical_sync_preserves_manual_promote_ready_and_maturity(tmp_
 	det_repo = InMemoryDetectionJobRepository()
 	case_repo = _MemCaseRepo()
 	audit_repo = _MemAuditRepo()
-	cfg_svc = LabelFeedbackConfigService(_MemSysConfigRepo())
+	cfg_svc = LabelFeedbackConfigService(_MemSysSettingsRepo())
 	cfg_svc.update_config(
 		FeedbackPolicyConfig(readiness_policy="strict_all_resolved").to_dict(),
 		updated_by="admin",

@@ -1,4 +1,4 @@
-"""SQLAlchemy repository for generic system settings (ISS-070)."""
+"""SQLAlchemy repository for unified generic system settings (ISS-070 / ISS-071 / P-01)."""
 from datetime import datetime, timezone
 from typing import List, Optional
 from uuid import UUID
@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from usfds_core.domain.entities.system_settings import SystemSetting
 from usfds_core.repositories.base_system_settings_repo import ISystemSettingsRepository
+from usfds_infra.database.repos.model import SqliteTrainingRunRepository
 from usfds_infra.database.tables.system_settings import SystemSettingModel
+
+
+def _utc(dt: Optional[datetime]) -> Optional[datetime]:
+	if dt is None:
+		return None
+	return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 class SqlSystemSettingsRepository(ISystemSettingsRepository):
@@ -17,13 +24,17 @@ class SqlSystemSettingsRepository(ISystemSettingsRepository):
 
 	@staticmethod
 	def _to_entity(row: SystemSettingModel) -> SystemSetting:
-		updated_at = row.updated_at if row.updated_at.tzinfo else row.updated_at.replace(tzinfo=timezone.utc)
+		now = datetime.now(timezone.utc)
+		updated_at = _utc(row.updated_at) or now
+		created_at = _utc(row.created_at) or updated_at
 		return SystemSetting(
 			setting_key=row.setting_key,
 			category=row.category,
 			value=dict(row.value or {}),
 			description=row.description,
+			updated_by=row.updated_by,
 			updated_by_user_id=UUID(row.updated_by_user_id) if row.updated_by_user_id else None,
+			created_at=created_at,
 			updated_at=updated_at,
 		)
 
@@ -40,13 +51,19 @@ class SqlSystemSettingsRepository(ISystemSettingsRepository):
 	def upsert(self, setting: SystemSetting) -> SystemSetting:
 		row = self.session.get(SystemSettingModel, setting.setting_key)
 		user_id = str(setting.updated_by_user_id) if setting.updated_by_user_id else None
+		sanitized_val = SqliteTrainingRunRepository._sanitize_json(dict(setting.value or {}))
+		now = datetime.now(timezone.utc)
 		if row is None:
-			row = SystemSettingModel(setting_key=setting.setting_key)
+			row = SystemSettingModel(
+				setting_key=setting.setting_key,
+				created_at=_utc(setting.created_at) or now,
+			)
 			self.session.add(row)
 		row.category = setting.category
-		row.value = dict(setting.value)
+		row.value = sanitized_val
 		row.description = setting.description
+		row.updated_by = setting.updated_by
 		row.updated_by_user_id = user_id
-		row.updated_at = datetime.now(timezone.utc)
+		row.updated_at = _utc(setting.updated_at) or now
 		self.session.flush()
 		return self._to_entity(row)

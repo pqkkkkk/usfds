@@ -140,3 +140,54 @@ def test_external_s3_connector_blocks_metadata_endpoint(s3_bucket, tmp_path):
 	assert not result.ok
 	with pytest.raises(ValueError, match="access_key"):
 		_extract(connector, {"prefix": "bank/"}, tmp_path / "x.parquet", config=_config(access_key="AKIA"))
+
+
+def test_external_s3_connector_chunks_watermarked_backlog_normalizes_utc_and_pins_dns(s3_bucket, tmp_path, monkeypatch):
+	"""Watermarked S3 pulls chunk cleanly by LastModified boundary <= max_bytes and pin PoolManager DNS."""
+	connector = ExternalS3Connector()
+	cfg = _config()
+	part1 = tmp_path / "s3_chunk1.parquet"
+	# part1.csv is ~27 bytes, part2.csv is ~31 bytes; max_bytes=35 allows only the older object
+	res1 = _extract(
+		connector,
+		{"prefix": "bank/"},
+		part1,
+		config=cfg,
+		watermark=WatermarkWindow("_", WatermarkType.S3_LAST_MODIFIED),
+		max_bytes=35,
+	)
+	assert res1.row_count == 2 and res1.meta.get("truncated_backlog") is True
+
+	part2 = tmp_path / "s3_chunk2.parquet"
+	res2 = _extract(
+		connector,
+		{"prefix": "bank/"},
+		part2,
+		config=cfg,
+		watermark=WatermarkWindow("_", WatermarkType.S3_LAST_MODIFIED, from_value=res1.max_watermark),
+		max_bytes=1000,
+	)
+	assert res2.row_count == 1
+	assert pq.read_table(part1).column("id").to_pylist() == [1, 2]
+	assert pq.read_table(part2).column("id").to_pylist() == [3]
+
+	import ipaddress
+
+	monkeypatch.setattr(
+		"usfds_infra.ingestion.network_guard._resolve",
+		lambda _host: [ipaddress.ip_address("10.50.60.70")],
+	)
+	client, _ = connector._client(_config(endpoint_url="https://s3.internal.test:9000"), {})
+	pool_mgr = client._endpoint.http_session._manager
+	https_conn_cls = pool_mgr.pool_classes_by_scheme["https"].ConnectionCls
+	conn_inst = https_conn_cls("s3.internal.test", 9000)
+	dialed = []
+
+	def _fake_create_conn(address, *_args, **_kwargs):
+		dialed.append(address)
+		return object()
+
+	monkeypatch.setattr("urllib3.connection.connection.create_connection", _fake_create_conn)
+	conn_inst._new_conn()
+	assert dialed == [("10.50.60.70", 9000)]
+	assert conn_inst.host == "s3.internal.test"

@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from usfds_infra.database.base import Base, TimestampMixin
@@ -80,6 +80,13 @@ class IngestionRunModel(Base):
 	__tablename__ = "ingestion_runs"
 	__table_args__ = (
 		UniqueConstraint("project_id", "idempotency_key", name="uq_ingestion_runs_project_idempotency_key"),
+		Index(
+			"uq_active_ingestion_run_per_schedule",
+			"schedule_id",
+			unique=True,
+			sqlite_where=text("schedule_id IS NOT NULL AND status IN ('PENDING', 'RUNNING')"),
+			postgresql_where=text("schedule_id IS NOT NULL AND status IN ('PENDING', 'RUNNING')"),
+		),
 	)
 
 	run_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))

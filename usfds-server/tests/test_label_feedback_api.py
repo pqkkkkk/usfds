@@ -25,7 +25,7 @@ from usfds_core.domain.entities.feedback import FeedbackPolicyConfig, LabelFeedb
 from usfds_core.services.feedback import LabelFeedbackConfigService
 from usfds_infra.database import (
 	SqlLabelFeedbackJobRepository,
-	SqlSystemConfigRepository,
+	SqlSystemSettingsRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
 	SqliteDetectionJobRepository,
@@ -78,7 +78,7 @@ def _make_unlabeled_inference_csv(path: Path) -> None:
 
 def test_system_metadata_label_feedback_policy_api_rbac_and_watermark_change(server_settings, monkeypatch):
 	"""ISS-070 / P-01 / P-02 / INV-001: Auth & RBAC on /label-feedback-policy, invalid policy 400,
-	and policy update bumps system_configs.updated_at so source_watermark changes and poller triggers resync."""
+	and policy update bumps system_settings.updated_at so source_watermark changes and poller triggers resync."""
 	from usfds_server import dependencies
 	from usfds_server.api import app
 	from usfds_server.services.feedback_poller import LabelFeedbackPoller
@@ -234,7 +234,7 @@ def test_feedback_poller_locks_handles_running_watermark_change_and_skips_repeat
 	with session_scope(dependencies._session_factory) as s:
 		fb_repo = SqlLabelFeedbackJobRepository(s)
 		ds = SqliteDatasetRepository(s).get_by_id(UUID(inf_ds_id))
-		cfg_svc = LabelFeedbackConfigService(SqlSystemConfigRepository(s))
+		cfg_svc = LabelFeedbackConfigService(SqlSystemSettingsRepository(s))
 		_, pol_ts, _ = cfg_svc.get_config_record()
 		# Set debounce_seconds=0 so poller doesn't wait
 		cfg_svc.update_config({**cfg_svc.get_config().to_dict(), "debounce_seconds": 0}, updated_by="test")

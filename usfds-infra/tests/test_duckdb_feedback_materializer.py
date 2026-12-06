@@ -32,7 +32,7 @@ from usfds_infra.database import (
 	SqliteProjectRepository,
 	SqlLabelFeedbackJobRepository,
 	SqlSystemColumnMetadataRepository,
-	SqlSystemConfigRepository,
+	SqlSystemSettingsRepository,
 	SqlUserRepository,
 	create_session_factory,
 	create_sqlite_engine,
@@ -44,7 +44,7 @@ from usfds_infra.storage.local_storage import LocalFileStorage
 
 
 def _build_sync_service(session, storage: LocalFileStorage) -> LabelFeedbackSyncService:
-	cfg_repo = SqlSystemConfigRepository(session)
+	cfg_repo = SqlSystemSettingsRepository(session)
 	return LabelFeedbackSyncService(
 		dataset_repo=SqliteDatasetRepository(session),
 		artifact_repo=SqliteDatasetArtifactRepository(session),
