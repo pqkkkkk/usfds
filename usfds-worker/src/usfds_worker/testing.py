@@ -7,6 +7,7 @@ Enable the fixtures in `tests/conftest.py`:
 	pytest_plugins = ["usfds_infra.testing.pytest_plugin", "usfds_worker.testing"]
 """
 import json
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 
 import pytest
@@ -18,7 +19,9 @@ from usfds_worker.main import (
 	ANALYTICS_QUEUE_HANDLERS,
 	BATCH_INFERENCE_QUEUE_HANDLERS,
 	DATA_PIPELINE_QUEUE_HANDLERS,
+	NON_RETRYABLE_ERRORS,
 	TRAINING_QUEUE_HANDLERS,
+	_sync_terminal_failed_job_to_db,
 )
 
 _QUEUE_HANDLERS = {
@@ -67,13 +70,33 @@ class InlineJobQueue:
 		attempts: int = 1,
 		backoff_ms: int = 5000,
 	) -> None:
-		# Fire-and-forget in production: a handler failure is recorded, never raised to the producer.
-		# Serialization errors still raise, as `queue.add` would.
-		json.dumps(data, allow_nan=False)
-		try:
-			self._run(queue_name, job_name, data, job_id=job_id, attempts=attempts)
-		except Exception:
-			pass
+		# Fire-and-forget in production: retry transient failures up to `attempts`,
+		# stop early on NON_RETRYABLE_ERRORS, and mirror BullMQ terminal failure DB sync.
+		del backoff_ms
+		payload_json = json.loads(json.dumps(data, allow_nan=False))
+		max_attempts = max(1, int(attempts))
+		last_exc: Optional[Exception] = None
+		for _attempt in range(max_attempts):
+			try:
+				self._run(queue_name, job_name, payload_json, job_id=job_id, attempts=attempts)
+				return
+			except Exception as exc:
+				last_exc = exc
+				if isinstance(exc, NON_RETRYABLE_ERRORS):
+					break
+		if last_exc is not None:
+			_sync_terminal_failed_job_to_db(
+				self._context_factory(),
+				SimpleNamespace(
+					id=job_id,
+					name=job_name,
+					data=payload_json,
+					deferredFailure=None,
+					finishedOn=1,
+					failedReason=f"{type(last_exc).__name__}: {last_exc}",
+				),
+				last_exc,
+			)
 
 	def enqueue_and_wait(
 		self,

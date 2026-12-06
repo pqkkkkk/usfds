@@ -225,11 +225,11 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
   - [x] [core] Cập nhật `ingestion.py`, `data_management/service.py`, `training_service.py`, `inference_service.py` (guard readiness, auto-register inference dataset; không sửa `case_service.py`)
   - [x] [infra] Cập nhật `tables/dataset.py`, thêm `tables/feedback.py` (`SystemConfigModel`, `LabelFeedbackJobModel`), `repos/feedback.py`, cập nhật `repos/dataset.py`, `seed_system_metadata.py`, `seed_rbac.py`, cập nhật `04-data-model-erd.md` cho ERD guard, tạo 1 Alembic revision mới
   - [x] [verify] `./scripts/test.sh core infra`
-- [ ] **M2 — Bounded DuckDB materializer & BullMQ worker handlers** (`usfds-infra`, `usfds-worker`): Xử lý gán nhãn 4 nhóm, `planned_artifact_id` idempotent overwrite, `SKIPPED` fingerprint dedup, `Combine Datasets`, worker queue `QUEUE_DATA_PIPELINE`, và đồng bộ lỗi terminal BullMQ.
-  - [ ] [tests] Viết trước acceptance tests M2 (`test_duckdb_feedback_materializer.py`, cập nhật `test_worker_guards.py`)
-  - [ ] [infra] Cài `DuckDBLabelFeedbackMaterializer` (0 pandas, bounded DuckDB, `C1` + `SUC-04` validation) và thêm `JOB_LABEL_FEEDBACK_SYNC`, `JOB_DATASET_COMBINE` vào `bullmq_queue.py` & `job_queue/__init__.py`
-  - [ ] [worker] Thêm `handle_label_feedback_sync`, `handle_dataset_combine` vào `handlers.py`, `main.py`, `testing.py`; mở rộng `_TERMINAL_SYNC_JOB_NAMES` & `worker.on("failed", ...)` cho `QUEUE_DATA_PIPELINE`
-  - [ ] [verify] `./scripts/test.sh core infra worker`
+- [x] **M2 — Bounded DuckDB materializer & BullMQ worker handlers** (`usfds-infra`, `usfds-worker`): Xử lý gán nhãn 4 nhóm, `planned_artifact_id` idempotent overwrite, `SKIPPED` fingerprint dedup, `Combine Datasets`, worker queue `QUEUE_DATA_PIPELINE`, và đồng bộ lỗi terminal BullMQ.
+  - [x] [tests] Viết trước acceptance tests M2 (`test_duckdb_feedback_materializer.py`, cập nhật `test_worker_guards.py`)
+  - [x] [infra] Cài `DuckDBLabelFeedbackMaterializer` (0 pandas, bounded DuckDB, `C1` + `SUC-04` validation) và thêm `JOB_LABEL_FEEDBACK_SYNC`, `JOB_DATASET_COMBINE` vào `bullmq_queue.py` & `job_queue/__init__.py`
+  - [x] [worker] Thêm `handle_label_feedback_sync`, `handle_dataset_combine` vào `handlers.py`, `main.py`, `testing.py`; mở rộng `_TERMINAL_SYNC_JOB_NAMES` & `worker.on("failed", ...)` cho `QUEUE_DATA_PIPELINE`
+  - [x] [verify] `./scripts/test.sh core infra worker`
 - [ ] **M3 — Server API, Background Poller & E2E closed-loop tests** (`usfds-server`): API cấu hình policy, `feedback-jobs`/đồng bộ/promote/combine, `LabelFeedbackPoller` 3-phase DB hygiene dựa trên `source_watermark`.
   - [ ] [tests] Viết trước acceptance tests M3 (`test_label_feedback_api.py`, cập nhật assertion `dataset:update` trong `test_auth_and_rbac_api.py`)
   - [ ] [server] Thêm `providers/feedback.py`, `services/feedback_poller.py`, wiring trong `api.py`, `config.py`, `dependencies.py`, `providers/repos.py`, `deploy/.env.example` (không sửa `providers/detection.py` hay `investigation_router.py`)
@@ -247,6 +247,7 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
 
 Checkpoint log (the agent appends one line per finished milestone):
 - [26-12-06] M1 done: `./scripts/test.sh core infra` passed (`core`: 296 passed / 15 skipped; `infra`: 78 passed; Alembic revision `7d903ab3c2fb` verified).
+- [26-12-06] M2 done: `./scripts/test.sh core infra worker` passed (`core`: 296 passed / 15 skipped; `infra`: 80 passed; `worker`: 17 passed).
 
 ## 7. Review hotspots (filled in after implementation)
 - —
