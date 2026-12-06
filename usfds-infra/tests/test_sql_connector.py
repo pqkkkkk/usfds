@@ -333,3 +333,11 @@ def test_sql_connector_chunks_watermarked_backlog_at_boundary_and_pins_pg_hostad
 		{},
 	)
 	assert captured.get("hostaddr") == "10.20.30.40"
+
+	import pyarrow as pa
+	from sqlalchemy import Float
+	from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION
+	from usfds_infra.ingestion.sql_connector import _arrow_mapping
+
+	assert _arrow_mapping(Float())[0] == pa.float64()
+	assert _arrow_mapping(DOUBLE_PRECISION())[0] == pa.float64()

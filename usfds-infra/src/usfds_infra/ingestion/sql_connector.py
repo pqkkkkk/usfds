@@ -88,7 +88,7 @@ def _arrow_mapping(sa_type: Any) -> Tuple[pa.DataType, Optional[Callable[[Any], 
 		return pa.bool_(), None
 	if isinstance(sa_type, sqltypes.Integer):
 		return pa.int64(), None
-	if isinstance(sa_type, sqltypes.Numeric):  # includes Float
+	if isinstance(sa_type, (sqltypes.Numeric, sqltypes.Float)):  # Float/Double/DOUBLE_PRECISION don't subclass Numeric in SA 2.0
 		return pa.float64(), _to_float
 	if isinstance(sa_type, sqltypes.DateTime):
 		return pa.timestamp("us", tz="UTC" if getattr(sa_type, "timezone", False) else None), None
@@ -340,7 +340,7 @@ class SqlDatabaseConnector(IDataSourceConnector):
 		column = table.columns[column_name]
 		if wtype == WatermarkType.TIMESTAMP and not isinstance(column.type, (sqltypes.DateTime, sqltypes.Date)):
 			raise ValueError(f"Cột watermark '{column_name}' không phải kiểu thời gian.")
-		if wtype == WatermarkType.NUMERIC and not isinstance(column.type, (sqltypes.Integer, sqltypes.Numeric)):
+		if wtype == WatermarkType.NUMERIC and not isinstance(column.type, (sqltypes.Integer, sqltypes.Numeric, sqltypes.Float)):
 			raise ValueError(f"Cột watermark '{column_name}' không phải kiểu số.")
 		clauses = []
 		if window.from_value not in (None, ""):

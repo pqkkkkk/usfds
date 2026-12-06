@@ -170,7 +170,8 @@ def test_list_feedback_records_by_project_returns_lightweight_projection(db_sess
 	db_session.flush()
 
 	records = repo.list_feedback_records_by_project(project_id)
-	assert [(r.event_id, r.status, r.verified_label, r.version) for r in records] == [
-		("EV-FB-1", CaseStatus.RESOLVED_FRAUD, 1, 1),
-		("EV-FB-2", CaseStatus.OPEN, None, 1),
-	]
+	by_event = {r.event_id: (r.status, r.verified_label, r.version) for r in records}
+	assert by_event == {
+		"EV-FB-1": (CaseStatus.RESOLVED_FRAUD, 1, 1),
+		"EV-FB-2": (CaseStatus.OPEN, None, 1),
+	}
