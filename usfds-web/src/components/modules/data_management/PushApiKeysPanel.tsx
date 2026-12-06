@@ -8,8 +8,10 @@ import type { IngestionApiKeyScope } from '@/types/ingestion';
 
 interface PushApiKeysPanelProps {
 	projectId?: string;
-	/** `project:update` — the backend requires it to list, create and revoke Push API keys. */
+	/** `project:update` — the backend requires it to list and revoke Push API keys. */
 	canManage: boolean;
+	/** Creating a Push API key additionally requires `dataset:create`. */
+	canCreate?: boolean;
 }
 
 const INPUT_CLASS = 'w-full px-3 py-2 bg-dark-950 border border-dark-700 rounded-lg text-xs text-slate-200';
@@ -24,7 +26,7 @@ function buildCurlSample(apiKey: string, projectId: string): string {
 	].join('\n');
 }
 
-export function PushApiKeysPanel({ projectId, canManage }: PushApiKeysPanelProps) {
+export function PushApiKeysPanel({ projectId, canManage, canCreate = canManage }: PushApiKeysPanelProps) {
 	const keys = useIngestionApiKeys(projectId, { enabled: canManage });
 	const [name, setName] = useState('');
 	const [allowDetection, setAllowDetection] = useState(false);
@@ -94,20 +96,26 @@ export function PushApiKeysPanel({ projectId, canManage }: PushApiKeysPanelProps
 				</div>
 			)}
 
-			<form onSubmit={handleCreate} aria-label="Tạo Push API key" className="rounded-xl border border-dark-700 bg-dark-900 p-4 flex flex-col md:flex-row md:items-end gap-3">
-				<div className="flex-1">
-					<label htmlFor="api-key-name" className="block text-xs text-slate-400 mb-1">Tên khóa</label>
-					<input id="api-key-name" type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="vd: Core Banking batch export" className={INPUT_CLASS} />
+			{canCreate ? (
+				<form onSubmit={handleCreate} aria-label="Tạo Push API key" className="rounded-xl border border-dark-700 bg-dark-900 p-4 flex flex-col md:flex-row md:items-end gap-3">
+					<div className="flex-1">
+						<label htmlFor="api-key-name" className="block text-xs text-slate-400 mb-1">Tên khóa</label>
+						<input id="api-key-name" type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="vd: Core Banking batch export" className={INPUT_CLASS} />
+					</div>
+					<label htmlFor="api-key-detection" className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+						<input id="api-key-detection" type="checkbox" checked={allowDetection} onChange={(e) => setAllowDetection(e.target.checked)} className="rounded border-dark-600 bg-dark-950 text-brand-500" />
+						Cho phép kích hoạt phát hiện gian lận
+					</label>
+					<button type="submit" disabled={keys.isCreating} className="px-3.5 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5">
+						<Plus className="w-3.5 h-3.5" aria-hidden="true" />
+						Tạo khóa
+					</button>
+				</form>
+			) : (
+				<div className="p-3 rounded-lg bg-dark-900 border border-dark-800 text-xs text-slate-400">
+					Cần thêm quyền tạo tập dữ liệu (dataset:create) để phát hành Push API key mới.
 				</div>
-				<label htmlFor="api-key-detection" className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-					<input id="api-key-detection" type="checkbox" checked={allowDetection} onChange={(e) => setAllowDetection(e.target.checked)} className="rounded border-dark-600 bg-dark-950 text-brand-500" />
-					Cho phép kích hoạt phát hiện gian lận
-				</label>
-				<button type="submit" disabled={keys.isCreating} className="px-3.5 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5">
-					<Plus className="w-3.5 h-3.5" aria-hidden="true" />
-					Tạo khóa
-				</button>
-			</form>
+			)}
 
 			<div className="rounded-xl border border-dark-800 overflow-x-auto bg-dark-900/60">
 				{keys.isLoading ? (

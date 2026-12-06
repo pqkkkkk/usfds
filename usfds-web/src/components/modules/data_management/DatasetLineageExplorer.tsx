@@ -292,8 +292,24 @@ export const DatasetLineageExplorer = () => {
                     </button>
                     {canUpdateDataset && (
                       <button
+                        type="button"
+                        disabled={
+                          datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+                          datasetDetail?.dataset?.training_readiness !== 'READY'
+                        }
+                        title={
+                          datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+                          datasetDetail?.dataset?.training_readiness !== 'READY'
+                            ? 'Tập dữ liệu Inference đang chờ phản hồi nhãn tự động; không thể ánh xạ thủ công trước khi sẵn sàng.'
+                            : undefined
+                        }
                         onClick={() => navigate(`/datasets/${datasetId}/workspace/step-mapping?artifactId=${selectedNode.id}`)}
-                        className="w-full py-2.5 px-3 rounded-lg bg-brand-500 hover:bg-brand-600 text-white font-semibold text-xs shadow-glow-blue transition flex items-center justify-center gap-2"
+                        className={`w-full py-2.5 px-3 rounded-lg font-semibold text-xs transition flex items-center justify-center gap-2 ${
+                          datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+                          datasetDetail?.dataset?.training_readiness !== 'READY'
+                            ? 'bg-dark-800 text-slate-500 border border-dark-700 cursor-not-allowed'
+                            : 'bg-brand-500 hover:bg-brand-600 text-white shadow-glow-blue'
+                        }`}
                       >
                         <FileCheck2 className="w-4 h-4" />
                         <span>Bắt đầu ánh xạ lược đồ — tạo nhánh artifact mới</span>

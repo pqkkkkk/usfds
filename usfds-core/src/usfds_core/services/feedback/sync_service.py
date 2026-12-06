@@ -9,6 +9,7 @@ from usfds_core.domain.entities.case import AuditLog, Case
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
 from usfds_core.domain.entities.detection import DetectionJob
 from usfds_core.domain.entities.enums import (
+	DataClassification,
 	DatasetPurpose,
 	DatasetStatus,
 	DetectionJobStatus,
@@ -45,6 +46,7 @@ from usfds_core.services.feedback.policies import (
 	evaluate_readiness,
 )
 from usfds_core.services.feedback.ports import (
+	CombineMappedResult,
 	CombineSourceSpec,
 	FeedbackColumnContext,
 	ILabelFeedbackMaterializer,
@@ -76,6 +78,14 @@ def _norm_utc(dt: Optional[datetime]) -> datetime:
 	return dt.astimezone(timezone.utc)
 
 
+_CLASSIFICATION_RANK: Dict[str, int] = {
+	DataClassification.PUBLIC.value: 0,
+	DataClassification.INTERNAL.value: 1,
+	DataClassification.CONFIDENTIAL.value: 2,
+	DataClassification.RESTRICTED.value: 3,
+}
+
+
 @dataclass(frozen=True)
 class PreparedFeedbackSyncContext:
 	"""Detached Phase-1 snapshot needed by Phase-2 DuckDB materialization without holding a DB session (INV-008)."""
@@ -94,6 +104,23 @@ class PreparedFeedbackSyncContext:
 	previous_mapped_path: Optional[str]
 	has_previous_sync: bool
 	started_monotonic: float
+
+
+@dataclass(frozen=True)
+class PreparedCombineContext:
+	"""Detached Phase-1 snapshot needed by Phase-2 DuckDB combine_mapped_artifacts without holding a DB session (INV-008)."""
+	project_id: UUID
+	clean_name: str
+	display_name: str
+	description: Optional[str]
+	actor_user_id: UUID
+	actor_name: str
+	new_dataset_id: UUID
+	new_artifact_id: UUID
+	sources: List[CombineSourceSpec]
+	active_metadata: List[SystemColumnMetadata]
+	contains_pii: bool
+	data_classification: DataClassification
 
 
 class LabelFeedbackSyncService:
@@ -397,21 +424,25 @@ class LabelFeedbackSyncService:
 				f"Không thể tự động ánh xạ các cột lõi ({', '.join(missing_core)}) từ RAW schema của tập dữ liệu."
 			)
 
-		# When no project MAPPED artifact existed yet (e.g. Rule-Only project), preserve remaining domain/feature columns
-		if extracted is None and raw_cols:
+		# Preserve domain/optional columns from raw_cols that were not already mapped (handles combined datasets or partial mappings)
+		if raw_cols:
 			used_raw = {event_col, user_col, time_col, amount_col}
 			if fallback_label_col:
 				used_raw.add(fallback_label_col)
+			used_raw.update(optional_columns.keys())
+			mapped_targets = set(optional_columns.values())
 			for meta in active_metadata:
-				if meta.column_key in CORE_COLUMN_KEYS:
+				if meta.column_key in CORE_COLUMN_KEYS or meta.column_key in mapped_targets:
 					continue
 				matched_domain = _resolve_by_aliases(meta.column_key)
 				if matched_domain and matched_domain not in used_raw:
 					optional_columns[matched_domain] = meta.column_key
 					used_raw.add(matched_domain)
-			for raw_col in raw_cols:
-				if raw_col not in used_raw:
-					optional_columns[raw_col] = raw_col
+					mapped_targets.add(meta.column_key)
+			if extracted is None:
+				for raw_col in raw_cols:
+					if raw_col not in used_raw:
+						optional_columns[raw_col] = raw_col
 
 		return FeedbackColumnContext(
 			event_id_column=str(event_col),
@@ -548,11 +579,12 @@ class LabelFeedbackSyncService:
 		decision: ReadinessDecision = evaluate_readiness(result.stats, ctx.policy_config)
 
 		dataset = self.dataset_repo.get_by_id(ctx.dataset.dataset_id) or ctx.dataset
-		dataset.training_readiness = (
-			TrainingReadiness.READY if decision.is_ready else TrainingReadiness.PENDING_LABELS
-		)
-		dataset.updated_at = now
-		self.dataset_repo.save(dataset)
+		if not (result.skipped_identical and ctx.previous_artifact_id is not None):
+			dataset.training_readiness = (
+				TrainingReadiness.READY if decision.is_ready else TrainingReadiness.PENDING_LABELS
+			)
+			dataset.updated_at = now
+			self.dataset_repo.save(dataset)
 
 		job = self.feedback_job_repo.get_by_id(ctx.job.job_id) or ctx.job
 		summary_payload: Dict[str, Any] = {
@@ -726,6 +758,7 @@ class LabelFeedbackSyncService:
 			label_fingerprint=latest_job.label_fingerprint if latest_job else None,
 			policy_snapshot=policy_config.to_dict(),
 			summary=summary_payload,
+			next_maturity_at=latest_job.next_maturity_at if latest_job else None,
 			created_by=actor_name or "system",
 			created_at=now,
 			started_at=now,
@@ -754,7 +787,7 @@ class LabelFeedbackSyncService:
 
 		return saved_ds, saved_job
 
-	def combine_datasets(
+	def prepare_combine(
 		self,
 		project_id: UUID,
 		dataset_ids: Sequence[UUID],
@@ -763,11 +796,9 @@ class LabelFeedbackSyncService:
 		actor_name: str = "system",
 		display_name: Optional[str] = None,
 		description: Optional[str] = None,
-	) -> Tuple[Dataset, DatasetArtifact]:
-		"""Combine >= 2 ACTIVE READY datasets (at MAPPED stage) into a new TRAINING READY dataset."""
+	) -> PreparedCombineContext:
+		"""Phase 1 (short DB session): Validate sources and collect detached specs for combine_mapped_artifacts."""
 		self._require_writable_project(project_id)
-		if self.materializer is None:
-			raise RuntimeError("ILabelFeedbackMaterializer chưa được cấu hình để gộp tập dữ liệu.")
 
 		unique_ids: List[UUID] = []
 		for ds_id in dataset_ids:
@@ -785,6 +816,9 @@ class LabelFeedbackSyncService:
 			raise ValueError(f"Tên tập dữ liệu '{clean_name}' đã tồn tại trong dự án.")
 
 		sources: List[CombineSourceSpec] = []
+		contains_pii = False
+		strictest_cls = DataClassification.PUBLIC
+		strictest_rank = -1
 		for ds_id in unique_ids:
 			ds = self.dataset_repo.get_by_id(ds_id)
 			if ds is None or ds.project_id != project_id:
@@ -795,6 +829,16 @@ class LabelFeedbackSyncService:
 				raise ResourceConflictError(
 					f"Tập dữ liệu '{ds.dataset_name}' chưa sẵn sàng huấn luyện (PENDING_LABELS)."
 				)
+			if ds.contains_pii:
+				contains_pii = True
+			ds_cls_str = self._enum_str(ds.data_classification) or DataClassification.INTERNAL.value
+			rank = _CLASSIFICATION_RANK.get(ds_cls_str, 1)
+			if rank > strictest_rank:
+				strictest_rank = rank
+				try:
+					strictest_cls = DataClassification(ds_cls_str)
+				except ValueError:
+					strictest_cls = DataClassification.INTERNAL
 
 			arts = self.artifact_repo.list_by_dataset(ds_id)
 			mapped_arts = sorted(
@@ -825,6 +869,7 @@ class LabelFeedbackSyncService:
 					mapped_path=mapped_path,
 					retained_columns=retained,
 					validation_report=vr,
+					artifact_created_at=valid_mapped.created_at,
 				)
 			)
 
@@ -833,31 +878,54 @@ class LabelFeedbackSyncService:
 			if self.metadata_repo is not None
 			else build_default_system_columns()
 		)
-		new_dataset_id = uuid4()
-		new_artifact_id = uuid4()
-
-		combined = self.materializer.combine_mapped_artifacts(
-			new_dataset_id=new_dataset_id,
-			new_artifact_id=new_artifact_id,
+		return PreparedCombineContext(
+			project_id=project_id,
+			clean_name=clean_name,
+			display_name=(display_name.strip() if display_name and display_name.strip() else clean_name),
+			description=description.strip() if description and description.strip() else None,
+			actor_user_id=actor_user_id,
+			actor_name=actor_name or "system",
+			new_dataset_id=uuid4(),
+			new_artifact_id=uuid4(),
 			sources=sources,
 			active_metadata=active_metadata,
+			contains_pii=contains_pii,
+			data_classification=strictest_cls if strictest_rank >= 0 else DataClassification.INTERNAL,
 		)
 
+	def execute_prepared_combine(self, prep: PreparedCombineContext) -> CombineMappedResult:
+		"""Phase 2 (no open DB session): Run bounded DuckDB union + deduplication + storage upload."""
+		if self.materializer is None:
+			raise RuntimeError("ILabelFeedbackMaterializer chưa được cấu hình để gộp tập dữ liệu.")
+		return self.materializer.combine_mapped_artifacts(
+			new_dataset_id=prep.new_dataset_id,
+			new_artifact_id=prep.new_artifact_id,
+			sources=prep.sources,
+			active_metadata=prep.active_metadata,
+		)
+
+	def finalize_combine(
+		self,
+		prep: PreparedCombineContext,
+		combined: CombineMappedResult,
+	) -> Tuple[Dataset, DatasetArtifact]:
+		"""Phase 3 (short DB session): Persist combined Dataset + MAPPED DatasetArtifact."""
 		now = datetime.now(timezone.utc)
 		source_meta = {
 			"source_type": "COMBINED",
-			"source_dataset_ids": [str(s.dataset_id) for s in sources],
-			"source_artifact_ids": [str(s.artifact_id) for s in sources],
-			"source_dataset_names": [s.dataset_name for s in sources],
+			"source_dataset_ids": [str(s.dataset_id) for s in prep.sources],
+			"source_artifact_ids": [str(s.artifact_id) for s in prep.sources],
+			"source_dataset_names": [s.dataset_name for s in prep.sources],
 		}
 		new_dataset = Dataset(
-			dataset_id=new_dataset_id,
-			project_id=project_id,
-			user_id=actor_user_id,
-			dataset_name=clean_name,
-			display_name=(display_name.strip() if display_name and display_name.strip() else clean_name),
-			description=description.strip() if description and description.strip() else None,
-			contains_pii=False,
+			dataset_id=prep.new_dataset_id,
+			project_id=prep.project_id,
+			user_id=prep.actor_user_id,
+			dataset_name=prep.clean_name,
+			display_name=prep.display_name,
+			description=prep.description,
+			contains_pii=prep.contains_pii,
+			data_classification=prep.data_classification,
 			dataset_purpose=DatasetPurpose.TRAINING,
 			training_readiness=TrainingReadiness.READY,
 			source_metadata=source_meta,
@@ -866,8 +934,8 @@ class LabelFeedbackSyncService:
 			updated_at=now,
 		)
 		new_artifact = DatasetArtifact(
-			artifact_id=new_artifact_id,
-			dataset_id=new_dataset_id,
+			artifact_id=prep.new_artifact_id,
+			dataset_id=prep.new_dataset_id,
 			parent_artifact_id=None,
 			pipeline_stage=PipelineStage.MAPPED,
 			change_type="COMBINED_DATASETS",
@@ -879,7 +947,7 @@ class LabelFeedbackSyncService:
 			column_count=combined.column_count,
 			validation_status=combined.validation_status,
 			validation_report=combined.validation_report,
-			created_by=actor_name or "system",
+			created_by=prep.actor_name,
 			created_at=now,
 		)
 
@@ -888,16 +956,42 @@ class LabelFeedbackSyncService:
 			saved_art = self.artifact_repo.save(new_artifact)
 		except Exception:
 			try:
-				self.file_storage.delete(f"datasets/{new_dataset_id}")
+				self.file_storage.delete(f"datasets/{prep.new_dataset_id}")
 			except Exception:
 				pass
 			raise
 
 		return saved_ds, saved_art
 
+	def combine_datasets(
+		self,
+		project_id: UUID,
+		dataset_ids: Sequence[UUID],
+		dataset_name: str,
+		actor_user_id: UUID,
+		actor_name: str = "system",
+		display_name: Optional[str] = None,
+		description: Optional[str] = None,
+	) -> Tuple[Dataset, DatasetArtifact]:
+		"""Combine >= 2 ACTIVE READY datasets (at MAPPED stage) into a new TRAINING READY dataset."""
+		if self.materializer is None:
+			raise RuntimeError("ILabelFeedbackMaterializer chưa được cấu hình để gộp tập dữ liệu.")
+		prep = self.prepare_combine(
+			project_id=project_id,
+			dataset_ids=dataset_ids,
+			dataset_name=dataset_name,
+			actor_user_id=actor_user_id,
+			actor_name=actor_name,
+			display_name=display_name,
+			description=description,
+		)
+		combined = self.execute_prepared_combine(prep)
+		return self.finalize_combine(prep, combined)
+
 
 __all__ = [
 	"LabelFeedbackSyncService",
 	"NON_RETRYABLE_FEEDBACK_ERRORS",
+	"PreparedCombineContext",
 	"PreparedFeedbackSyncContext",
 ]

@@ -484,3 +484,138 @@ def test_duckdb_combine_ready_datasets_dedups_by_event_id_preferring_verified(tm
 			assert lbl_shared == 0
 
 	engine.dispose()
+
+
+def test_materializer_epoch_timestamp_varchar_maturity_and_fallback_validation(tmp_path: Path):
+	"""ISS-072 / INV-010 / C4: EPOCH_SECONDS outputs VARCHAR '%Y-%m-%d %H:%M:%S', maturity_days>0 emits next_maturity_at,
+	dataset_fallback_only fails fast on unmappable labels, and combine preserves raw column_mapping/PII & breaks ties by artifact_created_at."""
+	import pytest
+	from usfds_core.domain.entities.enums import DataClassification
+	from usfds_core.services.feedback.ports import CombineSourceSpec, FeedbackColumnContext
+
+	storage = LocalFileStorage(tmp_path / "storage")
+	mat = DuckDBLabelFeedbackMaterializer(storage)
+	now = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+	recent_epoch = int((now - timedelta(days=1)).timestamp())
+
+	raw_rel = "datasets/ds-epoch/raw/raw.csv"
+	raw_path = tmp_path / "storage" / raw_rel
+	raw_path.parent.mkdir(parents=True, exist_ok=True)
+	raw_path.write_text(
+		"tx_id,acct,ts_epoch,amt,bad_lbl\n"
+		f"E1,U1,{recent_epoch},100.0,0\n"
+		f"E2,U2,{recent_epoch - 86400 * 10},200.0,1\n"
+		f"E3,U3,{recent_epoch},300.0,invalid_label\n",
+		encoding="utf-8",
+	)
+	pred_rel = "datasets/proj/inferences/pred.parquet"
+	_write_predictions_parquet(
+		tmp_path / "storage" / pred_rel,
+		[("E1", "ALLOW", 0, 0.1), ("E2", "ALLOW", 0, 0.2), ("E3", "ALLOW", 0, 0.3)],
+	)
+
+	col_ctx = FeedbackColumnContext(
+		event_id_column="tx_id",
+		user_id_column="acct",
+		time_column="ts_epoch",
+		amount_column="amt",
+		time_format="epoch_s",
+		fallback_label_column="bad_lbl",
+	)
+	# 1. dataset_fallback_only MUST fail fast on 'invalid_label'
+	with pytest.raises(ValueError, match="không hợp lệ"):
+		mat.materialize_feedback_mapped(
+			dataset_id=uuid4(),
+			planned_artifact_id=uuid4(),
+			raw_path=raw_rel,
+			predictions_path=pred_rel,
+			detection_job_id=uuid4(),
+			detection_completed_at=now - timedelta(days=1),
+			cases=[],
+			column_ctx=col_ctx,
+			policy_config=FeedbackPolicyConfig(unflagged_policy="dataset_fallback_only"),
+			now=now,
+		)
+
+	# 2. assume_legit_after_maturity with maturity_days=7 -> E2 matured (0), E1 & E3 unmatured (next_maturity_at != None), timestamp is VARCHAR
+	res = mat.materialize_feedback_mapped(
+		dataset_id=uuid4(),
+		planned_artifact_id=uuid4(),
+		raw_path=raw_rel,
+		predictions_path=pred_rel,
+		detection_job_id=uuid4(),
+		detection_completed_at=now - timedelta(days=1),
+		cases=[],
+		column_ctx=col_ctx,
+		policy_config=FeedbackPolicyConfig(unflagged_policy="assume_legit_after_maturity", unflagged_params={"maturity_days": 7}),
+		now=now,
+	)
+	assert res.stats.allow_matured_count == 1
+	assert res.stats.allow_unmatured_count == 2
+	assert res.next_maturity_at is not None
+	with storage.open_local_path(res.storage_path) as mp:
+		c_chk = duckdb.connect(":memory:")
+		try:
+			desc = dict((r[0], r[1]) for r in c_chk.execute(f"DESCRIBE SELECT * FROM read_parquet('{mp.as_posix()}')").fetchall())
+			assert "VARCHAR" in desc["timestamp"].upper()
+		finally:
+			c_chk.close()
+	assert res.validation_report["column_mapping"]["tx_id"] == "event_id"
+
+	# 3. Combine breaks same-priority ties by artifact_created_at DESC and preserves raw column_mapping
+	engine = create_sqlite_engine(tmp_path / "combine_tie.db")
+	init_db(engine)
+	factory = create_session_factory(engine)
+	with factory() as session:
+		seed_system_metadata(session)
+		uid, pid = uuid4(), uuid4()
+		ds1, ds2 = uuid4(), uuid4()
+		a1, a2 = uuid4(), uuid4()
+		SqlUserRepository(session).save(User(user_id=uid, username="c_tie", email="ctie@usfds.local", full_name="C", password_hash="h"))
+		SqliteProjectRepository(session).save(Project(project_id=pid, user_id=uid, project_name="Combine Tie Proj"))
+
+		p1 = f"datasets/{ds1}/mapped/{a1}/mapped.parquet"
+		p2 = f"datasets/{ds2}/mapped/{a2}/mapped.parquet"
+		for rel, lbl, ts_type in [(p1, 1, "TIMESTAMP"), (p2, 0, "VARCHAR")]:
+			abs_p = tmp_path / "storage" / rel
+			abs_p.parent.mkdir(parents=True, exist_ok=True)
+			c_w = duckdb.connect(":memory:")
+			try:
+				if ts_type == "TIMESTAMP":
+					c_w.execute(f"COPY (SELECT 'EV-TIE' AS event_id, 'U1' AS user_id, TIMESTAMP '2026-12-01 00:00:00' AS timestamp, 10.0 AS amount, {lbl}::INTEGER AS label) TO '{abs_p.as_posix()}' (FORMAT PARQUET)")
+				else:
+					c_w.execute(f"COPY (SELECT 'EV-TIE' AS event_id, 'U1' AS user_id, '2026-12-01 00:00:00' AS timestamp, 10.0 AS amount, {lbl}::INTEGER AS label) TO '{abs_p.as_posix()}' (FORMAT PARQUET)")
+			finally:
+				c_w.close()
+
+		# ds1 is first in list (older created_at), ds2 is newer (should win despite same priority)
+		ds_repo = SqliteDatasetRepository(session)
+		art_repo = SqliteDatasetArtifactRepository(session)
+		ds_repo.save(Dataset(dataset_id=ds1, project_id=pid, user_id=uid, dataset_name="older_ds", contains_pii=True, data_classification=DataClassification.CONFIDENTIAL))
+		ds_repo.save(Dataset(dataset_id=ds2, project_id=pid, user_id=uid, dataset_name="newer_ds", contains_pii=False, data_classification=DataClassification.INTERNAL))
+		art_repo.save(DatasetArtifact(
+			artifact_id=a1, dataset_id=ds1, pipeline_stage=PipelineStage.MAPPED, storage_path=p1, output_paths={"mapped": p1},
+			validation_status=ValidationStatus.PASSED, validation_report={"column_mapping": {"tx_id": "event_id", "amt": "amount"}, "retained_columns": ["event_id", "user_id", "timestamp", "amount", "label"]},
+			created_at=now - timedelta(days=2),
+		))
+		art_repo.save(DatasetArtifact(
+			artifact_id=a2, dataset_id=ds2, pipeline_stage=PipelineStage.MAPPED, storage_path=p2, output_paths={"mapped": p2},
+			validation_status=ValidationStatus.PASSED, validation_report={"column_mapping": {"event_id": "event_id"}, "retained_columns": ["event_id", "user_id", "timestamp", "amount", "label"]},
+			created_at=now - timedelta(days=1),
+		))
+		session.commit()
+
+		svc = _build_sync_service(session, storage)
+		# Pass ds2 first, ds1 second -> older ds1 is at index 1, newer ds2 is at index 0; artifact_created_at DESC picks ds2 (label=0)!
+		c_ds, c_art = svc.combine_datasets(project_id=pid, dataset_ids=[ds2, ds1], dataset_name="tie_out", actor_user_id=uid)
+		assert c_ds.contains_pii is True
+		assert c_ds.data_classification == DataClassification.CONFIDENTIAL
+		assert c_art.validation_report["column_mapping"]["tx_id"] == "event_id"
+		with storage.open_local_path(c_art.output_paths["mapped"]) as outp:
+			c_r = duckdb.connect(":memory:")
+			try:
+				row = c_r.execute(f"SELECT label, timestamp FROM read_parquet('{outp.as_posix()}') WHERE event_id = 'EV-TIE'").fetchone()
+				assert row == (0, "2026-12-01 00:00:00")
+			finally:
+				c_r.close()
+	engine.dispose()

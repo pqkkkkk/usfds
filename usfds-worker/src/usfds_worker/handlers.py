@@ -899,10 +899,10 @@ def handle_label_feedback_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict
 
 
 def handle_dataset_combine(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
-	"""Execute Combine Datasets job on QUEUE_DATA_PIPELINE."""
+	"""Execute Combine Datasets job on QUEUE_DATA_PIPELINE with 3-phase DB hygiene (INV-008)."""
 	with ctx.session_factory() as session:
 		svc = _build_feedback_sync_service(session, ctx)
-		new_ds, new_art = svc.combine_datasets(
+		prep = svc.prepare_combine(
 			project_id=UUID(str(data["project_id"])),
 			dataset_ids=[UUID(str(x)) for x in data["dataset_ids"]],
 			dataset_name=str(data["dataset_name"]),
@@ -911,6 +911,15 @@ def handle_dataset_combine(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str
 			display_name=data.get("display_name"),
 			description=data.get("description"),
 		)
+	combined = DuckDBLabelFeedbackMaterializer(ctx.storage).combine_mapped_artifacts(
+		new_dataset_id=prep.new_dataset_id,
+		new_artifact_id=prep.new_artifact_id,
+		sources=prep.sources,
+		active_metadata=prep.active_metadata,
+	)
+	with ctx.session_factory() as session:
+		svc = _build_feedback_sync_service(session, ctx)
+		new_ds, new_art = svc.finalize_combine(prep, combined)
 		session.commit()
 		return {
 			"dataset_id": str(new_ds.dataset_id),

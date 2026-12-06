@@ -487,6 +487,9 @@ describe('Label Feedback UI integration', () => {
 					data: { items: baseDatasets(), nextCursor: null },
 				})
 			),
+			http.get(`${API}/v1/datasets/ingestion-runs`, () =>
+				HttpResponse.json({ success: true, data: [] })
+			),
 			http.get(`${API}/v1/datasets/:datasetId`, ({ params }) => {
 				const id = String(params.datasetId);
 				const ds = baseDatasets().find((d) => d.dataset_id === id) ?? baseDatasets()[2];

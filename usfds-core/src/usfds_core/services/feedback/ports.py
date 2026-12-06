@@ -54,6 +54,7 @@ class CombineSourceSpec:
 	mapped_path: str
 	retained_columns: List[str]
 	validation_report: Dict[str, Any] = field(default_factory=dict)
+	artifact_created_at: Optional[datetime] = None
 
 
 @dataclass(frozen=True)

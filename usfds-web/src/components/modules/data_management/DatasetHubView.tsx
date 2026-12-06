@@ -24,6 +24,15 @@ import { useProject } from '../../../hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
 import type { CombineDatasetsRequest, DatasetDetailResponse, DatasetResponse } from '../../../types/dataset';
 
+const FEEDBACK_JOB_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Đang chờ',
+  RUNNING: 'Đang đồng bộ',
+  COMPLETED: 'Hoàn tất',
+  SKIPPED: 'Không đổi',
+  FAILED: 'Thất bại',
+  CANCELLED: 'Đã hủy',
+};
+
 export const DatasetHubView = () => {
   const navigate = useNavigate();
   const { currentProject, currentProjectId } = useProject();
@@ -419,7 +428,7 @@ export const DatasetHubView = () => {
                               ) : null}
                               {dataset.latest_feedback_job && (
                                 <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-dark-800 text-slate-300 border border-dark-700">
-                                  Feedback: {dataset.latest_feedback_job.status}
+                                  Phản hồi: {FEEDBACK_JOB_STATUS_LABELS[dataset.latest_feedback_job.status] || dataset.latest_feedback_job.status}
                                 </span>
                               )}
                               {dataset.status === 'ARCHIVED' && (

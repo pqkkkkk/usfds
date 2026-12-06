@@ -138,7 +138,7 @@ export function CombineDatasetsModal({
 								<li key={ds.dataset_id} className="flex items-center justify-between gap-2 text-slate-200">
 									<span className="font-mono truncate">{ds.dataset_name}</span>
 									<span className="text-[10px] font-mono text-slate-400 shrink-0">
-										{ds.dataset_purpose || 'TRAINING'} · {ds.training_readiness || 'READY'}
+										{(ds.dataset_purpose || 'TRAINING') === 'INFERENCE' ? 'Inference' : 'Huấn luyện'} · {(ds.training_readiness || 'READY') === 'READY' ? 'Sẵn sàng' : 'Chờ nhãn'}
 									</span>
 								</li>
 							))}

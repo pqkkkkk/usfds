@@ -20,9 +20,11 @@ from usfds_core.domain.entities.auth import AuthenticationError, PermissionDenie
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
 from usfds_core.domain.entities.enums import (
 	DataClassification,
+	DatasetPurpose,
 	DataSourceType,
 	IngestionRunStatus,
 	ProjectStatus,
+	TrainingReadiness,
 	WatermarkType,
 )
 from usfds_core.domain.entities.ingestion import (
@@ -220,6 +222,8 @@ class SourceIngestionService:
 		self.registry.resolve(ctype)
 		if not str(name or "").strip():
 			raise ValueError("Tên kết nối không được để trống.")
+		if project_id is not None and self.project_repo.get_by_id(project_id) is None:
+			raise LookupError(f"Project '{project_id}' not found.")
 		conn = DataSourceConnection(
 			name=name.strip(),
 			connector_type=ctype,
@@ -288,6 +292,8 @@ class SourceIngestionService:
 		name_filter: Optional[str] = None,
 	) -> List[SourceResourceInfo]:
 		conn = self._applicable_connection(connection_id, project_id)
+		if project_id is not None and not conn.is_active:
+			raise ValueError("Kết nối nguồn dữ liệu đang bị vô hiệu hóa.")
 		connector, config, secret = self._connector_args(conn)
 		self._release()
 		return connector.list_resources(config, secret, name_filter)
@@ -300,6 +306,8 @@ class SourceIngestionService:
 		limit: int = 20,
 	) -> SourcePreviewResult:
 		conn = self._applicable_connection(connection_id, project_id)
+		if project_id is not None and not conn.is_active:
+			raise ValueError("Kết nối nguồn dữ liệu đang bị vô hiệu hóa.")
 		connector, config, secret = self._connector_args(conn)
 		self._release()
 		return connector.preview(config, secret, spec, limit=max(1, min(int(limit), MAX_PREVIEW_ROWS)))
@@ -365,16 +373,27 @@ class SourceIngestionService:
 			raise LookupError(f"IngestionSchedule '{schedule_id}' not found.")
 		return schedule
 
-	def list_schedules(self, project_id: UUID) -> List[IngestionSchedule]:
-		return self.schedule_repo.list_by_project(project_id)
+	def list_schedules(self, project_id: UUID, owner_id: Optional[UUID] = None) -> List[IngestionSchedule]:
+		return self.schedule_repo.list_by_project(project_id, owner_id=owner_id)
 
 	def update_schedule(self, schedule_id: UUID, project_id: UUID, **changes: Any) -> IngestionSchedule:
 		"""Update `name`, `resource_spec`, `options`, `interval_minutes`, `is_enabled`, `watermark_column`."""
+		self._require_active_project(project_id)
 		schedule = self.get_schedule(schedule_id, project_id)
 		allowed = {"name", "resource_spec", "options", "interval_minutes", "is_enabled", "watermark_column"}
 		unknown = set(changes) - allowed
 		if unknown:
 			raise ValueError(f"Trường không được phép cập nhật: {sorted(unknown)}")
+		if (
+			("resource_spec" in changes and changes["resource_spec"] is not None and changes["resource_spec"] != schedule.resource_spec)
+			or ("watermark_column" in changes and changes["watermark_column"] is not None and changes["watermark_column"] != schedule.watermark_column)
+		):
+			if self.run_repo.has_live_run_for_schedule(schedule.schedule_id, self._stale_before(self.clock())):
+				raise ResourceConflictError("Không thể thay đổi bảng nguồn hoặc cột watermark khi lịch đang có lượt nạp chưa hoàn tất.")
+		if changes.get("watermark_column") is not None:
+			conn = self.connection_repo.get_by_id(schedule.connection_id)
+			if conn is not None:
+				self._validate_watermark(conn, changes["watermark_column"], schedule.watermark_type)
 		if changes.get("interval_minutes") is not None:
 			schedule.interval_minutes = self._validate_interval(changes["interval_minutes"])
 		if changes.get("is_enabled") is not None:
@@ -599,11 +618,12 @@ class SourceIngestionService:
 		return None
 
 	def _dataset_name(self, run: IngestionRun, default_base: str) -> str:
-		base = str(run.options.get("dataset_name") or run.options.get("schedule_name") or default_base)
+		base = (str(run.options.get("dataset_name") or run.options.get("schedule_name") or default_base).strip() or default_base)[:75]
 		return f"{base}_{run.created_at:%Y%m%dT%H%M%S}_{str(run.run_id)[:8]}"
 
 	def _import_run(self, run: IngestionRun, staged_path: str, default_base: str, auto_detect: bool) -> IngestionRun:
 		options = run.options
+		is_auto_detect = bool(options.get("auto_detect"))
 		classification = None
 		if options.get("data_classification"):
 			try:
@@ -622,6 +642,9 @@ class SourceIngestionService:
 				data_classification=classification,
 				user_name=str(options.get("user_name") or "ingestion"),
 				max_file_size=self._policy().max_file_size_bytes,
+				dataset_purpose=DatasetPurpose.INFERENCE if is_auto_detect else DatasetPurpose.TRAINING,
+				training_readiness=TrainingReadiness.PENDING_LABELS if is_auto_detect else TrainingReadiness.READY,
+				allow_lock_schema=not is_auto_detect,
 			)
 		except Exception as exc:
 			if self.rollback is not None:  # drop half-applied project RAW-schema lock before recording the failure
@@ -740,8 +763,7 @@ class SourceIngestionService:
 		scope_list = list(dict.fromkeys(scopes or ["ingest:push"]))
 		if "ingest:push" not in scope_list or any(s not in API_KEY_SCOPES for s in scope_list):
 			raise ValueError(f"scopes phải chứa 'ingest:push' và chỉ thuộc {list(API_KEY_SCOPES)}.")
-		if self.project_repo.get_by_id(project_id) is None:
-			raise LookupError(f"Project '{project_id}' not found.")
+		self._require_active_project(project_id)
 		raw = API_KEY_PREFIX + secrets.token_urlsafe(32)
 		key = IngestionApiKey(
 			project_id=project_id,

@@ -107,7 +107,7 @@ class PullRequest(BaseModel):
 	project_id: UUID
 	connection_id: UUID
 	resource_spec: Dict[str, Any]
-	dataset_name: Optional[str] = Field(default=None, max_length=200)
+	dataset_name: Optional[str] = Field(default=None, max_length=75)
 	display_name: Optional[str] = None
 	description: Optional[str] = None
 	contains_pii: bool = False
@@ -210,7 +210,7 @@ class CreateScheduleRequest(BaseModel):
 	watermark_column: Optional[str] = None
 	interval_minutes: Optional[int] = Field(default=None, ge=1, description="Defaults to ingestion.policy.default_interval_minutes")
 	is_enabled: bool = True
-	dataset_name: Optional[str] = Field(default=None, max_length=200)
+	dataset_name: Optional[str] = Field(default=None, max_length=75)
 	contains_pii: bool = False
 	data_classification: Optional[str] = None
 	auto_detect: bool = False

@@ -281,3 +281,162 @@ def test_inference_upload_auto_registers_inference_dataset_and_guards_fe_trainin
 	assert reloaded_train is not None
 	assert reloaded_train.dataset_purpose == DatasetPurpose.TRAINING
 	assert reloaded_train.training_readiness == TrainingReadiness.READY
+
+
+def test_skipped_identical_sync_preserves_manual_promote_ready_and_maturity(tmp_path: Path):
+	"""ISS-072: When a dataset was manually promoted to READY and an unrelated case triggers a SKIPPED identical sync, READY is preserved."""
+	from datetime import datetime, timezone
+	from usfds_core.domain.entities.detection import DetectionJob
+	from usfds_core.domain.entities.enums import FeedbackJobStatus, FeedbackTriggerSource
+	from usfds_core.domain.entities.feedback import FeedbackPolicyConfig, LabelFeedbackJob, SystemConfig
+	from usfds_core.domain.exceptions import ResourceConflictError
+	from usfds_core.repositories.base_case_repo import IAuditRepository, ICaseRepository
+	from usfds_core.repositories.base_feedback_repo import ILabelFeedbackJobRepository, ISystemConfigRepository
+	from usfds_core.repositories.in_memory_repos import (
+		InMemoryDatasetArtifactRepository,
+		InMemoryDatasetRepository,
+		InMemoryDetectionJobRepository,
+		InMemoryProjectRepository,
+	)
+	from usfds_core.services.feedback import LabelFeedbackConfigService, LabelFeedbackSyncService
+	from usfds_core.services.feedback.policies import FeedbackStats
+	from usfds_core.services.feedback.ports import ILabelFeedbackMaterializer, MaterializedFeedbackResult
+
+	class _MemCaseRepo(ICaseRepository):
+		def save(self, case, expected_version=None):
+			return case
+		def get_by_id(self, case_id):
+			return None
+		def get_by_event(self, project_id, event_id):
+			return None
+		def list_by_project(self, project_id):
+			return []
+
+	class _MemAuditRepo(IAuditRepository):
+		def __init__(self) -> None:
+			self.logs = []
+		def append(self, log) -> None:
+			self.logs.append(log)
+		def list_for_entity(self, project_id, entity_type, entity_id):
+			return list(self.logs)
+
+	class _MemSysConfigRepo(ISystemConfigRepository):
+		def __init__(self) -> None:
+			self.items: dict[str, SystemConfig] = {}
+		def get_by_key(self, config_key: str):
+			return self.items.get(config_key)
+		def save(self, config: SystemConfig) -> SystemConfig:
+			self.items[config.config_key] = config
+			return config
+		def list_by_category(self, category: str):
+			return [c for c in self.items.values() if c.category == category]
+
+	class _MemFeedbackJobRepo(ILabelFeedbackJobRepository):
+		def __init__(self) -> None:
+			self.jobs: list[LabelFeedbackJob] = []
+		def save(self, job: LabelFeedbackJob) -> LabelFeedbackJob:
+			for idx, existing in enumerate(self.jobs):
+				if existing.job_id == job.job_id:
+					self.jobs[idx] = job
+					return job
+			self.jobs.append(job)
+			return job
+		def create_active_job(self, job: LabelFeedbackJob) -> LabelFeedbackJob:
+			if self.get_active_by_dataset(job.dataset_id) is not None:
+				raise ResourceConflictError("active job exists")
+			return self.save(job)
+		def get_by_id(self, job_id):
+			return next((j for j in self.jobs if j.job_id == job_id), None)
+		def get_active_by_dataset(self, dataset_id):
+			return next((j for j in self.jobs if j.dataset_id == dataset_id and j.status in {FeedbackJobStatus.PENDING, FeedbackJobStatus.RUNNING}), None)
+		def get_latest_by_dataset(self, dataset_id):
+			rows = [j for j in self.jobs if j.dataset_id == dataset_id]
+			return rows[-1] if rows else None
+		def get_latest_completed_by_dataset(self, dataset_id):
+			rows = [j for j in self.jobs if j.dataset_id == dataset_id and j.status == FeedbackJobStatus.COMPLETED]
+			return rows[-1] if rows else None
+		def list_by_dataset(self, dataset_id, limit: int = 20):
+			return [j for j in self.jobs if j.dataset_id == dataset_id][-limit:]
+		def list_latest_by_datasets(self, dataset_ids):
+			return {ds_id: self.get_latest_by_dataset(ds_id) for ds_id in dataset_ids if self.get_latest_by_dataset(ds_id)}
+		def compute_dataset_watermarks(self, datasets, policy_updated_at):
+			return {}
+
+	storage = _LocalTestStorage(tmp_path / "storage")
+	proj_repo = InMemoryProjectRepository()
+	ds_repo = InMemoryDatasetRepository()
+	art_repo = InMemoryDatasetArtifactRepository()
+	fb_repo = _MemFeedbackJobRepo()
+	det_repo = InMemoryDetectionJobRepository()
+	case_repo = _MemCaseRepo()
+	audit_repo = _MemAuditRepo()
+	cfg_svc = LabelFeedbackConfigService(_MemSysConfigRepo())
+	cfg_svc.update_config(
+		FeedbackPolicyConfig(readiness_policy="strict_all_resolved").to_dict(),
+		updated_by="admin",
+	)
+
+	uid, pid, ds_id = uuid4(), uuid4(), uuid4()
+	proj_repo.save(Project(project_id=pid, user_id=uid, project_name="Manual Promote Keep"))
+	ds_repo.save(Dataset(dataset_id=ds_id, project_id=pid, user_id=uid, dataset_name="inf_keep", dataset_purpose=DatasetPurpose.INFERENCE, training_readiness=TrainingReadiness.PENDING_LABELS))
+	raw_rel = f"datasets/{ds_id}/raw/raw.csv"
+	storage.save_bytes(raw_rel, b"event_id,user_id,timestamp,amount\nE1,U1,2026-12-01 00:00:00,100\n")
+	raw_art = art_repo.save(DatasetArtifact(dataset_id=ds_id, pipeline_stage=PipelineStage.RAW, storage_path=raw_rel, output_paths={"raw": raw_rel}, schema_snapshot={"event_id": "string", "user_id": "string", "timestamp": "string", "amount": "float"}))
+	prev_mapped_rel = f"datasets/{ds_id}/mapped/prev/mapped.parquet"
+	storage.save_bytes(prev_mapped_rel, b"parquet-stub")
+	prev_mapped = art_repo.save(DatasetArtifact(
+		dataset_id=ds_id, parent_artifact_id=raw_art.artifact_id, pipeline_stage=PipelineStage.MAPPED,
+		storage_path=prev_mapped_rel, output_paths={"mapped": prev_mapped_rel}, row_count=30,
+		validation_status=ValidationStatus.PASSED,
+		validation_report={"feedback_summary": {"has_completed_detection_job": True, "total_raw_rows": 30, "open_case_count": 1, "total_labeled_rows": 25, "positive_count": 2, "negative_count": 23}},
+	))
+	pred_rel = f"datasets/{pid}/inferences/p.parquet"
+	storage.save_bytes(pred_rel, b"pred-stub")
+	det_repo.save(DetectionJob(project_id=pid, user_id=uid, target_artifact_id=raw_art.artifact_id, status=DetectionJobStatus.COMPLETED, output_path=pred_rel))
+	maturity_dt = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+	fb_repo.save(LabelFeedbackJob(
+		project_id=pid, dataset_id=ds_id, trigger_source=FeedbackTriggerSource.AUTO_POLLER,
+		status=FeedbackJobStatus.COMPLETED, source_watermark="wm-1", result_artifact_id=prev_mapped.artifact_id,
+		label_fingerprint="fp-same", next_maturity_at=maturity_dt,
+	))
+
+	class _SkipMaterializer(ILabelFeedbackMaterializer):
+		def materialize_feedback_mapped(self, **_kwargs):
+			return MaterializedFeedbackResult(
+				skipped_identical=True,
+				label_fingerprint="fp-same",
+				stats=FeedbackStats(
+					has_completed_detection_job=True,
+					validation_status=ValidationStatus.PASSED,
+					total_raw_rows=30,
+					verified_fraud_count=2,
+					verified_legit_count=3,
+					open_case_count=1,
+					flagged_unsent_count=0,
+					allow_matured_count=20,
+					allow_unmatured_count=4,
+					fallback_labeled_count=0,
+					total_labeled_rows=25,
+					positive_count=2,
+					negative_count=23,
+				),
+				next_maturity_at=maturity_dt,
+			)
+
+		def combine_mapped_artifacts(self, **_kwargs):
+			raise NotImplementedError
+
+	svc = LabelFeedbackSyncService(
+		dataset_repo=ds_repo, artifact_repo=art_repo, feedback_job_repo=fb_repo,
+		config_service=cfg_svc, file_storage=storage, materializer=_SkipMaterializer(),
+		detection_job_repo=det_repo, case_repo=case_repo, audit_repo=audit_repo, project_repo=proj_repo,
+	)
+
+	promoted_ds, promote_job = svc.promote_readiness(ds_id, pid, reason="Sufficient verified samples for retraining", actor_name="ds")
+	assert promoted_ds.training_readiness == TrainingReadiness.READY
+	assert promote_job.next_maturity_at == maturity_dt
+
+	resync_job = svc.create_sync_job(ds_id, pid, trigger_source=FeedbackTriggerSource.AUTO_POLLER, source_watermark="wm-2")
+	done = svc.execute_job(resync_job.job_id)
+	assert done is not None and done.status == FeedbackJobStatus.SKIPPED
+	assert ds_repo.get_by_id(ds_id).training_readiness == TrainingReadiness.READY

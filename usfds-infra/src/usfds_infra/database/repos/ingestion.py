@@ -152,12 +152,11 @@ class SqlIngestionScheduleRepository(IIngestionScheduleRepository):
 		row = self.session.get(IngestionScheduleModel, str(schedule_id))
 		return self._to_entity(row) if row is not None else None
 
-	def list_by_project(self, project_id: UUID) -> List[IngestionSchedule]:
-		stmt = (
-			select(IngestionScheduleModel)
-			.where(IngestionScheduleModel.project_id == str(project_id))
-			.order_by(IngestionScheduleModel.name, IngestionScheduleModel.schedule_id)
-		)
+	def list_by_project(self, project_id: UUID, owner_id: Optional[UUID] = None) -> List[IngestionSchedule]:
+		stmt = select(IngestionScheduleModel).where(IngestionScheduleModel.project_id == str(project_id))
+		if owner_id is not None:
+			stmt = stmt.where(IngestionScheduleModel.user_id == str(owner_id))
+		stmt = stmt.order_by(IngestionScheduleModel.name, IngestionScheduleModel.schedule_id)
 		return [self._to_entity(r) for r in self.session.execute(stmt).scalars().all()]
 
 	def count_enabled_by_connection(self, connection_id: UUID) -> int:

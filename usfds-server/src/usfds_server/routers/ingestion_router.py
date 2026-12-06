@@ -243,74 +243,75 @@ async def push_dataset(
 	await run_in_threadpool(db.commit)  # end the auth read transaction: never hold it while the body streams (INV-008)
 	form = None
 	upload: Optional[UploadFile] = None
-	if content_type == "multipart/form-data":
-		if not (declared and declared.isdigit()):  # Starlette spools multipart parts to disk with no total cap
-			raise HTTPException(status_code=status.HTTP_411_LENGTH_REQUIRED, detail="Multipart bắt buộc có Content-Length.")
-		header_project = headers.get("x-project-id")
-		if header_project:
-			try:
-				await run_in_threadpool(ctx.authorize, UUID(header_project), _truthy(headers.get("x-auto-detect")))
-			except ValueError:
-				pass  # malformed header: handled below after form parsing
-			await run_in_threadpool(db.commit)  # `last_used_at` flush must not stay open during parsing
-		form = await request.form()
-		candidate = form.get("file")
-		if not isinstance(candidate, UploadFile):
-			raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Thiếu trường multipart 'file'.")
-		upload = candidate
-
-	def param(name: str, header: str) -> Optional[str]:
-		if form is not None and form.get(name) is not None and not isinstance(form.get(name), UploadFile):
-			return str(form.get(name))
-		return headers.get(header)
-
-	raw_project = param("project_id", "x-project-id")
-	try:
-		project_id = UUID(str(raw_project))
-	except ValueError:
-		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="project_id (hoặc X-Project-Id) không hợp lệ.")
-	auto_detect = _truthy(param("auto_detect", "x-auto-detect"))
-	actor = await run_in_threadpool(ctx.authorize, project_id, auto_detect)
-
-	filename = Path((upload.filename if upload else headers.get("x-filename")) or "").name
-	if not filename:
-		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Thiếu tên tệp (filename hoặc X-Filename).")
-	ext = _resolve_extension(filename, upload.content_type if upload and upload.content_type else content_type)
-	if upload is not None and upload.size is not None and upload.size > cap:
-		raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=f"Tệp vượt quá giới hạn {cap} bytes.")
-
-	raw_threshold = param("score_threshold", "x-score-threshold")
-	try:
-		score_threshold = float(raw_threshold) if raw_threshold else None
-	except ValueError:
-		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="score_threshold không hợp lệ.")
-	options = {
-		"dataset_name": param("dataset_name", "x-dataset-name") or Path(filename).stem,
-		"display_name": param("display_name", "x-display-name"),
-		"description": param("description", "x-description"),
-		"contains_pii": _truthy(param("contains_pii", "x-contains-pii")),
-		"data_classification": param("data_classification", "x-data-classification"),
-		"auto_detect": auto_detect,
-		"model_version_id": param("model_version_id", "x-model-version-id"),
-		"use_rules": _truthy(param("use_rules", "x-use-rules"), default=True),
-		"score_threshold": score_threshold,
-		"user_name": actor.username,
-	}
-	idempotency_key = (headers.get("idempotency-key") or param("idempotency_key", "idempotency-key") or "").strip() or None
-	if idempotency_key and len(idempotency_key) > 128:
-		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Idempotency-Key tối đa 128 ký tự.")
-
-	if idempotency_key:
-		existing = await run_in_threadpool(ctx.service.run_repo.get_by_idempotency_key, project_id, idempotency_key)
-		if existing is not None:
-			response.status_code = status.HTTP_200_OK
-			return ApiResponse.ok(data=IngestionRunResponse.from_entity(existing), message="Idempotent replay: existing run returned")
-	await run_in_threadpool(db.commit)  # release the API-key row lock / pooled connection before the (slow) upload
-
-	staged_path = f"uploads/push_ingest/{project_id}/{uuid4()}/{Path(filename).stem}{ext}"
-	total = 0
 	tmp_path: Optional[Path] = None
 	try:
+		if content_type == "multipart/form-data":
+			if not (declared and declared.isdigit()):  # Starlette spools multipart parts to disk with no total cap
+				raise HTTPException(status_code=status.HTTP_411_LENGTH_REQUIRED, detail="Multipart bắt buộc có Content-Length.")
+			header_project = headers.get("x-project-id")
+			if header_project:
+				try:
+					await run_in_threadpool(ctx.authorize, UUID(header_project), _truthy(headers.get("x-auto-detect")))
+				except ValueError:
+					pass  # malformed header: handled below after form parsing
+				await run_in_threadpool(db.commit)  # `last_used_at` flush must not stay open during parsing
+			form = await request.form()
+			candidate = form.get("file")
+			if not isinstance(candidate, UploadFile):
+				raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Thiếu trường multipart 'file'.")
+			upload = candidate
+
+		def param(name: str, header: str) -> Optional[str]:
+			if form is not None and form.get(name) is not None and not isinstance(form.get(name), UploadFile):
+				return str(form.get(name))
+			return headers.get(header)
+
+		raw_project = param("project_id", "x-project-id")
+		try:
+			project_id = UUID(str(raw_project))
+		except ValueError:
+			raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="project_id (hoặc X-Project-Id) không hợp lệ.")
+		auto_detect = _truthy(param("auto_detect", "x-auto-detect"))
+		actor = await run_in_threadpool(ctx.authorize, project_id, auto_detect)
+
+		filename = Path((upload.filename if upload else headers.get("x-filename")) or "").name
+		if not filename:
+			raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Thiếu tên tệp (filename hoặc X-Filename).")
+		ext = _resolve_extension(filename, upload.content_type if upload and upload.content_type else content_type)
+		if upload is not None and upload.size is not None and upload.size > cap:
+			raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=f"Tệp vượt quá giới hạn {cap} bytes.")
+
+		raw_threshold = param("score_threshold", "x-score-threshold")
+		try:
+			score_threshold = float(raw_threshold) if raw_threshold else None
+		except ValueError:
+			raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="score_threshold không hợp lệ.")
+		options = {
+			"dataset_name": param("dataset_name", "x-dataset-name") or Path(filename).stem,
+			"display_name": param("display_name", "x-display-name"),
+			"description": param("description", "x-description"),
+			"contains_pii": _truthy(param("contains_pii", "x-contains-pii")),
+			"data_classification": param("data_classification", "x-data-classification"),
+			"auto_detect": auto_detect,
+			"model_version_id": param("model_version_id", "x-model-version-id"),
+			"use_rules": _truthy(param("use_rules", "x-use-rules"), default=True),
+			"score_threshold": score_threshold,
+			"user_name": actor.username,
+		}
+		idempotency_key = (headers.get("idempotency-key") or param("idempotency_key", "idempotency-key") or "").strip() or None
+		if idempotency_key and len(idempotency_key) > 128:
+			raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Idempotency-Key tối đa 128 ký tự.")
+
+		if idempotency_key:
+			existing = await run_in_threadpool(ctx.service.run_repo.get_by_idempotency_key, project_id, idempotency_key)
+			if existing is not None:
+				response.status_code = status.HTTP_200_OK
+				return ApiResponse.ok(data=IngestionRunResponse.from_entity(existing), message="Idempotent replay: existing run returned")
+		await run_in_threadpool(db.commit)  # release the API-key row lock / pooled connection before the (slow) upload
+
+		safe_stem = (Path(filename).stem or "push")[:120]
+		staged_path = f"uploads/push_ingest/{project_id}/{uuid4()}/{safe_stem}{ext}"
+		total = 0
 		with tempfile.NamedTemporaryFile(prefix="usfds-push-", suffix=ext, delete=False) as tmp:
 			tmp_path = Path(tmp.name)
 			if upload is not None:
@@ -363,9 +364,9 @@ def list_schedules(
 	authz: AuthzService = Depends(get_authz_service),
 	service: SourceIngestionService = Depends(get_source_ingestion_service),
 ) -> ApiResponse[List[IngestionScheduleResponse]]:
-	authz.require_project_scope(actor, "dataset:read", project_id)
+	owner_id = authz.resolve_project_list_owner(actor, "dataset:read", project_id)
 	return ApiResponse.ok(
-		data=[IngestionScheduleResponse.from_entity(s) for s in service.list_schedules(project_id)],
+		data=[IngestionScheduleResponse.from_entity(s) for s in service.list_schedules(project_id, owner_id=owner_id)],
 		message="Schedules retrieved",
 	)
 

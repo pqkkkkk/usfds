@@ -9,7 +9,7 @@ export const INGESTION_RUNS_POLL_INTERVAL_MS = 5000;
 const ACTIVE_RUN_STATUSES: readonly IngestionRunStatus[] = ['PENDING', 'RUNNING'];
 
 export function hasActiveIngestionRun(runs: readonly IngestionRun[] | undefined): boolean {
-	return Boolean(runs?.some((run) => ACTIVE_RUN_STATUSES.includes(run.status)));
+	return Array.isArray(runs) && runs.some((run) => ACTIVE_RUN_STATUSES.includes(run.status));
 }
 
 export interface UseIngestionRunsOptions {

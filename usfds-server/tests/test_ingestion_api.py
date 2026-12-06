@@ -51,8 +51,12 @@ def _create_sqlite_source(client, db_file: Path, **extra) -> dict:
 	return res.json()["data"]
 
 
-def _create_api_key(client, project_id: str, scopes=("ingest:push",)) -> str:
-	res = client.post(f"{DS}/ingestion-api-keys", json={"project_id": project_id, "name": "core-banking", "scopes": list(scopes)})
+def _create_api_key(client, project_id: str, scopes=("ingest:push",), headers=None) -> str:
+	res = client.post(
+		f"{DS}/ingestion-api-keys",
+		json={"project_id": project_id, "name": "core-banking", "scopes": list(scopes)},
+		headers=headers,
+	)
 	assert res.status_code == 201, res.text
 	key = res.json()["data"]["api_key"]
 	assert key.startswith("usfds_ing_")
@@ -525,3 +529,79 @@ def test_enqueue_failure_marks_run_failed_so_it_cannot_block_its_schedule(client
 	assert res.status_code == 503, res.text
 	runs = c.get(f"{DS}/ingestion-runs", params={"project_id": project_id}).json()["data"]
 	assert len(runs) == 1 and runs[0]["status"] == "FAILED" and "hàng đợi" in runs[0]["error_message"]
+
+
+def test_list_schedules_enforces_own_scope_and_auto_detect_push_registers_inference(server_settings, monkeypatch, tmp_path):
+	"""INV-003 + ISS-071: GrantScope.OWN user only sees own schedules; auto_detect=true push creates INFERENCE/PENDING_LABELS dataset."""
+	from fastapi.testclient import TestClient
+	from usfds_server.api import app
+
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+	monkeypatch.setattr(server_settings, "credentials_encryption_key", "unit-test-key-material-0123456789")
+	db_file = _make_source_db(tmp_path / "bank.db")
+
+	with TestClient(app) as c:
+		login = c.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+		admin = {"Authorization": f"Bearer {login.json()['data']['access_token']}"}
+		own_role_res = c.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "sched_own_reader",
+				"display_name": "Schedule Own Reader",
+				"scope": "PROJECT",
+				"grants": [
+					{"permission_code": "dataset:create", "grant_scope": "OWN"},
+					{"permission_code": "dataset:read", "grant_scope": "OWN"},
+					{"permission_code": "project:read", "grant_scope": "PROJECT"},
+				],
+			},
+			headers=admin,
+		)
+		assert own_role_res.status_code == 201, own_role_res.text
+		own_role_id = own_role_res.json()["data"]["role_id"]
+
+		pid = c.post("/api/v1/projects", json={"project_name": "OWN Sched Proj"}, headers=admin).json()["data"]["project_id"]
+		u1_id, u1_h = _create_user_and_login(c, admin, "ds_sched_1", "Pass1234!")
+		u2_id, u2_h = _create_user_and_login(c, admin, "ds_sched_2", "Pass1234!")
+		for uid in (u1_id, u2_id):
+			assert c.post(f"/api/v1/projects/{pid}/members", json={"user_id": uid, "role_id": own_role_id}, headers=admin).status_code == 201
+
+		cid = c.post(
+			SOURCES_URL,
+			json={"name": "src", "connector_type": "sql_database", "non_secret_config": {"dialect": "sqlite", "database": str(db_file), "allowed_tables": ["transactions"]}},
+			headers=admin,
+		).json()["data"]["connection_id"]
+
+		s1 = c.post(
+			f"{DS}/ingestion-schedules",
+			json={"project_id": pid, "connection_id": cid, "name": "sched-u1", "resource_spec": {"table": "transactions"}, "watermark_type": "TIMESTAMP", "watermark_column": "updated_at"},
+			headers=u1_h,
+		)
+		s2 = c.post(
+			f"{DS}/ingestion-schedules",
+			json={"project_id": pid, "connection_id": cid, "name": "sched-u2", "resource_spec": {"table": "transactions"}, "watermark_type": "TIMESTAMP", "watermark_column": "updated_at"},
+			headers=u2_h,
+		)
+		assert s1.status_code == 201 and s2.status_code == 201
+
+		u1_list = c.get(f"{DS}/ingestion-schedules", params={"project_id": pid}, headers=u1_h).json()["data"]
+		u2_list = c.get(f"{DS}/ingestion-schedules", params={"project_id": pid}, headers=u2_h).json()["data"]
+		assert [s["name"] for s in u1_list] == ["sched-u1"]
+		assert [s["name"] for s in u2_list] == ["sched-u2"]
+
+		# Seed raw_schema then push with auto_detect=true -> INFERENCE + PENDING_LABELS dataset
+		key = _create_api_key(c, pid, headers=admin, scopes=["ingest:push", "detection:trigger"])
+		assert c.post(f"{DS}/ingest/push", files={"file": ("seed.csv", _csv_bytes(10), "text/csv")}, data={"project_id": pid}, headers={"X-API-Key": key}).status_code == 202
+		auto_push = c.post(
+			f"{DS}/ingest/push",
+			files={"file": ("inf.csv", _csv_bytes(12), "text/csv")},
+			data={"project_id": pid, "dataset_name": "push_auto", "auto_detect": "true", "use_rules": "true"},
+			headers={"X-API-Key": key},
+		)
+		assert auto_push.status_code == 202, auto_push.text
+		ds_id = auto_push.json()["data"]["dataset_id"]
+		ds_detail = c.get(f"{DS}/{ds_id}", params={"project_id": pid}, headers=admin).json()["data"]["dataset"]
+		assert ds_detail["dataset_purpose"] == "INFERENCE"
+		assert ds_detail["training_readiness"] == "PENDING_LABELS"

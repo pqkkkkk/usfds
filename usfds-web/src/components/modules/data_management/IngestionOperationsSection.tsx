@@ -55,7 +55,13 @@ export function IngestionOperationsSection({ projectId }: IngestionOperationsSec
 						canReadPolicy={features.manageSystemMetadata.allowed}
 					/>
 				)}
-				{tab === 'keys' && <PushApiKeysPanel projectId={projectId} canManage={features.updateProject.allowed} />}
+				{tab === 'keys' && (
+					<PushApiKeysPanel
+						projectId={projectId}
+						canManage={features.updateProject.allowed}
+						canCreate={features.updateProject.allowed && features.createDataset.allowed}
+					/>
+				)}
 			</div>
 		</section>
 	);

@@ -15,6 +15,7 @@ from usfds_core.domain.entities.case import Case, OPEN_STATUSES
 from usfds_core.domain.entities.enums import LogicalDataType
 from usfds_core.domain.entities.feedback import FeedbackPolicyConfig
 from usfds_core.domain.entities.system_metadata import SystemColumnMetadata
+from usfds_core.domain.schemas.label_normalization import build_label_parse_sql, validate_label_value_mapping
 from usfds_core.domain.schemas.preprocessing_config import NON_ML_COLUMNS, SupportedTimeFormat, SystemColumn
 from usfds_core.domain.schemas.system_metadata import build_non_ml_columns, resolve_canonical_column
 from usfds_core.services.data_management.duckdb_io import (
@@ -81,31 +82,25 @@ def _dedup_cases_to_csv(cases: Sequence[Case], csv_path: Path) -> int:
 	return len(latest_by_event)
 
 
-def _ts_parse_sql(col_name: str, col_type: str, time_format: str = "AUTO") -> str:
-	q = quote_ident(col_name)
-	t_up = (col_type or "").upper()
-	if "TIMESTAMP" in t_up or t_up == "DATE":
-		return f"TRY_CAST({q} AS TIMESTAMP)"
-	txt = f"NULLIF(TRIM(CAST({q} AS VARCHAR)), '')"
-	fmt = str(time_format or "AUTO").upper()
-	if fmt == SupportedTimeFormat.DMY_SLASH.value:
-		formats = ["%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"]
-	elif fmt == SupportedTimeFormat.MDY_SLASH.value:
-		formats = ["%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M", "%m/%d/%Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"]
-	else:
-		formats = [
-			"%Y-%m-%d %H:%M:%S",
-			"%Y-%m-%d %H:%M:%S.%f",
-			"%Y-%m-%dT%H:%M:%S",
-			"%Y-%m-%dT%H:%M:%S.%f",
-			"%Y-%m-%d",
-			"%d/%m/%Y %H:%M:%S",
-			"%m/%d/%Y %H:%M:%S",
-		]
-	candidates = [f"TRY_CAST({txt} AS TIMESTAMP)"] + [
-		f"TRY_STRPTIME({txt}, {quote_literal(p)})" for p in formats
-	]
-	return f"COALESCE({', '.join(candidates)})"
+def _normalize_time_format(time_format: Optional[str]) -> str:
+	raw = str(time_format or SupportedTimeFormat.AUTO.value).strip()
+	low = raw.lower()
+	if low in (
+		SupportedTimeFormat.AUTO.value,
+		SupportedTimeFormat.EPOCH_SECONDS.value,
+		SupportedTimeFormat.EPOCH_MILLIS.value,
+		SupportedTimeFormat.ISO8601.value,
+	):
+		return low
+	return raw or SupportedTimeFormat.AUTO.value
+
+
+def _ts_parse_sql(col_ident: str, col_type: str, time_format: str = "auto") -> str:
+	return DataMappingService._timestamp_parse_sql(
+		col_ident,
+		col_type or "VARCHAR",
+		_normalize_time_format(time_format),
+	)
 
 
 def _numeric_parse_sql(col_name: str, col_type: str) -> str:
@@ -118,32 +113,25 @@ def _numeric_parse_sql(col_name: str, col_type: str) -> str:
 
 
 def _boolean_parse_sql(col_name: str) -> str:
-	q = quote_ident(col_name)
-	low = f"LOWER(NULLIF(TRIM(CAST({q} AS VARCHAR)), ''))"
-	return (
-		"CASE "
-		f"WHEN {low} IN ('1', 'true', 'yes', 'y', 't') THEN TRUE "
-		f"WHEN {low} IN ('0', 'false', 'no', 'n', 'f') THEN FALSE "
-		"ELSE NULL END"
-	)
+	return DataMappingService._boolean_parse_sql(quote_ident(col_name))
 
 
-def _fallback_label_parse_sql(col_name: str, label_value_mapping: Optional[Dict[str, int]]) -> str:
-	q = quote_ident(col_name)
-	txt = f"NULLIF(TRIM(CAST({q} AS VARCHAR)), '')"
-	low = f"LOWER({txt})"
-	if label_value_mapping:
-		branches = []
-		for k, v in label_value_mapping.items():
-			branches.append(f"WHEN {low} = {quote_literal(str(k).strip().lower())} THEN {int(v)}")
-		branches.append(f"WHEN TRY_CAST({txt} AS BIGINT) IN (0, 1) THEN CAST(TRY_CAST({txt} AS BIGINT) AS INTEGER)")
-		return "CASE " + " ".join(branches) + " ELSE NULL END"
-	return (
-		"CASE "
-		f"WHEN {low} IN ('1', '1.0', 'true', 'fraud', 'yes', 'positive') THEN 1 "
-		f"WHEN {low} IN ('0', '0.0', 'false', 'legit', 'legitimate', 'normal', 'no', 'negative') THEN 0 "
-		"ELSE NULL END"
-	)
+def _resolve_combined_column_type(types_across_sources: Sequence[str], col_name: str) -> Optional[str]:
+	if col_name == SystemColumn.LABEL.value:
+		return "INTEGER"
+	if col_name == SystemColumn.AMOUNT.value:
+		return "DOUBLE"
+	if col_name == SystemColumn.TIMESTAMP.value:
+		return "VARCHAR"
+	if col_name in (SystemColumn.EVENT_ID.value, SystemColumn.USER_ID.value):
+		return "VARCHAR"
+	norm = [str(t or "VARCHAR").strip().upper() for t in types_across_sources]
+	if len(set(norm)) <= 1:
+		return None
+	numeric_tokens = ("INT", "BIGINT", "SMALLINT", "TINYINT", "HUGEINT", "DOUBLE", "FLOAT", "REAL", "DECIMAL", "NUMERIC")
+	if all(any(tok in t for tok in numeric_tokens) for t in norm):
+		return "DOUBLE"
+	return "VARCHAR"
 
 
 def _upload_parquet_file(storage: IFileStorage, local_path: Path, dest_path: str) -> None:
@@ -264,49 +252,26 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 							f"Cột event_id '{column_ctx.event_id_column}' không tồn tại trong RAW artifact."
 						)
 
+					if column_ctx.time_column not in raw_cols:
+						raise ValueError(
+							f"Cột thời gian '{column_ctx.time_column}' không tồn tại trong RAW artifact."
+						)
 					raw_ev_key = f"NULLIF(TRIM(CAST(r.{quote_ident(column_ctx.event_id_column)} AS VARCHAR)), '')"
-					ts_sql = _ts_parse_sql(
-						column_ctx.time_column,
-						raw_types.get(column_ctx.time_column, "VARCHAR"),
-						column_ctx.time_format,
-					).replace(quote_ident(column_ctx.time_column), f"r.{quote_ident(column_ctx.time_column)}")
-
-					unflagged_policy = str(policy_config.unflagged_policy or "assume_legit_after_maturity").strip()
-					if unflagged_policy == "assume_legit_after_maturity":
-						maturity_days = int(policy_config.unflagged_params.get("maturity_days", 0))
-						maturity_ref = str(policy_config.unflagged_params.get("maturity_reference", "tx_timestamp"))
-						if maturity_ref == "job_completed_at":
-							ref_ts_sql = f"TIMESTAMP {det_lit}"
-						else:
-							ref_ts_sql = f"COALESCE({ts_sql}, TIMESTAMP {det_lit})"
-						mat_expr = f"({ref_ts_sql} + INTERVAL '{maturity_days}' DAY)"
-						if maturity_days <= 0:
-							allow_group_sql = "'ALLOW_MATURED'"
-							allow_label_sql = "0"
-							unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
-						else:
-							allow_group_sql = f"CASE WHEN {mat_expr} <= TIMESTAMP {now_lit} THEN 'ALLOW_MATURED' ELSE 'ALLOW_UNMATURED' END"
-							allow_label_sql = f"CASE WHEN {mat_expr} <= TIMESTAMP {now_lit} THEN 0 ELSE CAST(NULL AS INTEGER) END"
-							unmatured_at_sql = f"CASE WHEN {mat_expr} <= TIMESTAMP {now_lit} THEN CAST(NULL AS TIMESTAMP) ELSE {mat_expr} END"
-					elif unflagged_policy == "verified_only":
-						allow_group_sql = "'ALLOW_UNMATURED'"
-						allow_label_sql = "CAST(NULL AS INTEGER)"
-						unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
-					elif unflagged_policy == "dataset_fallback_only":
-						fb_col = column_ctx.fallback_label_column
-						if fb_col and fb_col in raw_cols:
-							fb_parsed = _fallback_label_parse_sql(fb_col, column_ctx.label_value_mapping).replace(
-								quote_ident(fb_col), f"r.{quote_ident(fb_col)}"
-							)
-							allow_group_sql = f"CASE WHEN ({fb_parsed}) IS NOT NULL THEN 'FALLBACK_LABELED' ELSE 'ALLOW_UNMATURED' END"
-							allow_label_sql = f"({fb_parsed})"
-							unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
-						else:
-							allow_group_sql = "'ALLOW_UNMATURED'"
-							allow_label_sql = "CAST(NULL AS INTEGER)"
-							unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
-					else:
-						raise ValueError(f"Unflagged policy '{unflagged_policy}' chưa được Materializer hỗ trợ.")
+					ts_col_ident = f"r.{quote_ident(column_ctx.time_column)}"
+					ts_col_type = raw_types.get(column_ctx.time_column, "VARCHAR")
+					ts_sql = _ts_parse_sql(ts_col_ident, ts_col_type, column_ctx.time_format)
+					ts_not_blank = DataMappingService._not_blank_sql(ts_col_ident, ts_col_type)
+					ts_chk = conn.execute(
+						f"SELECT SUM(CASE WHEN {ts_not_blank} THEN 1 ELSE 0 END), "
+						f"SUM(CASE WHEN ({ts_not_blank}) AND ({ts_sql}) IS NULL THEN 1 ELSE 0 END) "
+						"FROM raw_src r"
+					).fetchone()
+					ts_non_blank = int(ts_chk[0] or 0) if ts_chk else 0
+					ts_invalid = int(ts_chk[1] or 0) if ts_chk else 0
+					if ts_non_blank > 0 and (ts_invalid / ts_non_blank) > 0.05:
+						raise ValueError(
+							f"Cột thời gian '{column_ctx.time_column}' có {ts_invalid}/{ts_non_blank} giá trị không thể chuyển đổi theo định dạng '{_normalize_time_format(column_ctx.time_format)}'."
+						)
 
 					verified_cond = "UPPER(COALESCE(c.case_status, '')) IN ('RESOLVED_FRAUD', 'RESOLVED_LEGITIMATE')"
 					verified_label_sql = (
@@ -319,6 +284,56 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 					open_vals_sql = ", ".join(quote_literal(s.value.upper()) for s in OPEN_STATUSES)
 					open_cond = f"UPPER(COALESCE(c.case_status, '')) IN ({open_vals_sql})"
 					flagged_unsent_cond = "COALESCE(p.final_action, 'ALLOW') IN ('REJECT', 'REVIEW')"
+
+					unflagged_policy = str(policy_config.unflagged_policy or "assume_legit_after_maturity").strip()
+					if unflagged_policy == "assume_legit_after_maturity":
+						maturity_days = int(policy_config.unflagged_params.get("maturity_days", 0))
+						maturity_ref = str(policy_config.unflagged_params.get("maturity_reference", "tx_timestamp"))
+						if maturity_ref == "job_completed_at":
+							ref_ts_sql = f"TIMESTAMP {det_lit}"
+						else:
+							ref_ts_sql = ts_sql
+						mat_expr = f"({ref_ts_sql} + INTERVAL '{maturity_days}' DAY)"
+						if maturity_days <= 0:
+							allow_group_sql = "'ALLOW_MATURED'"
+							allow_label_sql = "0"
+							unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
+						else:
+							allow_group_sql = f"CASE WHEN {mat_expr} IS NOT NULL AND {mat_expr} <= TIMESTAMP {now_lit} THEN 'ALLOW_MATURED' ELSE 'ALLOW_UNMATURED' END"
+							allow_label_sql = f"CASE WHEN {mat_expr} IS NOT NULL AND {mat_expr} <= TIMESTAMP {now_lit} THEN 0 ELSE CAST(NULL AS INTEGER) END"
+							unmatured_at_sql = f"CASE WHEN {mat_expr} IS NULL OR {mat_expr} <= TIMESTAMP {now_lit} THEN CAST(NULL AS TIMESTAMP) ELSE {mat_expr} END"
+					elif unflagged_policy == "verified_only":
+						allow_group_sql = "'ALLOW_UNMATURED'"
+						allow_label_sql = "CAST(NULL AS INTEGER)"
+						unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
+					elif unflagged_policy == "dataset_fallback_only":
+						fb_col = column_ctx.fallback_label_column
+						if fb_col and fb_col in raw_cols:
+							fb_ident = f"r.{quote_ident(fb_col)}"
+							fb_type = raw_types.get(fb_col, "VARCHAR")
+							validated_fb_map = validate_label_value_mapping(column_ctx.label_value_mapping)
+							fb_parsed = build_label_parse_sql(fb_ident, fb_type, validated_fb_map)
+							fb_not_blank = DataMappingService._not_blank_sql(fb_ident, fb_type)
+							invalid_fb_cnt = conn.execute(
+								f"SELECT COUNT(*) FROM raw_src r "
+								f"LEFT JOIN cases_dedup c ON {raw_ev_key} = NULLIF(TRIM(c.event_id), '') "
+								f"LEFT JOIN pred_dedup p ON {raw_ev_key} = p.event_id "
+								f"WHERE NOT ({verified_cond}) AND NOT ({open_cond}) AND NOT ({flagged_unsent_cond}) "
+								f"AND ({fb_not_blank}) AND ({fb_parsed}) IS NULL"
+							).fetchone()[0]
+							if int(invalid_fb_cnt or 0) > 0:
+								raise ValueError(
+									f"Cột nhãn dự phòng '{fb_col}' chứa {int(invalid_fb_cnt)} giá trị không hợp lệ theo chuẩn nhãn nhị phân (0/1) trong chế độ dataset_fallback_only."
+								)
+							allow_group_sql = f"CASE WHEN ({fb_parsed}) IS NOT NULL THEN 'FALLBACK_LABELED' ELSE 'ALLOW_UNMATURED' END"
+							allow_label_sql = f"({fb_parsed})"
+							unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
+						else:
+							allow_group_sql = "'ALLOW_UNMATURED'"
+							allow_label_sql = "CAST(NULL AS INTEGER)"
+							unmatured_at_sql = "CAST(NULL AS TIMESTAMP)"
+					else:
+						raise ValueError(f"Unflagged policy '{unflagged_policy}' chưa được Materializer hỗ trợ.")
 
 					group_case_sql = (
 						f"CASE "
@@ -469,14 +484,15 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 						m.column_key: str(m.logical_type.value if hasattr(m.logical_type, "value") else m.logical_type)
 						for m in (column_ctx.active_metadata or [])
 					}
+					out_ts_parsed = _ts_parse_sql(
+						quote_ident(column_ctx.time_column),
+						raw_types.get(column_ctx.time_column, "VARCHAR"),
+						column_ctx.time_format,
+					)
 					select_exprs: Dict[str, str] = {
 						SystemColumn.EVENT_ID.value: f"CAST({quote_ident(column_ctx.event_id_column)} AS VARCHAR)",
 						SystemColumn.USER_ID.value: f"CAST({quote_ident(column_ctx.user_id_column)} AS VARCHAR)",
-						SystemColumn.TIMESTAMP.value: _ts_parse_sql(
-							column_ctx.time_column,
-							raw_types.get(column_ctx.time_column, "VARCHAR"),
-							column_ctx.time_format,
-						),
+						SystemColumn.TIMESTAMP.value: f"strftime({out_ts_parsed}, '%Y-%m-%d %H:%M:%S')",
 						SystemColumn.AMOUNT.value: _numeric_parse_sql(
 							column_ctx.amount_column,
 							raw_types.get(column_ctx.amount_column, "VARCHAR"),
@@ -499,7 +515,12 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 						if sem_type == LogicalDataType.NUMERIC.value:
 							expr = _numeric_parse_sql(raw_col, raw_types.get(raw_col, "VARCHAR"))
 						elif sem_type == LogicalDataType.DATETIME.value:
-							expr = _ts_parse_sql(raw_col, raw_types.get(raw_col, "VARCHAR"), column_ctx.time_format)
+							dt_parsed = _ts_parse_sql(
+								quote_ident(raw_col),
+								raw_types.get(raw_col, "VARCHAR"),
+								column_ctx.time_format,
+							)
+							expr = f"strftime({dt_parsed}, '%Y-%m-%d %H:%M:%S')"
 						elif sem_type == LogicalDataType.BOOLEAN.value:
 							expr = _boolean_parse_sql(raw_col)
 						else:
@@ -608,6 +629,7 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 				conn = create_utc_bounded_duckdb_connection()
 				try:
 					source_cols_list: List[List[str]] = []
+					source_types_list: List[Dict[str, str]] = []
 					local_paths: List[Path] = []
 					for spec in sources:
 						lp = stack.enter_context(self.file_storage.open_local_path(spec.mapped_path))
@@ -616,6 +638,7 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 							f"DESCRIBE SELECT * FROM read_parquet({quote_literal(lp.as_posix())})"
 						).fetchall()
 						source_cols_list.append([str(r[0]) for r in desc])
+						source_types_list.append({str(r[0]): str(r[1]) for r in desc})
 
 					common_set = set(source_cols_list[0])
 					for cols in source_cols_list[1:]:
@@ -629,13 +652,29 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 
 					common_cols = [c for c in source_cols_list[0] if c in common_set]
 					col_select = ", ".join(quote_ident(c) for c in common_cols)
+					cast_targets = {
+						c: _resolve_combined_column_type([st[c] for st in source_types_list], c)
+						for c in common_cols
+					}
 
 					union_parts: List[str] = []
-					for idx, (spec, lp) in enumerate(zip(sources, local_paths)):
-						# Prefer INFERENCE verified datasets (priority 0) over TRAINING (priority 1), then newer/later source index
+					for idx, (spec, lp, src_types) in enumerate(zip(sources, local_paths, source_types_list)):
+						# Prefer INFERENCE verified datasets (priority 0) over TRAINING (priority 1), then newest artifact_created_at, then source index
 						priority = 0 if str(spec.dataset_purpose).upper() == "INFERENCE" else 1
+						created_us = int(_norm_utc_naive(spec.artifact_created_at).timestamp() * 1_000_000) if spec.artifact_created_at else 0
+						src_exprs: List[str] = []
+						for c in common_cols:
+							q = quote_ident(c)
+							target_t = cast_targets[c]
+							src_t_up = src_types.get(c, "").upper()
+							if c == SystemColumn.TIMESTAMP.value and ("TIMESTAMP" in src_t_up or src_t_up == "DATE"):
+								src_exprs.append(f"strftime(TRY_CAST({q} AS TIMESTAMP), '%Y-%m-%d %H:%M:%S') AS {q}")
+							elif target_t is not None:
+								src_exprs.append(f"TRY_CAST({q} AS {target_t}) AS {q}")
+							else:
+								src_exprs.append(q)
 						union_parts.append(
-							f"SELECT {col_select}, {priority} AS __src_priority, {idx} AS __src_idx "
+							f"SELECT {', '.join(src_exprs)}, {priority} AS __src_priority, {created_us}::BIGINT AS __src_created_at, {idx} AS __src_idx "
 							f"FROM read_parquet({quote_literal(lp.as_posix())})"
 						)
 
@@ -644,7 +683,7 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 						f"SELECT {col_select} FROM ("
 						f"SELECT *, ROW_NUMBER() OVER ("
 						f"PARTITION BY CAST(event_id AS VARCHAR) "
-						f"ORDER BY __src_priority ASC, __src_idx DESC"
+						f"ORDER BY __src_priority ASC, __src_created_at DESC, __src_idx DESC"
 						f") AS __rn FROM ({union_sql})"
 						f") WHERE __rn = 1"
 					)
@@ -666,17 +705,33 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 				finally:
 					conn.close()
 
-		# Merge semantic types & time_format from source reports
+		# Merge raw->canonical column_mapping, semantic types, label_value_mapping & time_format from source reports
+		merged_col_mapping: Dict[str, str] = {}
 		sem_types: Dict[str, str] = {}
-		time_format = "AUTO"
+		label_value_mapping: Optional[Dict[str, int]] = None
+		time_format = "auto"
+		common_col_set = set(common_cols)
 		for spec in sources:
 			vr = spec.validation_report or {}
+			if isinstance(vr.get("column_mapping"), dict):
+				for raw_k, std_v in vr["column_mapping"].items():
+					std_str = str(std_v)
+					raw_str = str(raw_k)
+					if std_str in common_col_set and raw_str not in merged_col_mapping:
+						merged_col_mapping[raw_str] = std_str
 			if isinstance(vr.get("column_semantic_types"), dict):
 				for k, v in vr["column_semantic_types"].items():
-					if k in common_cols and k not in sem_types:
+					if k in common_col_set and k not in sem_types:
 						sem_types[str(k)] = str(v)
+			if label_value_mapping is None and isinstance(vr.get("label_value_mapping"), dict):
+				label_value_mapping = {str(k): int(v) for k, v in vr["label_value_mapping"].items()}
 			if vr.get("time_format"):
-				time_format = str(vr["time_format"])
+				time_format = _normalize_time_format(str(vr["time_format"]))
+
+		mapped_targets = set(merged_col_mapping.values())
+		for c in common_cols:
+			if c not in mapped_targets and c not in merged_col_mapping:
+				merged_col_mapping[c] = c
 
 		active_meta_list = list(active_metadata or [])
 		meta_type_by_key = {
@@ -688,8 +743,10 @@ class DuckDBLabelFeedbackMaterializer(ILabelFeedbackMaterializer):
 				sem_types[c] = meta_type_by_key[c]
 
 		report_dict = quality_report.to_dict()
-		report_dict["column_mapping"] = {c: c for c in common_cols}
+		report_dict["column_mapping"] = merged_col_mapping
 		report_dict["column_semantic_types"] = sem_types
+		if label_value_mapping is not None:
+			report_dict["label_value_mapping"] = label_value_mapping
 		report_dict["retained_columns"] = list(common_cols)
 		report_dict["non_ml_columns"] = sorted(
 			build_non_ml_columns(active_meta_list) if active_meta_list else list(NON_ML_COLUMNS)

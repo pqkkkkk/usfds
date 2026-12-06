@@ -219,7 +219,7 @@ export function IngestionConfigAdminTab() {
 									<input
 										id={`ingestion-policy-${field.key}`}
 										type="number"
-										min={1}
+										min={field.key === 'default_watermark_lag_seconds' ? 0 : 1}
 										required
 										value={policyDraft[field.key]}
 										onChange={(e) => {

@@ -41,7 +41,7 @@ class IIngestionScheduleRepository(ABC):
 		raise NotImplementedError
 
 	@abstractmethod
-	def list_by_project(self, project_id: UUID) -> List[IngestionSchedule]:
+	def list_by_project(self, project_id: UUID, owner_id: Optional[UUID] = None) -> List[IngestionSchedule]:
 		raise NotImplementedError
 
 	@abstractmethod

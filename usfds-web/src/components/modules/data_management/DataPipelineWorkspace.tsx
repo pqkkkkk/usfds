@@ -57,6 +57,9 @@ export const DataPipelineWorkspace = () => {
     feError,
   } = useDatasetPipeline(datasetId, stepId, currentProjectId);
   const canUpdateDataset = canAccessRecord('updateDataset', datasetDetail?.dataset.user_id);
+  const isInferencePendingLabels =
+    datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+    datasetDetail?.dataset?.training_readiness !== 'READY';
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-dark-950">
@@ -97,8 +100,19 @@ export const DataPipelineWorkspace = () => {
             {/* Step 1: Profiling -> Proceed to Mapping */}
             {stepId === 'step-profiling' && canUpdateDataset && (
               <button
+                type="button"
+                disabled={isInferencePendingLabels}
+                title={
+                  isInferencePendingLabels
+                    ? 'Tập dữ liệu Inference đang chờ phản hồi nhãn tự động; không thể ánh xạ thủ công trước khi sẵn sàng.'
+                    : undefined
+                }
                 onClick={() => handleStepSelect('step-mapping')}
-                className="px-4 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold shadow-glow-blue transition flex items-center gap-1.5"
+                className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                  isInferencePendingLabels
+                    ? 'bg-dark-700 text-slate-500 cursor-not-allowed border border-dark-600'
+                    : 'bg-brand-500 hover:bg-brand-600 text-white shadow-glow-blue'
+                }`}
               >
                 <span>Tiếp tục tới Ánh xạ lược đồ</span>
                 <ArrowRight className="w-3.5 h-3.5" />

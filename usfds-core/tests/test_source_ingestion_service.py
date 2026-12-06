@@ -117,8 +117,8 @@ class MemSchedules(IIngestionScheduleRepository):
 	def get_by_id(self, schedule_id):
 		return self.rows.get(schedule_id)
 
-	def list_by_project(self, project_id):
-		return [s for s in self.rows.values() if s.project_id == project_id]
+	def list_by_project(self, project_id, owner_id=None):
+		return [s for s in self.rows.values() if s.project_id == project_id and (owner_id is None or s.user_id == owner_id)]
 
 	def count_enabled_by_connection(self, connection_id):
 		return sum(1 for s in self.rows.values() if s.connection_id == connection_id and s.is_enabled)
@@ -635,3 +635,58 @@ def test_verify_api_key_is_read_only_and_rejects_unknown_and_revoked_keys(env: E
 	env.service.revoke_api_key(key.key_id, env.project.project_id)
 	with pytest.raises(AuthenticationError):
 		env.service.verify_api_key(raw)
+
+
+def test_dataset_name_truncated_to_100_and_auto_detect_registers_inference_pending_labels(env: Env):
+	"""ISS-070 + ISS-071: _dataset_name never exceeds 100 chars (PG String(100)), and auto_detect=True passes INFERENCE/PENDING_LABELS/allow_lock_schema=False on both Pull and Push."""
+	from usfds_core.domain.entities.enums import DatasetPurpose, TrainingReadiness
+
+	pid = env.project.project_id
+	long_base = "x" * 160
+	env.storage.save_bytes("uploads/push_ingest/long.csv", b"a,b\n1,2\n")
+	push_run, _ = env.service.register_push_run(
+		project_id=pid,
+		user_id=env.owner,
+		staged_path="uploads/push_ingest/long.csv",
+		options={"dataset_name": long_base, "auto_detect": True},
+		idempotency_key=None,
+		bytes_ingested=8,
+	)
+	env.service.process_push_run(push_run.run_id)
+	push_call = env.importer.calls[-1]
+	assert len(push_call["dataset_name"]) <= 100
+	assert push_call["dataset_purpose"] == DatasetPurpose.INFERENCE
+	assert push_call["training_readiness"] == TrainingReadiness.PENDING_LABELS
+	assert push_call["allow_lock_schema"] is False
+
+	conn = env.connection()
+	env.connector.outcomes = [ExtractResult(row_count=3, bytes_written=10, max_watermark="2026-12-03T00:00:00+00:00")]
+	pull_run = env.service.trigger_pull(
+		project_id=pid,
+		user_id=env.owner,
+		connection_id=conn.connection_id,
+		resource_spec={"table": "transactions"},
+		options={"dataset_name": long_base, "auto_detect": True},
+	)
+	env.service.run_pull(pull_run.run_id)
+	pull_call = env.importer.calls[-1]
+	assert len(pull_call["dataset_name"]) <= 100
+	assert pull_call["dataset_purpose"] == DatasetPurpose.INFERENCE
+	assert pull_call["training_readiness"] == TrainingReadiness.PENDING_LABELS
+	assert pull_call["allow_lock_schema"] is False
+
+
+def test_update_schedule_blocks_spec_change_during_live_run_and_inactive_preview_fails(env: Env):
+	"""ISS-070: Cannot edit table/watermark while a live run exists; project cannot preview an inactive connection."""
+	conn = env.connection()
+	schedule = env.schedule(conn)
+	env.service.trigger_schedule(schedule.schedule_id, env.owner)
+	with pytest.raises(ResourceConflictError):
+		env.service.update_schedule(schedule.schedule_id, env.project.project_id, resource_spec={"table": "other"})
+
+	conn.is_active = False
+	env.service.connection_repo.save(conn)
+	with pytest.raises(ValueError, match="vô hiệu hóa"):
+		env.service.list_resources(conn.connection_id, project_id=env.project.project_id)
+	with pytest.raises(ValueError, match="vô hiệu hóa"):
+		env.service.preview(conn.connection_id, project_id=env.project.project_id, spec={"table": "transactions"})

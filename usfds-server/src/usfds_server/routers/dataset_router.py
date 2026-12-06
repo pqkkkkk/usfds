@@ -25,8 +25,24 @@ from usfds_core.repositories.base_feedback_repo import ILabelFeedbackJobReposito
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.authz_service import AuthzService
 from usfds_core.services.data_management.service import DataManagementService
-from usfds_core.services.feedback import LabelFeedbackSyncService
+from usfds_core.services.feedback import LabelFeedbackConfigService, LabelFeedbackSyncService
 from usfds_core.storage.base_storage import IFileStorage
+from usfds_infra.database import (
+    SqlLabelFeedbackJobRepository,
+    SqlSystemColumnMetadataRepository,
+    SqlSystemConfigRepository,
+    SqliteAuditRepository,
+    SqliteCaseRepository,
+    SqliteDatasetArtifactRepository,
+    SqliteDatasetRepository,
+    SqliteDetectionJobRepository,
+    SqliteModelVersionRepository,
+    SqliteProjectRepository,
+    SqliteTrainingRunRepository,
+    SqlUserRepository,
+    session_scope,
+)
+from usfds_infra.feedback import DuckDBLabelFeedbackMaterializer
 from usfds_infra.job_queue import (
     JOB_DATASET_COMBINE,
     JOB_DATASET_INGESTION,
@@ -35,6 +51,7 @@ from usfds_infra.job_queue import (
     JOB_SCHEMA_MAPPING,
     QUEUE_DATA_PIPELINE,
 )
+from usfds_server import dependencies as _server_deps
 from usfds_server.config import settings
 from usfds_server.dependencies import (
     get_actor_context,
@@ -325,8 +342,10 @@ def combine_datasets(
     req: CombineDatasetsRequest,
     actor: ActorContext = Depends(get_actor_context),
     authz: AuthzService = Depends(get_authz_service),
+    db: Any = Depends(get_db),
     service: DataManagementService = Depends(get_data_management_service),
     sync_service: LabelFeedbackSyncService = Depends(get_label_feedback_sync_service),
+    storage: IFileStorage = Depends(get_storage),
     user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[DatasetDetailResponse]:
     """Combine >= 2 ACTIVE READY datasets (at MAPPED stage) into a new TRAINING READY dataset."""
@@ -349,6 +368,7 @@ def combine_datasets(
         authz.require_project_permission(actor, "dataset:read", req.project_id, owner_id=src_ds.user_id)
     try:
         if settings.dispatch_backend == "queue":
+            db.commit()  # INV-008: release request DB session before blocking queue wait
             res = get_job_queue().enqueue_and_wait(
                 QUEUE_DATA_PIPELINE,
                 JOB_DATASET_COMBINE,
@@ -364,9 +384,18 @@ def combine_datasets(
                 job_id=f"combine-{uuid4()}",
                 timeout_seconds=settings.queue_wait_timeout_seconds,
             )
-            dataset, artifacts, lineage = service.get_dataset(UUID(str(res["dataset_id"])))
+            assert _server_deps._session_factory is not None
+            with session_scope(_server_deps._session_factory) as read_session:
+                read_svc = DataManagementService(
+                    dataset_repo=SqliteDatasetRepository(read_session),
+                    artifact_repo=SqliteDatasetArtifactRepository(read_session),
+                    file_storage=storage,
+                    project_repo=SqliteProjectRepository(read_session),
+                )
+                dataset, artifacts, lineage = read_svc.get_dataset(UUID(str(res["dataset_id"])))
+                owner = resolve_owners(SqlUserRepository(read_session), [dataset.user_id]).get(dataset.user_id)
         else:
-            dataset, artifact = sync_service.combine_datasets(
+            prep = sync_service.prepare_combine(
                 project_id=req.project_id,
                 dataset_ids=req.dataset_ids,
                 dataset_name=req.dataset_name,
@@ -375,10 +404,35 @@ def combine_datasets(
                 display_name=req.display_name,
                 description=req.description,
             )
-            artifacts = [artifact]
-            lineage = service.get_lineage(dataset.dataset_id)
+            db.commit()  # INV-008: release DB session across DuckDB/storage I/O
+            combined = DuckDBLabelFeedbackMaterializer(storage).combine_mapped_artifacts(
+                new_dataset_id=prep.new_dataset_id,
+                new_artifact_id=prep.new_artifact_id,
+                sources=prep.sources,
+                active_metadata=prep.active_metadata,
+            )
+            assert _server_deps._session_factory is not None
+            with session_scope(_server_deps._session_factory) as write_session:
+                write_sync = LabelFeedbackSyncService(
+                    dataset_repo=SqliteDatasetRepository(write_session),
+                    artifact_repo=SqliteDatasetArtifactRepository(write_session),
+                    feedback_job_repo=SqlLabelFeedbackJobRepository(write_session),
+                    config_service=LabelFeedbackConfigService(SqlSystemConfigRepository(write_session)),
+                    file_storage=storage,
+                    materializer=DuckDBLabelFeedbackMaterializer(storage),
+                    metadata_repo=SqlSystemColumnMetadataRepository(write_session),
+                    project_repo=SqliteProjectRepository(write_session),
+                )
+                dataset, artifact = write_sync.finalize_combine(prep, combined)
+                artifacts = [artifact]
+                lineage = DataManagementService(
+                    dataset_repo=SqliteDatasetRepository(write_session),
+                    artifact_repo=SqliteDatasetArtifactRepository(write_session),
+                    file_storage=storage,
+                    project_repo=SqliteProjectRepository(write_session),
+                ).get_lineage(dataset.dataset_id)
+                owner = resolve_owners(SqlUserRepository(write_session), [dataset.user_id]).get(dataset.user_id)
 
-        owner = resolve_owners(user_repo, [dataset.user_id]).get(dataset.user_id)
         detail = DatasetDetailResponse(
             dataset=_build_dataset_response(dataset, artifacts, owner=owner),
             artifacts=[_build_artifact_response(a) for a in artifacts],
@@ -473,6 +527,7 @@ def trigger_dataset_feedback_sync(
     service: DataManagementService = Depends(get_data_management_service),
     feedback_job_repo: ILabelFeedbackJobRepository = Depends(get_label_feedback_job_repo),
     sync_service: LabelFeedbackSyncService = Depends(get_label_feedback_sync_service),
+    storage: IFileStorage = Depends(get_storage),
 ) -> ApiResponse[LabelFeedbackJobResponse]:
     """Manually trigger label feedback synchronization for an INFERENCE dataset."""
     from usfds_core.domain.entities.enums import FeedbackTriggerSource
@@ -526,7 +581,55 @@ def trigger_dataset_feedback_sync(
                 status_code=status.HTTP_202_ACCEPTED,
                 message="Label feedback sync job enqueued",
             )
-        done_job = sync_service.execute_job(job.job_id, mark_failed_on_transient=True) or job
+
+        # Sync mode: 3-phase DB hygiene (INV-008) — never hold request DB session across DuckDB/storage I/O
+        db.commit()
+        assert _server_deps._session_factory is not None
+
+        def _make_sync_svc(sess: Any) -> LabelFeedbackSyncService:
+            return LabelFeedbackSyncService(
+                dataset_repo=SqliteDatasetRepository(sess),
+                artifact_repo=SqliteDatasetArtifactRepository(sess),
+                feedback_job_repo=SqlLabelFeedbackJobRepository(sess),
+                config_service=LabelFeedbackConfigService(SqlSystemConfigRepository(sess)),
+                file_storage=storage,
+                materializer=DuckDBLabelFeedbackMaterializer(storage),
+                detection_job_repo=SqliteDetectionJobRepository(sess),
+                case_repo=SqliteCaseRepository(sess),
+                audit_repo=SqliteAuditRepository(sess),
+                metadata_repo=SqlSystemColumnMetadataRepository(sess),
+                model_version_repo=SqliteModelVersionRepository(sess),
+                training_run_repo=SqliteTrainingRunRepository(sess),
+                project_repo=SqliteProjectRepository(sess),
+            )
+
+        try:
+            with session_scope(_server_deps._session_factory) as s1:
+                prep_ctx = _make_sync_svc(s1).prepare_execution(job.job_id)
+            if prep_ctx is None:
+                with session_scope(_server_deps._session_factory) as s_read:
+                    done_job = SqlLabelFeedbackJobRepository(s_read).get_by_id(job.job_id) or job
+            else:
+                mat_res = DuckDBLabelFeedbackMaterializer(storage).materialize_feedback_mapped(
+                    dataset_id=prep_ctx.dataset.dataset_id,
+                    planned_artifact_id=prep_ctx.planned_artifact_id,
+                    raw_path=prep_ctx.raw_path,
+                    predictions_path=prep_ctx.predictions_path,
+                    detection_job_id=prep_ctx.detection_job.job_id,
+                    detection_completed_at=prep_ctx.detection_job.completed_at or prep_ctx.detection_job.created_at,
+                    cases=prep_ctx.cases,
+                    column_ctx=prep_ctx.column_context,
+                    policy_config=prep_ctx.policy_config,
+                    previous_fingerprint=prep_ctx.previous_fingerprint,
+                    previous_mapped_path=prep_ctx.previous_mapped_path,
+                )
+                with session_scope(_server_deps._session_factory) as s3:
+                    done_job = _make_sync_svc(s3).finalize_execution(prep_ctx, mat_res)
+        except Exception as exc:
+            with session_scope(_server_deps._session_factory) as s_err:
+                _make_sync_svc(s_err).record_execution_failure(job.job_id, exc, mark_failed_on_transient=True)
+            raise
+
         return ApiResponse.ok(
             data=_build_feedback_job_response(done_job),
             status_code=status.HTTP_202_ACCEPTED,
