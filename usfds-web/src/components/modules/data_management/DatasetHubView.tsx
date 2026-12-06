@@ -16,6 +16,7 @@ import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import { ImportDatasetModal } from './ImportDatasetModal';
+import { IngestionOperationsSection } from './IngestionOperationsSection';
 import { useDatasetList } from '../../../hooks/useDatasetList';
 import { useProject } from '../../../hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
@@ -450,6 +451,9 @@ export const DatasetHubView = () => {
             </div>
           )}
         </div>
+
+        {/* ISS-070: ingestion runs, Auto-Pull schedules, Push API keys */}
+        <IngestionOperationsSection projectId={currentProjectId} />
       </div>
 
       {/* Import Dataset Modal */}

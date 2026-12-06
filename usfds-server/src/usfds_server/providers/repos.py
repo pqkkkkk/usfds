@@ -7,6 +7,7 @@ from usfds_infra.database import (
 	SqlFeatureSetRepository,
 	SqlGraphSyncRepository,
 	SqlOlapSyncRepository,
+	SqlSystemSettingsRepository,
 	SqlSystemColumnMetadataRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
@@ -96,3 +97,8 @@ def get_olap_sync_repo(session: Session = Depends(get_db)) -> SqlOlapSyncReposit
 
 def get_custom_report_repo(session: Session = Depends(get_db)) -> SqlCustomReportRepository:
 	return SqlCustomReportRepository(session)
+
+
+# --- ISS-070 pluggable data source ingestion ---------------------------------------------------------------
+def get_system_settings_repo(session: Session = Depends(get_db)) -> SqlSystemSettingsRepository:
+	return SqlSystemSettingsRepository(session)

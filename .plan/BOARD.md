@@ -46,3 +46,4 @@
 | [`pluggable_graph_engine_and_age`](pluggable_graph_engine_and_age.md) | ISS-066 | Done (26-11-30) | M1–M4 | — | per plan §3 (`usfds-infra/graph/**`, `network_graph*`, `graph_sync_state`) <!-- [26-11-30] --> |
 | [`pluggable_olap_engine_and_clickhouse`](pluggable_olap_engine_and_clickhouse.md) | ISS-067 | Done (26-11-30) | M1–M4 | — | per plan §3 (`usfds-infra/analytics/**`, `insight_report*`, `olap_sync_state`) <!-- [26-11-30] --> |
 | [`remote_training_poll_concurrency_fix`](remote_training_poll_concurrency_fix.md) | — | Done (26-12-01) | M1–M4 | — | per plan §3 (`training_service`, `model_versions` rev `5d6e9064f70b`, `training_router`, `useTrainingRunDetail`) <!-- [26-12-01] --> |
+| [`pluggable_data_source_ingestion`](pluggable_data_source_ingestion.md) | ISS-070 | Done (26-12-06) | M1–M5 | — | per plan §3 (`usfds-infra/ingestion/**`, `source_ingestion_service`, `ingestion_router`, `system_settings`, rev `5098edd039cc`) <!-- [26-12-06] --> |

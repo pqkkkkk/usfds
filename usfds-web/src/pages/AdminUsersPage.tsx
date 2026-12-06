@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Users, Shield, Database, ArrowLeft, Plus, Power, KeyRound } from 'lucide-react';
+import { Users, Shield, Database, ArrowLeft, Plus, Power, KeyRound, Plug } from 'lucide-react';
 import { userAdminApi } from '@/api/userAdminApi';
 import { SystemMetadataAdminTab } from '@/components/modules/data_management/SystemMetadataAdminTab';
+import { IngestionConfigAdminTab } from '@/components/modules/data_management/IngestionConfigAdminTab';
 import { useActorContext } from '@/hooks/useActorContext';
 import { useAuth } from '@/hooks/useAuth';
 import type { AdminUserResponse, PermissionDto, RoleDto } from '@/types/auth';
 
-type AdminTab = 'users' | 'roles' | 'metadata';
+type AdminTab = 'users' | 'roles' | 'metadata' | 'ingestion';
 
 export function AdminUsersPage() {
 	const navigate = useNavigate();
@@ -44,7 +45,7 @@ export function AdminUsersPage() {
 	const activeTab: AdminTab =
 		(tab === 'users' && canViewUsersTab) ||
 		(tab === 'roles' && canViewRolesTab) ||
-		(tab === 'metadata' && canManageMetadataTab)
+		((tab === 'metadata' || tab === 'ingestion') && canManageMetadataTab)
 			? tab
 			: firstAllowedTab;
 
@@ -210,6 +211,20 @@ export function AdminUsersPage() {
 								Siêu dữ liệu hệ thống
 							</button>
 						)}
+						{canManageMetadataTab && (
+							<button
+								type="button"
+								onClick={() => setTab('ingestion')}
+								className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
+									activeTab === 'ingestion'
+										? 'bg-brand-600 text-white'
+										: 'bg-dark-900 border border-dark-700 text-slate-300'
+								}`}
+							>
+								<Plug className="w-3.5 h-3.5" />
+								Nguồn dữ liệu & Nạp tự động
+							</button>
+						)}
 					</div>
 				</div>
 
@@ -221,6 +236,8 @@ export function AdminUsersPage() {
 
 				{activeTab === 'metadata' && canManageMetadataTab ? (
 					<SystemMetadataAdminTab />
+				) : activeTab === 'ingestion' && canManageMetadataTab ? (
+					<IngestionConfigAdminTab />
 				) : loading ? (
 					<div className="text-xs text-slate-400">Đang tải dữ liệu...</div>
 				) : activeTab === 'users' && canViewUsersTab ? (

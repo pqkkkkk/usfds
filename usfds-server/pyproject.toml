@@ -21,6 +21,8 @@ uvicorn = "^0.30.0"
 usfds-core = {path = "../usfds-core", develop = true}
 usfds-infra = {path = "../usfds-infra", develop = true}
 python-dotenv = ">=1.0.0"
+# ISS-070: multipart/form-data for the Banking Push API (starlette UploadFile / request.form)
+python-multipart = ">=0.0.9"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0.0"

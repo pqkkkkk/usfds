@@ -59,7 +59,7 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 
 | Concept | As-built | Notes |
 |---|---|---|
-| OLTP DB | PostgreSQL (SQLite locally), 30 ORM tables via Alembic | See [`04-data-model-erd.md`](04-data-model-erd.md). |
+| OLTP DB | PostgreSQL (SQLite locally), 35 ORM tables via Alembic <!-- [26-12-06] +5 ISS-070 tables --> | See [`04-data-model-erd.md`](04-data-model-erd.md). |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
 | Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`USFDS_OLAP_ENGINE=duckdb\|clickhouse`): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
 | Graph DB | **Pluggable `IGraphEngineProvider`** (`USFDS_GRAPH_ENGINE=ladybug\|apache_age`) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
@@ -109,9 +109,13 @@ flowchart LR
 | `usfds-batch-inference` (`batch_inference`) | `batch_inference` | Fire-and-forget | `attempts=1`; skips terminal status |
 | `usfds-batch-inference` (`batch_inference`) | `rule_backtest` | Request/reply | 300 s, `attempts=1` |
 | `usfds-data-pipeline` (`data_pipeline`) | `dataset_ingestion`, `schema_mapping`, `feature_engineering` | Request/reply | 300 s, `attempts=1` |
+| `usfds-data-pipeline` (`data_pipeline`) | `source_ingestion` | Fire-and-forget (`enqueue`, `job_id=ingest-run-{run_id}`) | **`attempts=1`**; 3-phase DB hygiene (`INV-008`): short session → external extract with **no** session → short session; skips non-`PENDING` runs; terminal BullMQ failure marks `ingestion_runs` `FAILED` (`ISS-070`) <!-- [26-12-06] --> |
 | `usfds-analytics` (`analytics`) | `insight_report` | Request/reply | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`** |
 | `usfds-analytics` (`analytics`) | `graph_sync` | Fire-and-forget (`enqueue`) | **`attempts=3`**, exponential backoff; 3-phase DB hygiene (`INV-008`), non-blocking post-inference sync (`ISS-066`) <!-- [26-11-30] --> |
 | `usfds-analytics` (`analytics`) | `olap_sync` | Fire-and-forget post-inference / request-reply manual sync | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`**, 3-phase DB hygiene (`INV-008`, `ISS-067`) <!-- [26-11-30] --> |
+
+<!-- [26-12-06] ISS-070 -->
+**Data source ingestion runtime (`ISS-070`).** External sources are read by pluggable `IDataSourceConnector` adapters (`usfds-infra/ingestion/`, `P-02`): `sql_database` (PostgreSQL; SQLite only with `USFDS_INGESTION_ALLOW_SQLITE=true`) and `external_s3`; Banking Push API (`POST /api/v1/datasets/ingest/push`) writes a temp file → `IFileStorage.upload_file`. Connection secrets are Fernet/MultiFernet-encrypted (`USFDS_CREDENTIALS_ENCRYPTION_KEY`, shared by server and worker; refused in `AUTH_MODE=required` when unset) and never returned by the API. Auto-Pull: `IngestionSchedulerPoller` in `usfds-server` (tick `USFDS_INGESTION_SCHEDULER_TICK_SECONDS`, gated by DB policy `ingestion.policy.scheduler_enabled`) claims due `ingestion_schedules` by compare-and-set on `next_run_at` + live-run guard, then enqueues `source_ingestion`. Business limits (max file size, batch/row caps, timeouts, min/default interval, stale-run timeout) live in `system_settings` key `ingestion.policy` (`P-01`); env holds only infrastructure/secrets. SSRF guard blocks link-local, IPv4/IPv6 loopback, unspecified (`0.0.0.0`, `::`), CGNAT (`100.64.0.0/10`) and cloud metadata hosts; DNS rebinding is a documented residual risk. Push API hardening: the API key is verified (read-only) before the body is read, multipart requires `Content-Length` (`411` otherwise) and is capped by `max_file_size_mb`, and the DB transaction is committed before the body streams so no connection or write lock is held during the upload; a RUNNING run older than `stale_run_timeout_minutes` is failed on BullMQ redelivery, and an enqueue failure marks the run `FAILED`.
 
 Failure semantics (`ISS-021`, `INV-008`):
 - Deterministic errors (`ValueError`, `LookupError`, `FileNotFoundError`, `TypeError`, `MemoryError`, `ResourceConflictError`) are wrapped in `bullmq.UnrecoverableError` → no retry; the server re-raises the original exception.
@@ -124,6 +128,8 @@ All file I/O goes through `IFileStorage`; download authorization in `storage_rou
 | Prefix | Writer | Purpose |
 |---|---|---|
 | `uploads/{purpose}/{project_id\|global}/{uuid}/{filename}` | Client (presigned PUT) | Staging for `dataset_raw`, `detection_input`, `model_plugin` |
+| `uploads/source_ingest/{project_id}/{run_id}/data.parquet` | `PullExecutor` (worker / sync server) | Staged Parquet of a Pull run, removed after import or failure (`ISS-070`) <!-- [26-12-06] --> |
+| `uploads/push_ingest/{project_id}/{uuid}/{filename}` | Push API (`push_dataset`) | Staged Banking Push file (`.csv`/`.parquet`/`.json`; NDJSON stored as `.json`), removed after import or failure (`ISS-070`) <!-- [26-12-06] --> |
 | `datasets/{dataset_id}/raw/{filename}` | `DatasetIngestionService` | Normalized raw file |
 | `datasets/{dataset_id}/mapped/{artifact_id}/mapped.parquet` | `DataMappingService` | Data mapped to system columns |
 | `datasets/{dataset_id}/artifacts/{artifact_id}/...` | Feature engineering / preprocessing | `train_enriched.parquet`, `test_enriched.parquet`, `fitted_feature_engineers.joblib`, `fitted_pipeline.joblib` |

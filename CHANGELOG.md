@@ -2,6 +2,16 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-12-06 — ISS-070: Pluggable Data Source Ingestion (SQL/S3 pull, Auto-Pull, Banking Push API)
+Plan: `.plan/pluggable_data_source_ingestion.md` · Board: `.plan/BOARD.md`
+
+- Core (`usfds-core/.../data_management/{source_ingestion_service,ingestion_ports,system_settings_service}.py`, entities, repo ports): `IDataSourceConnector` registry, `SourceIngestionService` (3-phase runs, watermark advance with the COMPLETED run, idempotent Push, hashed API keys, owner re-validation, stale-run recovery), generic `system_settings` with `ingestion.policy` (`P-01`).
+- Infra (`usfds-infra/ingestion/**`, `security/secret_cipher.py`, Alembic rev `5098edd039cc`): PostgreSQL/SQLite and external S3 connectors, SSRF guard, Fernet/MultiFernet secrets, 5 new tables (`system_settings`, `data_source_connections`, `ingestion_schedules`, `ingestion_runs`, `ingestion_api_keys`), `source_ingestion` queue job.
+- Server (`routers/ingestion_router.py`, `system_metadata_router.py`, `services/ingestion_scheduler.py`): pull/preview/schedules/runs/API-key endpoints, streaming Push API (`X-API-Key` or JWT), `GET/PATCH /system-metadata/ingestion-settings`, Auto-Pull poller (compare-and-set claim). Worker: `handle_source_ingestion` with terminal-failure sync.
+- Web: admin tab "Nguồn dữ liệu & Nạp tự động", Banking SQL DB / External S3 import tabs, schedules, runs and Push API key panels.
+- Docs: `docs/arch/{01,02,03,04}*.md`, `modules/data-and-features.md` synced (`INV-015`); `AGENTS.md` narrowed to allow managed source credentials and Push API keys.
+- Verified: core 310 passed / 15 skipped, infra 99, server 104, worker 17, cli 5, web 140; independent `usfds-review` PASS WITH NOTES after 2 blockers fixed. Known gaps: no default role can create a working Push key without `system_admin`; SQL backlog above `max_pull_rows` fails each cycle; DNS rebinding unmitigated; PostgreSQL source dialect untested.
+
 ## 2026-12-01 — Remote Training Poll Concurrency & 1:1 ModelVersion Uniqueness Fix
 Plan: `.plan/remote_training_poll_concurrency_fix.md` · Board: `.plan/BOARD.md`
 

@@ -13,6 +13,8 @@ from usfds_core.services.data_management.profiling import (
     DataProfilingService
 )
 from usfds_core.services.data_management.service import DataManagementService
+from usfds_core.services.data_management.source_ingestion_service import SourceIngestionService
+from usfds_core.services.data_management.system_settings_service import SystemSettingsService
 from usfds_core.services.data_management.validation import (
     ColumnQualityMetric,
     DataQualityReport,
@@ -32,4 +34,6 @@ __all__ = [
     "LineageNode",
     "LineageEdge",
     "DatasetExportService",
+    "SourceIngestionService",
+    "SystemSettingsService",
 ]

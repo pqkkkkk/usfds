@@ -70,6 +70,7 @@ from usfds_infra.database import (
 )
 from usfds_infra.database.case_repositories import SqliteAuditRepository, SqliteBlacklistRepository, SqliteCaseRepository
 from usfds_infra.graph import DuckDBGraphFactSource, build_graph_engine_registry
+from usfds_infra.ingestion.runner import build_ingestion_runtime, execute_ingestion_run
 from usfds_infra.job_queue import JOB_GRAPH_SYNC, JOB_OLAP_SYNC, QUEUE_ANALYTICS
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,13 @@ class WorkerContext:
 	graph_sync_auto: bool = True
 	graph_engine_override: Optional[IGraphEngineProvider] = None
 	olap_sync_auto: bool = True
+	# Data source ingestion (ISS-070): must mirror the server's settings so secrets decrypt identically.
+	credentials_encryption_key: Optional[str] = None
+	jwt_secret: str = "dev-insecure-usfds-jwt-secret-change-in-prod"
+	auth_mode: str = "local_auto"
+	ingestion_allow_private_networks: bool = True
+	ingestion_blocked_cidrs: str = "169.254.0.0/16,fe80::/10,127.0.0.0/8"
+	ingestion_allow_sqlite: bool = False
 
 
 def _resolve_worker_graph_engine(
@@ -361,6 +369,27 @@ def handle_dataset_ingestion(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[s
 			"dataset_id": str(dataset.dataset_id),
 			"artifact_id": str(artifact.artifact_id),
 		}
+
+
+def handle_source_ingestion(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
+	"""Run one IngestionRun (SQL / external S3 pull or Banking Push payload) to a terminal state (ISS-070).
+
+	Source errors are recorded on the run (FAILED) and returned in the summary; they are not raised, so BullMQ does
+	not retry a deterministic failure. A redelivered job for a finished run is a no-op. 3-phase DB hygiene: the
+	network extraction holds no DB session (INV-008).
+	"""
+	run_id = UUID(str(data["run_id"]))
+	logger.info(f"Executing source ingestion run {run_id}")
+	cipher, registry = build_ingestion_runtime(
+		encryption_key=ctx.credentials_encryption_key,
+		jwt_secret=ctx.jwt_secret,
+		auth_mode=ctx.auth_mode,
+		allow_private_networks=ctx.ingestion_allow_private_networks,
+		blocked_cidrs_csv=ctx.ingestion_blocked_cidrs,
+		allow_sqlite=ctx.ingestion_allow_sqlite,
+		own_database_urls=(ctx.db_url,),
+	)
+	return execute_ingestion_run(ctx.session_factory, ctx.storage, cipher, registry, run_id, ctx.job_queue)
 
 
 def handle_schema_mapping(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
