@@ -255,3 +255,64 @@ def test_worker_failed_listener_syncs_terminal_stalled_run_and_ignores_retry(
 		assert det.status == DetectionJobStatus.FAILED
 		assert "Worker OOM killed" in (det.error_message or "")
 		assert det.completed_at is not None
+
+
+def test_worker_guards_include_source_ingestion_job_and_terminal_failure_sync(session_factory, local_storage):
+	"""ISS-070 / INV-008: JOB_SOURCE_INGESTION is registered 1:1 and a terminal BullMQ failure marks the IngestionRun FAILED (staged file removed)."""
+	import asyncio
+	from types import SimpleNamespace
+	from uuid import uuid4
+
+	from usfds_core.domain.entities.enums import DataSourceType, IngestionRunStatus
+	from usfds_core.domain.entities.ingestion import IngestionRun
+	from usfds_core.domain.entities.system import Project, User
+	from usfds_infra.database import SqlIngestionRunRepository, SqlUserRepository, SqliteProjectRepository
+	from usfds_infra.job_queue import JOB_SOURCE_INGESTION, QUEUE_DATA_PIPELINE
+	from usfds_worker.handlers import WorkerContext
+	from usfds_worker.main import _make_failed_listener
+
+	assert JOB_SOURCE_INGESTION == "source_ingestion"
+	assert JOB_SOURCE_INGESTION in DATA_PIPELINE_QUEUE_HANDLERS
+	assert JOB_SOURCE_INGESTION in _QUEUE_HANDLERS[QUEUE_DATA_PIPELINE]
+
+	project_id, user_id, run_id = uuid4(), uuid4(), uuid4()
+	staged = f"uploads/push_ingest/{project_id}/{run_id}/x.csv"
+	local_storage.save_bytes(staged, b"a,b\n1,2\n")
+	with session_factory() as session:
+		SqlUserRepository(session).save(User(user_id=user_id, username="ing_tester", email="ing@test.local", password_hash="x"))
+		SqliteProjectRepository(session).save(Project(project_id=project_id, user_id=user_id, project_name="Ingest Sync Proj"))
+		SqlIngestionRunRepository(session).save(
+			IngestionRun(
+				run_id=run_id,
+				project_id=project_id,
+				user_id=user_id,
+				source_type=DataSourceType.PUSH_API,
+				status=IngestionRunStatus.RUNNING,
+				staged_path=staged,
+			)
+		)
+		session.commit()
+
+	ctx = WorkerContext(session_factory=session_factory, storage=local_storage)
+
+	async def _exercise():
+		pending_tasks: set[asyncio.Task] = set()
+		listener = _make_failed_listener(ctx, pending_tasks)
+		retry = SimpleNamespace(id=str(run_id), name=JOB_SOURCE_INGESTION, data={"run_id": str(run_id)}, deferredFailure=None, finishedOn=None, failedReason="x")
+		listener(retry, RuntimeError("transient"))
+		if pending_tasks:
+			await asyncio.gather(*list(pending_tasks))
+		with session_factory() as session:
+			assert SqlIngestionRunRepository(session).get_by_id(run_id).status == IngestionRunStatus.RUNNING
+		terminal = SimpleNamespace(id=str(run_id), name=JOB_SOURCE_INGESTION, data={"run_id": str(run_id)}, deferredFailure=None, finishedOn=1700000000000, failedReason="Worker OOM killed")
+		listener(terminal, RuntimeError("Worker OOM killed"))
+		await asyncio.gather(*list(pending_tasks))
+
+	asyncio.run(_exercise())
+
+	with session_factory() as session:
+		run = SqlIngestionRunRepository(session).get_by_id(run_id)
+		assert run.status == IngestionRunStatus.FAILED
+		assert "OOM" in (run.error_message or "")
+		assert run.finished_at is not None
+	assert not local_storage.exists(staged)

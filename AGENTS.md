@@ -113,7 +113,7 @@ Architecture docs (`docs/arch/`), `AGENTS.md`, `README.md` and `docs/design-syst
 
 Before modifying codebase logic, databases, routes, or assets:
 
-1. Ensure no custom UI for API keys is generated. Rely strictly on standard `.env.example` configurations.
+1. Ensure no custom UI for third-party service API keys (LLM, Modal, USFDS's own S3/infra) is generated. Rely strictly on standard `.env.example` configurations. <!-- [26-12-06] ISS-070: narrowed. Allowed: `system_admin`-managed external data source credentials (write-only, encrypted at rest) and issuing/revoking USFDS Push API keys (hash stored, plaintext shown once). -->
 2. Do not delete or rename `README.md` or this file. Maintain all architectural transparency to ensure subsequent agents scale the project with absolute consistency.
 3. Follow the lifecycle in §0.1 end to end: `usfds-plan` (stop for approval) → `usfds-task-workflow` (tests first, final report, push after approval) → `usfds-review` before the final report. Never skip a phase.
 4. **Communication Protocol:** You MUST adopt this exact concise, decisive, and fluff-free tone in all summaries, questions, and chat interactions with the user. Stop guessing; state the facts.

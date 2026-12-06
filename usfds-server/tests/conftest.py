@@ -34,6 +34,10 @@ def server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 		"clickhouse_host": "",
 		"clickhouse_password": "",
 		"olap_sync_auto": True,
+		"credentials_encryption_key": None,
+		"ingestion_scheduler_enabled": False,  # tests drive IngestionSchedulerPoller.poll_once() explicitly
+		"ingestion_allow_sqlite": True,
+		"ingestion_allow_private_networks": True,
 	}
 	for name, value in overrides.items():
 		monkeypatch.setattr(settings, name, value)
@@ -73,6 +77,12 @@ def client_queue_mode(server_settings, monkeypatch: pytest.MonkeyPatch):
 				graph_sync_batch_size=server_settings.graph_sync_batch_size,
 				graph_sync_auto=server_settings.graph_sync_auto,
 				olap_sync_auto=server_settings.olap_sync_auto,
+				credentials_encryption_key=server_settings.credentials_encryption_key,
+				jwt_secret=server_settings.jwt_secret,
+				auth_mode=server_settings.auth_mode,
+				ingestion_allow_private_networks=server_settings.ingestion_allow_private_networks,
+				ingestion_blocked_cidrs=server_settings.ingestion_blocked_cidrs,
+				ingestion_allow_sqlite=server_settings.ingestion_allow_sqlite,
 			)
 		)
 		queue_holder["queue"] = queue

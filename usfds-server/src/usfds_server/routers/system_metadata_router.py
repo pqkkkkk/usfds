@@ -6,6 +6,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from usfds_core.domain.entities.auth import ActorContext
 from usfds_core.domain.entities.system_metadata import SystemColumnMetadata
+from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.domain.schemas.ingestion_policy import IngestionPolicyConfig
+from usfds_core.services.data_management.source_ingestion_service import SourceIngestionService
+from usfds_core.services.data_management.system_settings_service import SystemSettingsService
+from usfds_server.providers.ingestion import get_source_ingestion_service, get_system_settings_service
+from usfds_server.schemas.ingestion_api_schemas import (
+	ConnectionTestResponse,
+	CreateDataSourceRequest,
+	DataSourceConnectionResponse,
+	UpdateDataSourceRequest,
+	UpdateIngestionPolicyRequest,
+)
 from usfds_core.services.data_management.system_metadata_service import SystemMetadataService
 from usfds_server.providers.auth import get_actor_context, require_system_permission
 from usfds_server.providers.data import get_system_metadata_service
@@ -140,3 +152,146 @@ def delete_system_column(
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+# --- ISS-070: ingestion policy & external data source connections (system_admin) ---------------------------
+def _ingestion_http(exc: Exception) -> HTTPException:
+	if isinstance(exc, LookupError):
+		return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc).strip("'\""))
+	if isinstance(exc, ResourceConflictError):
+		return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+	return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+@router.get(
+	"/ingestion-settings",
+	response_model=ApiResponse[IngestionPolicyConfig],
+	summary="Get the data source ingestion policy",
+)
+def get_ingestion_settings(
+	_actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: SystemSettingsService = Depends(get_system_settings_service),
+) -> ApiResponse[IngestionPolicyConfig]:
+	return ApiResponse.ok(data=service.get_ingestion_policy(), message="Ingestion policy retrieved")
+
+
+@router.patch(
+	"/ingestion-settings",
+	response_model=ApiResponse[IngestionPolicyConfig],
+	summary="Update the data source ingestion policy (partial)",
+)
+def update_ingestion_settings(
+	request: UpdateIngestionPolicyRequest,
+	actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: SystemSettingsService = Depends(get_system_settings_service),
+) -> ApiResponse[IngestionPolicyConfig]:
+	try:
+		policy = service.update_ingestion_policy(request.model_dump(exclude_unset=True), updated_by_user_id=actor.user_id)
+	except ValueError as e:
+		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+	return ApiResponse.ok(data=policy, message="Ingestion policy updated")
+
+
+@router.get(
+	"/data-sources",
+	response_model=ApiResponse[List[DataSourceConnectionResponse]],
+	summary="List external data source connections (secrets are never returned)",
+)
+def list_data_sources(
+	_actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: SourceIngestionService = Depends(get_source_ingestion_service),
+) -> ApiResponse[List[DataSourceConnectionResponse]]:
+	return ApiResponse.ok(
+		data=[DataSourceConnectionResponse.from_entity(c) for c in service.list_connections()],
+		message="Data sources retrieved",
+	)
+
+
+@router.post(
+	"/data-sources",
+	response_model=ApiResponse[DataSourceConnectionResponse],
+	status_code=status.HTTP_201_CREATED,
+	summary="Create an external data source connection",
+)
+def create_data_source(
+	request: CreateDataSourceRequest,
+	actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: SourceIngestionService = Depends(get_source_ingestion_service),
+) -> ApiResponse[DataSourceConnectionResponse]:
+	try:
+		conn = service.create_connection(
+			name=request.name,
+			connector_type=request.connector_type,
+			user_id=actor.user_id,
+			non_secret_config=request.non_secret_config,
+			secret=request.secret,
+			project_id=request.project_id,
+		)
+	except (LookupError, ValueError) as e:
+		raise _ingestion_http(e)
+	return ApiResponse.ok(
+		data=DataSourceConnectionResponse.from_entity(conn),
+		status_code=status.HTTP_201_CREATED,
+		message="Data source created",
+	)
+
+
+@router.patch(
+	"/data-sources/{connection_id}",
+	response_model=ApiResponse[DataSourceConnectionResponse],
+	summary="Update a data source connection (empty secret keeps the stored one)",
+)
+def update_data_source(
+	connection_id: UUID,
+	request: UpdateDataSourceRequest,
+	_actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: SourceIngestionService = Depends(get_source_ingestion_service),
+) -> ApiResponse[DataSourceConnectionResponse]:
+	try:
+		conn = service.update_connection(
+			connection_id,
+			name=request.name,
+			non_secret_config=request.non_secret_config,
+			secret=request.secret,
+			is_active=request.is_active,
+		)
+	except (LookupError, ValueError) as e:
+		raise _ingestion_http(e)
+	return ApiResponse.ok(data=DataSourceConnectionResponse.from_entity(conn), message="Data source updated")
+
+
+@router.delete(
+	"/data-sources/{connection_id}",
+	response_model=ApiResponse[dict],
+	summary="Delete a data source connection (409 while an enabled schedule uses it)",
+)
+def delete_data_source(
+	connection_id: UUID,
+	_actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: SourceIngestionService = Depends(get_source_ingestion_service),
+) -> ApiResponse[dict]:
+	try:
+		service.delete_connection(connection_id)
+	except (LookupError, ValueError) as e:
+		raise _ingestion_http(e)
+	return ApiResponse.ok(data={"deleted": True}, message="Data source deleted")
+
+
+@router.post(
+	"/data-sources/{connection_id}/test",
+	response_model=ApiResponse[ConnectionTestResponse],
+	summary="Test connectivity of a data source",
+)
+def test_data_source(
+	connection_id: UUID,
+	_actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: SourceIngestionService = Depends(get_source_ingestion_service),
+) -> ApiResponse[ConnectionTestResponse]:
+	try:
+		result = service.test_connection(connection_id)
+	except (LookupError, ValueError) as e:
+		raise _ingestion_http(e)
+	return ApiResponse.ok(
+		data=ConnectionTestResponse(ok=result.ok, message=result.message, latency_ms=result.latency_ms),
+		message="Connection tested",
+	)

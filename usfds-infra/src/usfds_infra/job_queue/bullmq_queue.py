@@ -23,6 +23,7 @@ JOB_FEATURE_ENGINEERING = "feature_engineering"
 JOB_INSIGHT_REPORT = "insight_report"
 JOB_GRAPH_SYNC = "graph_sync"
 JOB_OLAP_SYNC = "olap_sync"
+JOB_SOURCE_INGESTION = "source_ingestion"
 
 DEFAULT_SCHEMA = "bullmq"
 

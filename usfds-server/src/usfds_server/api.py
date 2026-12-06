@@ -31,6 +31,7 @@ from usfds_server.routers import (
 	dataset_router,
 	detection_router,
 	feature_router,
+	ingestion_router,
 	insight_report_router,
 	project_router,
 	rbac_router,
@@ -43,6 +44,8 @@ from usfds_server.routers import (
 from usfds_server.schemas.base_response import ApiResponse
 
 from usfds_server.services.remote_poller import RemoteTrainingPoller
+from usfds_server.services.ingestion_scheduler import IngestionSchedulerPoller
+from usfds_server.providers.ingestion import get_ingestion_runtime, ingestion_job_queue
 from usfds_server.providers.training import get_remote_provider_registry
 from usfds_server import dependencies as _server_deps
 
@@ -59,8 +62,20 @@ async def lifespan(app: FastAPI):
             interval_seconds=settings.remote_poll_interval_seconds,
         )
         remote_poller.start()
+    ingestion_poller: IngestionSchedulerPoller | None = None
+    if settings.ingestion_scheduler_enabled:
+        ingestion_poller = IngestionSchedulerPoller(
+            session_factory_getter=lambda: _server_deps._session_factory,
+            storage_getter=get_storage,
+            runtime_getter=get_ingestion_runtime,
+            job_queue_getter=ingestion_job_queue,
+            interval_seconds=settings.ingestion_scheduler_tick_seconds,
+        )
+        ingestion_poller.start()
     yield
     # Shutdown: Stop background poller and clean up connections
+    if ingestion_poller is not None:
+        await ingestion_poller.stop()
     if remote_poller is not None:
         await remote_poller.stop()
     teardown_infrastructure()
@@ -167,6 +182,8 @@ app.include_router(auth_router.router)
 app.include_router(user_router.router)
 app.include_router(rbac_router.router)
 app.include_router(project_router)
+# ISS-070: must precede dataset_router so static paths (/sources, /ingest/*) win over `/{dataset_id}`.
+app.include_router(ingestion_router.router)
 app.include_router(dataset_router)
 app.include_router(rule_router)
 app.include_router(training_router)

@@ -11,10 +11,12 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-from usfds_core.domain.entities.enums import DetectionJobStatus, TrainingRunStatus
+from usfds_core.domain.entities.enums import DetectionJobStatus, IngestionRunStatus, TrainingRunStatus
 from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_infra.analytics import ClickHouseConfig, build_analytic_engine_registry
+from usfds_core.storage.staging import cleanup_staged_upload
 from usfds_infra.database import (
+	SqlIngestionRunRepository,
 	SqliteDetectionJobRepository,
 	SqliteTrainingRunRepository,
 	create_postgres_engine,
@@ -30,6 +32,7 @@ from usfds_infra.job_queue import (
 	JOB_PLUGIN_DRY_RUN,
 	JOB_RULE_BACKTEST,
 	JOB_SCHEMA_MAPPING,
+	JOB_SOURCE_INGESTION,
 	JOB_TRAINING_RUN,
 	QUEUE_ANALYTICS,
 	QUEUE_BATCH_INFERENCE,
@@ -52,6 +55,7 @@ from usfds_worker.handlers import (
 	handle_plugin_dry_run,
 	handle_rule_backtest,
 	handle_schema_mapping,
+	handle_source_ingestion,
 	handle_training_run,
 )
 
@@ -73,6 +77,7 @@ DATA_PIPELINE_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
 	JOB_DATASET_INGESTION: handle_dataset_ingestion,
 	JOB_SCHEMA_MAPPING: handle_schema_mapping,
 	JOB_FEATURE_ENGINEERING: handle_feature_engineering,
+	JOB_SOURCE_INGESTION: handle_source_ingestion,
 }
 
 ANALYTICS_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
@@ -126,7 +131,7 @@ def _make_processor(
 	return processor
 
 
-_TERMINAL_SYNC_JOB_NAMES = (JOB_TRAINING_RUN, JOB_BATCH_INFERENCE)
+_TERMINAL_SYNC_JOB_NAMES = (JOB_TRAINING_RUN, JOB_BATCH_INFERENCE, JOB_SOURCE_INGESTION)
 
 
 def _is_terminal_job_failure(job: Any, err: Any = None) -> bool:
@@ -159,7 +164,7 @@ def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = Non
 	data = getattr(job, "data", None) or {}
 	raw_id = (
 		(data.get("run_id") if isinstance(data, dict) else None)
-		if job_name == JOB_TRAINING_RUN
+		if job_name in (JOB_TRAINING_RUN, JOB_SOURCE_INGESTION)
 		else (data.get("job_id") if isinstance(data, dict) else None)
 	) or getattr(job, "id", None)
 	try:
@@ -186,6 +191,21 @@ def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = Non
 				run_repo.save(run)
 				session.commit()
 				logger.warning(f"Marked TrainingRun {target_uuid} FAILED after terminal BullMQ failure: {reason}")
+				return True
+		elif job_name == JOB_SOURCE_INGESTION:
+			ingestion_repo = SqlIngestionRunRepository(session)
+			ing_run = ingestion_repo.get_by_id(target_uuid)
+			if ing_run and ing_run.status in (IngestionRunStatus.PENDING, IngestionRunStatus.RUNNING):
+				ing_run.status = IngestionRunStatus.FAILED
+				ing_run.error_message = reason[:2000]
+				ing_run.finished_at = datetime.now(timezone.utc)
+				ingestion_repo.save(ing_run)
+				session.commit()
+				cleanup_staged_upload(
+					ctx.storage,
+					ing_run.staged_path or f"uploads/source_ingest/{ing_run.project_id}/{ing_run.run_id}/data.parquet",
+				)
+				logger.warning(f"Marked IngestionRun {target_uuid} FAILED after terminal BullMQ failure: {reason}")
 				return True
 		elif job_name == JOB_BATCH_INFERENCE:
 			job_repo = SqliteDetectionJobRepository(session)
@@ -268,6 +288,12 @@ async def _serve(settings: WorkerSettings) -> None:
 		graph_sync_batch_size=settings.graph_sync_batch_size,
 		graph_sync_auto=settings.graph_sync_auto,
 		olap_sync_auto=settings.olap_sync_auto,
+		credentials_encryption_key=settings.credentials_encryption_key,
+		jwt_secret=settings.jwt_secret,
+		auth_mode=settings.auth_mode,
+		ingestion_allow_private_networks=settings.ingestion_allow_private_networks,
+		ingestion_blocked_cidrs=settings.ingestion_blocked_cidrs,
+		ingestion_allow_sqlite=settings.ingestion_allow_sqlite,
 	)
 	opts = {
 		**build_bullmq_opts(settings.db_url, settings.bullmq_schema),
@@ -307,7 +333,7 @@ async def _serve(settings: WorkerSettings) -> None:
 	workers = []
 	for name in queue_names:
 		worker = Worker(name, processors[name], opts)
-		if name in (QUEUE_TRAINING, QUEUE_BATCH_INFERENCE):
+		if name in (QUEUE_TRAINING, QUEUE_BATCH_INFERENCE, QUEUE_DATA_PIPELINE):
 			worker.on("failed", failed_listener)
 		workers.append(worker)
 	logger.info(f"usfds-worker listening on {', '.join(queue_names)}")
