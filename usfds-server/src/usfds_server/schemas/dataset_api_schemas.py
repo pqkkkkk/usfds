@@ -19,6 +19,29 @@ class ImportDatasetRequest(BaseModel):
 
 
 
+class LabelFeedbackJobResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    job_id: UUID
+    project_id: UUID
+    dataset_id: UUID
+    trigger_source: str
+    status: str
+    source_watermark: str
+    planned_artifact_id: Optional[UUID] = None
+    result_artifact_id: Optional[UUID] = None
+    label_fingerprint: Optional[str] = None
+    policy_snapshot: Optional[Dict[str, Any]] = None
+    summary: Optional[Dict[str, Any]] = None
+    next_maturity_at: Optional[datetime] = None
+    error_message: Optional[str] = None
+    created_by: Optional[str] = None
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    duration_seconds: Optional[float] = None
+
+
 class DatasetResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -31,6 +54,10 @@ class DatasetResponse(BaseModel):
     description: Optional[str] = None
     contains_pii: bool = False
     data_classification: Optional[str] = None
+    dataset_purpose: str = "TRAINING"
+    training_readiness: str = "READY"
+    source_metadata: Optional[Dict[str, Any]] = None
+    latest_feedback_job: Optional[LabelFeedbackJobResponse] = None
     status: str = "ACTIVE"
     archived_at: Optional[datetime] = None
     created_at: datetime
@@ -114,6 +141,29 @@ class DatasetPreviewResponse(BaseModel):
     rows: List[Dict[str, Any]]
 
 
+class PromoteReadinessRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    reason: str = Field(..., min_length=1)
+
+
+class PromoteReadinessResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    dataset: DatasetResponse
+    feedback_job: LabelFeedbackJobResponse
+
+
+class CombineDatasetsRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    project_id: UUID
+    dataset_ids: List[UUID] = Field(..., min_length=2)
+    dataset_name: str = Field(..., min_length=1, max_length=100)
+    display_name: Optional[str] = Field(default=None, max_length=255)
+    description: Optional[str] = None
+
+
 __all__ = [
     "ImportDatasetRequest",
     "DatasetCreateRequest",
@@ -123,4 +173,8 @@ __all__ = [
     "ForkBranchRequest",
     "ExportDatasetRequest",
     "DatasetPreviewResponse",
+    "LabelFeedbackJobResponse",
+    "PromoteReadinessRequest",
+    "PromoteReadinessResponse",
+    "CombineDatasetsRequest",
 ]

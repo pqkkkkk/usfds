@@ -3,7 +3,10 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { API, server } from '@/test/server';
 import { renderWithProviders } from '@/test/renderWithProviders';
+import { Route, Routes } from 'react-router-dom';
 import { DatasetHubView } from './DatasetHubView';
+import { DataPipelineWorkspace } from './DataPipelineWorkspace';
+import { TrainingWizardView } from '../model/TrainingWizardView';
 import { storageApi } from '@/api/storageApi';
 import { datasetApi } from '@/api/datasetApi';
 import { detectionApi } from '@/api/detectionApi';
@@ -394,5 +397,313 @@ describe('DatasetHubView', () => {
 		await waitFor(() => {
 			expect(unarchivedCalls).toEqual(['ds-archived']);
 		});
+	});
+});
+
+describe('Label Feedback UI integration', () => {
+	it('test_dataset_hub_and_workspace_feedback_badges_sync_promote_combine', async () => {
+		let combinePayload: Record<string, unknown> | null = null;
+		let syncCalled = false;
+		let promoteBody: Record<string, unknown> | null = null;
+		let pendingReadiness: 'PENDING_LABELS' | 'READY' = 'PENDING_LABELS';
+
+		const baseDatasets = () => [
+			{
+				dataset_id: 'ds-train-ready',
+				project_id: 'proj-fb',
+				user_id: '00000000-0000-0000-0000-000000000001',
+				dataset_name: 'hist_train',
+				status: 'ACTIVE',
+				dataset_purpose: 'TRAINING',
+				training_readiness: 'READY',
+				contains_pii: false,
+				latest_stage: 'MAPPED',
+				artifacts_count: 2,
+				created_at: '2026-12-01T00:00:00Z',
+			},
+			{
+				dataset_id: 'ds-inf-ready',
+				project_id: 'proj-fb',
+				user_id: '00000000-0000-0000-0000-000000000001',
+				dataset_name: 'dec_batch_inf_ready',
+				status: 'ACTIVE',
+				dataset_purpose: 'INFERENCE',
+				training_readiness: 'READY',
+				contains_pii: false,
+				latest_stage: 'MAPPED',
+				artifacts_count: 2,
+				latest_feedback_job: {
+					job_id: 'job-ready-1',
+					project_id: 'proj-fb',
+					dataset_id: 'ds-inf-ready',
+					trigger_source: 'AUTO_POLLER',
+					status: 'COMPLETED',
+					source_watermark: 'wm-1',
+					created_at: '2026-12-05T00:00:00Z',
+				},
+				created_at: '2026-12-02T00:00:00Z',
+			},
+			{
+				dataset_id: 'ds-inf-pending',
+				project_id: 'proj-fb',
+				user_id: '00000000-0000-0000-0000-000000000001',
+				dataset_name: 'dec_batch_inf_pending',
+				status: 'ACTIVE',
+				dataset_purpose: 'INFERENCE',
+				training_readiness: pendingReadiness,
+				contains_pii: false,
+				latest_stage: 'MAPPED',
+				artifacts_count: 2,
+				created_at: '2026-12-03T00:00:00Z',
+			},
+		];
+
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								project_id: 'proj-fb',
+								project_name: 'Feedback Project',
+								status: 'ACTIVE',
+								user_id: '00000000-0000-0000-0000-000000000001',
+								is_schema_locked: true,
+								datasets_count: 3,
+								rules_count: 1,
+								detection_jobs_count: 1,
+								created_at: '2026-12-01T00:00:00Z',
+								updated_at: '2026-12-01T00:00:00Z',
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/datasets`, () =>
+				HttpResponse.json({
+					success: true,
+					data: { items: baseDatasets(), nextCursor: null },
+				})
+			),
+			http.get(`${API}/v1/datasets/:datasetId`, ({ params }) => {
+				const id = String(params.datasetId);
+				const ds = baseDatasets().find((d) => d.dataset_id === id) ?? baseDatasets()[2];
+				return HttpResponse.json({
+					success: true,
+					data: {
+						dataset: ds,
+						artifacts: [
+							{
+								artifact_id: `raw-${id}`,
+								dataset_id: id,
+								parent_artifact_id: null,
+								pipeline_stage: 'RAW',
+								storage_path: `datasets/${id}/raw`,
+								output_paths: { raw: `datasets/${id}/raw/raw.parquet` },
+								created_at: '2026-12-03T00:00:00Z',
+							},
+							{
+								artifact_id: `mapped-${id}`,
+								dataset_id: id,
+								parent_artifact_id: `raw-${id}`,
+								pipeline_stage: 'MAPPED',
+								storage_path: `datasets/${id}/mapped`,
+								output_paths: { mapped: `datasets/${id}/mapped/mapped.parquet` },
+								created_at: '2026-12-03T01:00:00Z',
+							},
+							{
+								artifact_id: `fe-${id}`,
+								dataset_id: id,
+								parent_artifact_id: `mapped-${id}`,
+								pipeline_stage: 'FEATURE_ENGINEERED',
+								validation_status: 'PASSED',
+								storage_path: `datasets/${id}/fe`,
+								output_paths: { train: `datasets/${id}/fe/train.parquet` },
+								created_at: '2026-12-03T02:00:00Z',
+							},
+						],
+						lineage: { dataset_id: id, nodes: [], edges: [] },
+					},
+				});
+			}),
+			http.get(`${API}/v1/datasets/ds-inf-pending/feedback-jobs`, () =>
+				HttpResponse.json({
+					success: true,
+					data: [
+						{
+							job_id: 'fb-job-1',
+							project_id: 'proj-fb',
+							dataset_id: 'ds-inf-pending',
+							trigger_source: 'AUTO_POLLER',
+							status: 'COMPLETED',
+							source_watermark: 'wm-p1',
+							summary: {
+								verified_fraud_count: 3,
+								verified_legit_count: 2,
+								allow_matured_count: 45,
+								open_case_count: 4,
+								flagged_unsent_count: 1,
+								total_labeled_rows: 50,
+								failed_reasons: ['Cần xác minh thêm ca điều tra (hiện đạt 5/10).'],
+							},
+							created_at: '2026-12-05T10:00:00Z',
+							completed_at: '2026-12-05T10:00:05Z',
+						},
+					],
+				})
+			),
+			http.post(`${API}/v1/datasets/ds-inf-pending/feedback-sync`, () => {
+				syncCalled = true;
+				return HttpResponse.json(
+					{
+						success: true,
+						data: {
+							job_id: 'fb-job-manual',
+							project_id: 'proj-fb',
+							dataset_id: 'ds-inf-pending',
+							trigger_source: 'MANUAL',
+							status: 'COMPLETED',
+							source_watermark: 'wm-p1',
+							created_at: '2026-12-05T10:05:00Z',
+						},
+					},
+					{ status: 202 }
+				);
+			}),
+			http.post(`${API}/v1/datasets/ds-inf-pending/promote-readiness`, async ({ request }) => {
+				promoteBody = (await request.json()) as Record<string, unknown>;
+				pendingReadiness = 'READY';
+				return HttpResponse.json({
+					success: true,
+					data: {
+						dataset: baseDatasets()[2],
+						feedback_job: {
+							job_id: 'fb-job-promote',
+							project_id: 'proj-fb',
+							dataset_id: 'ds-inf-pending',
+							trigger_source: 'MANUAL_PROMOTE',
+							status: 'COMPLETED',
+							source_watermark: 'wm-p2',
+							created_at: '2026-12-05T10:06:00Z',
+						},
+					},
+				});
+			}),
+			http.post(`${API}/v1/datasets/combine`, async ({ request }) => {
+				combinePayload = (await request.json()) as Record<string, unknown>;
+				return HttpResponse.json(
+					{
+						success: true,
+						data: {
+							dataset: {
+								dataset_id: 'ds-combined-1',
+								project_id: 'proj-fb',
+								user_id: '00000000-0000-0000-0000-000000000001',
+								dataset_name: combinePayload.dataset_name,
+								dataset_purpose: 'TRAINING',
+								training_readiness: 'READY',
+								contains_pii: false,
+								artifacts_count: 1,
+								created_at: '2026-12-05T10:10:00Z',
+							},
+							artifacts: [],
+							lineage: { dataset_id: 'ds-combined-1', nodes: [], edges: [] },
+						},
+					},
+					{ status: 201 }
+				);
+			}),
+			http.get(`${API}/v1/training/models`, () =>
+				HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })
+			),
+			http.get(`${API}/v1/features`, () =>
+				HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })
+			),
+			http.get(`${API}/v1/feature-sets`, () =>
+				HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })
+			),
+			http.get(`${API}/v1/features/compatibility`, () =>
+				HttpResponse.json({
+					success: true,
+					data: { available_columns: [], available_count: 0, unavailable_count: 0, items: [] },
+				})
+			)
+		);
+
+		// 1. DatasetHubView: badges, filters, and Combine Datasets flow
+		const hubView = renderWithProviders(
+			<Routes>
+				<Route path="/datasets" element={<DatasetHubView />} />
+				<Route path="/datasets/:datasetId" element={<div>Detail Redirected</div>} />
+			</Routes>,
+			{ initialEntries: ['/datasets'] }
+		);
+
+		expect(await screen.findByText('hist_train')).toBeInTheDocument();
+		expect(screen.getByText('dec_batch_inf_ready')).toBeInTheDocument();
+		expect(screen.getByText('dec_batch_inf_pending')).toBeInTheDocument();
+		expect(screen.getAllByText('Inference').length).toBeGreaterThanOrEqual(2);
+		expect(screen.getAllByText('Chờ nhãn').length).toBeGreaterThanOrEqual(1);
+
+		// Filter to Inference datasets
+		fireEvent.click(screen.getByRole('button', { name: /Inference \(2\)/i }));
+		await waitFor(() => expect(screen.queryByText('hist_train')).not.toBeInTheDocument());
+		expect(await screen.findByText('dec_batch_inf_ready')).toBeInTheDocument();
+
+		// Reset to all sources, select both READY datasets & open Combine modal
+		fireEvent.click(screen.getByRole('button', { name: /Tất cả nguồn/i }));
+		expect(await screen.findByText('hist_train')).toBeInTheDocument();
+		fireEvent.click(screen.getByLabelText('Chọn tập dữ liệu hist_train'));
+		fireEvent.click(screen.getByLabelText('Chọn tập dữ liệu dec_batch_inf_ready'));
+
+		const combineBtn = await screen.findByRole('button', { name: /Gộp tập dữ liệu \(2\)/i });
+		fireEvent.click(combineBtn);
+		expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+		fireEvent.change(screen.getByLabelText(/Tên mã tập dữ liệu mới/i), {
+			target: { value: 'combined_loop_v2' },
+		});
+		fireEvent.click(screen.getByRole('button', { name: /Gộp thành tập huấn luyện mới/i }));
+
+		await waitFor(() => expect(combinePayload).not.toBeNull());
+		const sentCombine = combinePayload as unknown as Record<string, unknown>;
+		expect(sentCombine.dataset_ids).toEqual(['ds-train-ready', 'ds-inf-ready']);
+		expect(sentCombine.dataset_name).toBe('combined_loop_v2');
+		hubView.unmount();
+
+		// 2. DataPipelineWorkspace: FeedbackReadinessBanner + Sync Now + Promote
+		const wsView = renderWithProviders(
+			<Routes>
+				<Route path="/datasets/:datasetId/workspace/:stepId" element={<DataPipelineWorkspace />} />
+			</Routes>,
+			{ initialEntries: ['/datasets/ds-inf-pending/workspace/step-feature-eng?artifactId=mapped-ds-inf-pending'] }
+		);
+
+		expect(await screen.findByText(/Chờ nhãn điều tra/i)).toBeInTheDocument();
+		expect(screen.getByText(/Cần xác minh thêm ca điều tra/i)).toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole('button', { name: /Đồng bộ nhãn ngay/i }));
+		await waitFor(() => expect(syncCalled).toBe(true));
+
+		fireEvent.click(screen.getByRole('button', { name: /Mở khóa huấn luyện thủ công/i }));
+		fireEvent.change(screen.getByLabelText(/Lý do mở khóa huấn luyện thủ công/i), {
+			target: { value: 'Đã kiểm tra dữ liệu và đủ nhãn tối thiểu' },
+		});
+		fireEvent.click(screen.getByRole('button', { name: /Xác nhận mở khóa/i }));
+
+		await waitFor(() => expect(promoteBody).not.toBeNull());
+		const sentPromote = promoteBody as unknown as Record<string, unknown>;
+		expect(sentPromote.reason).toBe('Đã kiểm tra dữ liệu và đủ nhãn tối thiểu');
+		wsView.unmount();
+
+		// 3. TrainingWizardView excludes PENDING_LABELS datasets when rendering selector
+		pendingReadiness = 'PENDING_LABELS';
+		const wizardView = renderWithProviders(<TrainingWizardView />);
+		await waitFor(() => expect(screen.getByText(/dec_batch_inf_ready.*\[Inference · Đã phản hồi nhãn\]/i)).toBeInTheDocument());
+		expect(screen.queryByText(/dec_batch_inf_pending/i)).not.toBeInTheDocument();
+		expect(screen.getByText(/hist_train/i)).toBeInTheDocument();
+		wizardView.unmount();
 	});
 });

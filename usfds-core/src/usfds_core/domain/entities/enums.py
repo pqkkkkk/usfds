@@ -291,3 +291,33 @@ class WatermarkType(StrEnum):
     TIMESTAMP = "TIMESTAMP"
     NUMERIC = "NUMERIC"
     S3_LAST_MODIFIED = "S3_LAST_MODIFIED"
+
+
+class DatasetPurpose(StrEnum):
+    """Origin purpose of a Dataset (TRAINING vs INFERENCE) (ISS-071)."""
+    TRAINING = "TRAINING"
+    INFERENCE = "INFERENCE"
+
+
+class TrainingReadiness(StrEnum):
+    """Whether a Dataset has verified/matured labels ready for FE and ML training (ISS-071)."""
+    READY = "READY"
+    PENDING_LABELS = "PENDING_LABELS"
+
+
+class FeedbackJobStatus(StrEnum):
+    """Execution lifecycle status of a LabelFeedbackJob (ISS-071)."""
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    SKIPPED = "SKIPPED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class FeedbackTriggerSource(StrEnum):
+    """Trigger source of a LabelFeedbackJob or readiness promotion (ISS-071)."""
+    AUTO_POLLER = "AUTO_POLLER"
+    MANUAL = "MANUAL"
+    POLICY_CHANGE = "POLICY_CHANGE"
+    MANUAL_PROMOTE = "MANUAL_PROMOTE"

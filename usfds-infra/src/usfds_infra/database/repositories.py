@@ -19,6 +19,7 @@ from usfds_infra.database.repos.auth import (
 	SqlUserSessionRepository,
 )
 from usfds_infra.database.repos.system_metadata import SqlSystemColumnMetadataRepository
+from usfds_infra.database.repos.feedback import SqlLabelFeedbackJobRepository, SqlSystemConfigRepository
 from usfds_infra.database.repos.feature import SqlFeatureRepository, SqlFeatureSetRepository
 from usfds_infra.database.repos.graph_sync import SqlGraphSyncRepository
 from usfds_infra.database.repos.olap_sync import SqlOlapSyncRepository
@@ -47,6 +48,8 @@ __all__ = [
 	"SqlPermissionRepository",
 	"SqlProjectMemberRepository",
 	"SqlSystemColumnMetadataRepository",
+	"SqlSystemConfigRepository",
+	"SqlLabelFeedbackJobRepository",
 	"SqlFeatureRepository",
 	"SqlFeatureSetRepository",
 	"SqlGraphSyncRepository",

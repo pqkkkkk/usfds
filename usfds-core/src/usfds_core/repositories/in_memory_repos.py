@@ -273,6 +273,8 @@ class InMemoryDatasetRepository(IDatasetRepository):
         search: Optional[str] = None,
         include_archived: bool = False,
         status: Optional[Union[DatasetStatus, str]] = None,
+        purpose: Optional[Any] = None,
+        readiness: Optional[Any] = None,
     ) -> List[Dataset]:
         res = list(self._datasets.values())
         if project_id:
@@ -287,6 +289,18 @@ class InMemoryDatasetRepository(IDatasetRepository):
             res = [
                 d for d in res
                 if (d.status.value if hasattr(d.status, "value") else str(d.status)) != DatasetStatus.ARCHIVED.value
+            ]
+        if purpose is not None:
+            p_val = purpose.value if hasattr(purpose, "value") else str(purpose)
+            res = [
+                d for d in res
+                if (d.dataset_purpose.value if hasattr(d.dataset_purpose, "value") else str(d.dataset_purpose)) == p_val
+            ]
+        if readiness is not None:
+            r_val = readiness.value if hasattr(readiness, "value") else str(readiness)
+            res = [
+                d for d in res
+                if (d.training_readiness.value if hasattr(d.training_readiness, "value") else str(d.training_readiness)) == r_val
             ]
         if search:
             lower_s = search.lower()

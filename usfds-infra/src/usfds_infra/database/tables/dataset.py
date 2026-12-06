@@ -29,6 +29,9 @@ class DatasetModel(Base, TimestampMixin):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     contains_pii: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     data_classification: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    dataset_purpose: Mapped[str] = mapped_column(String(32), default="TRAINING", server_default="TRAINING", nullable=False, index=True)
+    training_readiness: Mapped[str] = mapped_column(String(32), default="READY", server_default="READY", nullable=False, index=True)
+    source_metadata: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="ACTIVE", server_default="ACTIVE", nullable=False, index=True)
     archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 

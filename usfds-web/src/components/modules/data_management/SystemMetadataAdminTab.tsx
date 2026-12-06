@@ -11,6 +11,7 @@ import {
 	X,
 } from 'lucide-react';
 import { useSystemMetadata } from '@/hooks/useSystemMetadata';
+import { LabelFeedbackPolicySection } from './LabelFeedbackPolicySection';
 import type {
 	ColumnMlRole,
 	LogicalDataType,
@@ -554,6 +555,8 @@ export function SystemMetadataAdminTab() {
 					</div>
 				)}
 			</div>
+
+			<LabelFeedbackPolicySection />
 		</div>
 	);
 }

@@ -28,6 +28,105 @@ export const defaultHandlers = [
 		})
 	),
 	http.get(`${API}/v1/projects`, () => HttpResponse.json({ success: true, data: { items: [], nextCursor: null } })),
+	http.get(`${API}/v1/system-metadata/label-feedback-policy`, () =>
+		HttpResponse.json({
+			success: true,
+			data: {
+				config: {
+					unflagged_policy: 'assume_legit_after_maturity',
+					unflagged_params: { maturity_days: 7, maturity_reference: 'tx_timestamp' },
+					readiness_policy: 'threshold_ratio',
+					readiness_params: { min_verified_cases: 1, min_resolution_ratio: 0.8 },
+					min_labeled_rows: 20,
+					min_positive_samples: 1,
+					min_negative_samples: 1,
+					debounce_seconds: 120,
+					allow_manual_promote: true,
+				},
+				available_unflagged_policies: [
+					{
+						policy_key: 'assume_legit_after_maturity',
+						display_name: 'Mặc định hợp lệ sau thời gian trưởng thành (ALLOW → 0)',
+						description: 'Gán nhãn 0 cho giao dịch ALLOW sau maturity_days ngày.',
+						params_schema: [
+							{
+								name: 'maturity_days',
+								label: 'Số ngày trưởng thành (maturity_days)',
+								param_type: 'integer',
+								default: 0,
+								min_value: 0,
+								max_value: 365,
+							},
+							{
+								name: 'maturity_reference',
+								label: 'Mốc thời gian tính trưởng thành',
+								param_type: 'select',
+								default: 'tx_timestamp',
+								options: [
+									{ value: 'tx_timestamp', label: 'Thời điểm giao dịch (tx_timestamp)' },
+									{ value: 'job_completed_at', label: 'Thời điểm hoàn tất phát hiện (job_completed_at)' },
+								],
+							},
+						],
+					},
+				],
+				available_readiness_policies: [
+					{
+						policy_key: 'threshold_ratio',
+						display_name: 'Ngưỡng số ca xác minh tối thiểu & tỷ lệ giải quyết cảnh báo',
+						description: 'Đạt tỷ lệ ca điều tra hoàn tất tối thiểu.',
+						params_schema: [
+							{
+								name: 'min_verified_cases',
+								label: 'Số ca đã xác minh tối thiểu',
+								param_type: 'integer',
+								default: 1,
+								min_value: 0,
+							},
+							{
+								name: 'min_resolution_ratio',
+								label: 'Tỷ lệ cảnh báo đã giải quyết tối thiểu (0.0 – 1.0)',
+								param_type: 'number',
+								default: 0.8,
+								min_value: 0,
+								max_value: 1,
+							},
+						],
+					},
+				],
+				updated_at: '2026-12-06T00:00:00Z',
+				updated_by: 'system',
+			},
+		})
+	),
+	http.get(`${API}/v1/datasets/:datasetId/feedback-jobs`, () =>
+		HttpResponse.json({ success: true, data: [] })
+	),
+	http.get(`${API}/v1/datasets/ingestion-runs`, () =>
+		HttpResponse.json({ success: true, data: [] })
+	),
+	http.get(`${API}/v1/datasets/ingestion-schedules`, () =>
+		HttpResponse.json({ success: true, data: [] })
+	),
+	http.get(`${API}/v1/datasets/ingestion-api-keys`, () =>
+		HttpResponse.json({ success: true, data: [] })
+	),
+	http.get(`${API}/v1/system-metadata/ingestion-settings`, () =>
+		HttpResponse.json({
+			success: true,
+			data: {
+				max_file_size_mb: 250,
+				max_pull_rows: 200000,
+				pull_batch_size: 20000,
+				query_timeout_seconds: 120,
+				min_interval_minutes: 1,
+				default_interval_minutes: 60,
+				default_watermark_lag_seconds: 10,
+				stale_run_timeout_minutes: 30,
+				scheduler_enabled: true,
+			},
+		})
+	),
 ];
 
 export const server = setupServer(...defaultHandlers);

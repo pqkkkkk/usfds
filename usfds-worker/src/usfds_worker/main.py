@@ -11,12 +11,18 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
-from usfds_core.domain.entities.enums import DetectionJobStatus, IngestionRunStatus, TrainingRunStatus
+from usfds_core.domain.entities.enums import (
+	DetectionJobStatus,
+	FeedbackJobStatus,
+	IngestionRunStatus,
+	TrainingRunStatus,
+)
 from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_infra.analytics import ClickHouseConfig, build_analytic_engine_registry
 from usfds_core.storage.staging import cleanup_staged_upload
 from usfds_infra.database import (
 	SqlIngestionRunRepository,
+	SqlLabelFeedbackJobRepository,
 	SqliteDetectionJobRepository,
 	SqliteTrainingRunRepository,
 	create_postgres_engine,
@@ -24,10 +30,12 @@ from usfds_infra.database import (
 )
 from usfds_infra.job_queue import (
 	JOB_BATCH_INFERENCE,
+	JOB_DATASET_COMBINE,
 	JOB_DATASET_INGESTION,
 	JOB_FEATURE_ENGINEERING,
 	JOB_GRAPH_SYNC,
 	JOB_INSIGHT_REPORT,
+	JOB_LABEL_FEEDBACK_SYNC,
 	JOB_OLAP_SYNC,
 	JOB_PLUGIN_DRY_RUN,
 	JOB_RULE_BACKTEST,
@@ -47,10 +55,12 @@ from usfds_worker.config import WorkerSettings
 from usfds_worker.handlers import (
 	WorkerContext,
 	handle_batch_inference,
+	handle_dataset_combine,
 	handle_dataset_ingestion,
 	handle_feature_engineering,
 	handle_graph_sync,
 	handle_insight_report,
+	handle_label_feedback_sync,
 	handle_olap_sync,
 	handle_plugin_dry_run,
 	handle_rule_backtest,
@@ -78,6 +88,8 @@ DATA_PIPELINE_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
 	JOB_SCHEMA_MAPPING: handle_schema_mapping,
 	JOB_FEATURE_ENGINEERING: handle_feature_engineering,
 	JOB_SOURCE_INGESTION: handle_source_ingestion,
+	JOB_LABEL_FEEDBACK_SYNC: handle_label_feedback_sync,
+	JOB_DATASET_COMBINE: handle_dataset_combine,
 }
 
 ANALYTICS_QUEUE_HANDLERS: Dict[str, HandlerFn] = {
@@ -131,7 +143,12 @@ def _make_processor(
 	return processor
 
 
-_TERMINAL_SYNC_JOB_NAMES = (JOB_TRAINING_RUN, JOB_BATCH_INFERENCE, JOB_SOURCE_INGESTION)
+_TERMINAL_SYNC_JOB_NAMES = (
+	JOB_TRAINING_RUN,
+	JOB_BATCH_INFERENCE,
+	JOB_SOURCE_INGESTION,
+	JOB_LABEL_FEEDBACK_SYNC,
+)
 
 
 def _is_terminal_job_failure(job: Any, err: Any = None) -> bool:
@@ -154,7 +171,7 @@ def _is_terminal_job_failure(job: Any, err: Any = None) -> bool:
 
 
 def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = None) -> bool:
-	"""Mark PENDING/RUNNING TrainingRun or DetectionJob as FAILED when BullMQ fails a job terminally (ISS-061)."""
+	"""Mark PENDING/RUNNING TrainingRun, DetectionJob, or LabelFeedbackJob as FAILED when BullMQ fails a job terminally (ISS-061, ISS-070)."""
 	job_name = getattr(job, "name", None)
 	if job_name not in _TERMINAL_SYNC_JOB_NAMES:
 		return False
@@ -217,6 +234,17 @@ def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = Non
 				job_repo.save(det_job)
 				session.commit()
 				logger.warning(f"Marked DetectionJob {target_uuid} FAILED after terminal BullMQ failure: {reason}")
+				return True
+		elif job_name == JOB_LABEL_FEEDBACK_SYNC:
+			fb_repo = SqlLabelFeedbackJobRepository(session)
+			fb_job = fb_repo.get_by_id(target_uuid)
+			if fb_job and fb_job.status in (FeedbackJobStatus.PENDING, FeedbackJobStatus.RUNNING):
+				fb_job.status = FeedbackJobStatus.FAILED
+				fb_job.error_message = reason
+				fb_job.completed_at = datetime.now(timezone.utc)
+				fb_repo.save(fb_job)
+				session.commit()
+				logger.warning(f"Marked LabelFeedbackJob {target_uuid} FAILED after terminal BullMQ failure: {reason}")
 				return True
 	return False
 

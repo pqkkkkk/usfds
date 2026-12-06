@@ -19,12 +19,16 @@ from usfds_server.schemas.ingestion_api_schemas import (
 	UpdateIngestionPolicyRequest,
 )
 from usfds_core.services.data_management.system_metadata_service import SystemMetadataService
+from usfds_core.services.feedback import LabelFeedbackConfigService
 from usfds_server.providers.auth import get_actor_context, require_system_permission
 from usfds_server.providers.data import get_system_metadata_service
+from usfds_server.providers.feedback import get_label_feedback_config_service
 from usfds_server.schemas.base_response import ApiResponse
 from usfds_server.schemas.system_metadata_api_schemas import (
 	CreateSystemColumnRequest,
+	LabelFeedbackPolicyResponse,
 	SystemColumnMetadataResponse,
+	UpdateLabelFeedbackPolicyRequest,
 	UpdateSystemColumnRequest,
 )
 
@@ -295,3 +299,39 @@ def test_data_source(
 		data=ConnectionTestResponse(ok=result.ok, message=result.message, latency_ms=result.latency_ms),
 		message="Connection tested",
 	)
+
+
+@router.get(
+	"/label-feedback-policy",
+	response_model=ApiResponse[LabelFeedbackPolicyResponse],
+	summary="Get configurable Label Feedback Loop policy settings and available plugin catalogs",
+)
+def get_label_feedback_policy(
+	_actor: ActorContext = Depends(get_actor_context),
+	service: LabelFeedbackConfigService = Depends(get_label_feedback_config_service),
+) -> ApiResponse[LabelFeedbackPolicyResponse]:
+	payload = service.get_config_with_catalog()
+	return ApiResponse.ok(
+		data=LabelFeedbackPolicyResponse.model_validate(payload),
+		message="Label feedback policy retrieved successfully",
+	)
+
+
+@router.put(
+	"/label-feedback-policy",
+	response_model=ApiResponse[LabelFeedbackPolicyResponse],
+	summary="Update Label Feedback Loop policies and readiness thresholds (Admin only)",
+)
+def update_label_feedback_policy(
+	request: UpdateLabelFeedbackPolicyRequest,
+	actor: ActorContext = Depends(require_system_permission("system_metadata:manage")),
+	service: LabelFeedbackConfigService = Depends(get_label_feedback_config_service),
+) -> ApiResponse[LabelFeedbackPolicyResponse]:
+	try:
+		updated = service.update_config(request.model_dump(mode="json"), updated_by=actor.username)
+		return ApiResponse.ok(
+			data=LabelFeedbackPolicyResponse.model_validate(updated),
+			message="Cập nhật chính sách phản hồi nhãn thành công",
+		)
+	except ValueError as exc:
+		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))

@@ -1,12 +1,12 @@
 # Module 5 — Investigation, Case Management & Network Graph
-<!-- [26-11-27] Created. [26-11-28] English rewrite. [26-11-30] Pluggable Graph Engine (ISS-066). [26-12-03] Deduplicated state machine & C5 refs to 02, removed INV-012 tag. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite. [26-11-30] Pluggable Graph Engine (ISS-066). [26-12-03] Deduplicated state machine & C5 refs to 02, removed INV-012 tag. [26-12-06] Clarified watermark-driven label feedback read contract (zero write hooks in CaseService). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
   - Turns suspicious transactions (`REVIEW` / `REJECT`) into investigation cases (`Case`), computes `priority_score` (0–100) and `RiskLevel`, resolves (`RESOLVED_FRAUD` / `RESOLVED_LEGITIMATE`), reopens, and writes an append-only `AuditLog`.
   - Manages the entity blacklist (`EntityBlacklist`: `USER_ID`, `CARD_ID`, `DEVICE_ID`, `IP_ADDRESS`, `MERCHANT_ID`) created from confirmed fraud cases.
   - Builds user behavior profiles (30 / 90 days) with DuckDB and multi-entity **graph exploration** via engine-agnostic `NetworkGraphService` backed by pluggable `IGraphEngineProvider` (`LadybugGraphEngine` `:memory:` default or persistent `ApacheAgeGraphEngine` on PostgreSQL + Apache AGE) and `GraphSyncService` (`P-02`).
-- **Does not:** score models or write `ProjectWarehouse`; block transactions in the rule engine. It only supplies `Case` and `EntityBlacklist` data to insight, graph overlay, and compliance reports.
+- **Does not:** score models or write `ProjectWarehouse`; block transactions in the rule engine; push or enqueue feedback jobs directly. It only supplies `Case` and `EntityBlacklist` data to insight, graph overlay, label feedback sync, and compliance reports. <!-- [26-12-06] -->
 
 ## 2. Data ownership
 
@@ -20,7 +20,7 @@
 
 ## 3. Shared contracts
 
-- **`Case.verified_label` → insight (module 6):** `RESOLVED_FRAUD → 1`, `RESOLVED_LEGITIMATE → 0`, open states → `None`. Highest-priority ground truth (`VERIFIED_CASE`, see [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#2-flow-b--inference--investigation--insight)).
+- **`Case.verified_label` → insight (module 6) & label feedback (module 2):** `RESOLVED_FRAUD → 1`, `RESOLVED_LEGITIMATE → 0`, open states → `None`. Highest-priority ground truth (`VERIFIED_CASE`, see [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#2-flow-b--inference--investigation--insight)). `LabelFeedbackPoller` reads a composite watermark over `fraud_cases.updated_at` and case counts out-of-band; `CaseService` remains completely decoupled with zero feedback write hooks (`P-01`). <!-- [26-12-06] -->
 - **Optimistic locking:** every update goes through `ICaseRepository.save(case, expected_version)`; mismatch → `CaseConflictError` (`409`).
 - **Graph & behavior profile input (from `C5` in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#3-shared-contracts-c1c5)):**
   - Reads deduplicated `fact_transactions` from `ProjectWarehouse` (fallback: artifact Parquet / CSV).

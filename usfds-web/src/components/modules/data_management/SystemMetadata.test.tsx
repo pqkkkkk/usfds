@@ -272,3 +272,158 @@ describe('System Metadata Management (ISS-007, ISS-027)', () => {
 		expect(await screen.findByText(/Lỗi máy chủ siêu dữ liệu/i)).toBeInTheDocument();
 	});
 });
+
+describe('Admin LabelFeedbackPolicySection', () => {
+	it('test_admin_label_feedback_policy_tab_renders_dynamic_options_and_saves', async () => {
+		let capturedPutBody: Record<string, unknown> | null = null;
+
+		server.use(
+			http.get(`${API}/v1/users`, () => HttpResponse.json({ success: true, data: [] })),
+			http.get(`${API}/v1/rbac/roles`, () => HttpResponse.json({ success: true, data: [] })),
+			http.get(`${API}/v1/rbac/permissions`, () => HttpResponse.json({ success: true, data: [] })),
+			http.get(`${API}/v1/system-metadata/columns`, () =>
+				HttpResponse.json({ success: true, data: BASE_COLUMNS })
+			),
+			http.get(`${API}/v1/system-metadata/label-feedback-policy`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						config: {
+							unflagged_policy: 'assume_legit_after_maturity',
+							unflagged_params: { maturity_days: 7, maturity_reference: 'tx_timestamp' },
+							readiness_policy: 'threshold_ratio',
+							readiness_params: { min_verified_cases: 1, min_resolution_ratio: 0.8 },
+							min_labeled_rows: 20,
+							min_positive_samples: 1,
+							min_negative_samples: 1,
+							debounce_seconds: 120,
+							allow_manual_promote: true,
+						},
+						available_unflagged_policies: [
+							{
+								policy_key: 'assume_legit_after_maturity',
+								display_name: 'Mặc định hợp lệ sau thời gian trưởng thành (ALLOW → 0)',
+								description: 'Gán nhãn 0 cho ALLOW sau N ngày.',
+								params_schema: [
+									{
+										name: 'maturity_days',
+										label: 'Số ngày trưởng thành (maturity_days)',
+										param_type: 'integer',
+										default: 0,
+										min_value: 0,
+										max_value: 365,
+									},
+									{
+										name: 'maturity_reference',
+										label: 'Mốc thời gian tính trưởng thành',
+										param_type: 'select',
+										default: 'tx_timestamp',
+										options: [
+											{ value: 'tx_timestamp', label: 'Thời điểm giao dịch (tx_timestamp)' },
+											{ value: 'job_completed_at', label: 'Thời điểm hoàn tất phát hiện (job_completed_at)' },
+										],
+									},
+								],
+							},
+							{
+								policy_key: 'verified_only',
+								display_name: 'Chỉ sử dụng nhãn đã điều tra xác minh (bỏ ALLOW)',
+								description: 'Chỉ giữ giao dịch đã được điều tra xác nhận.',
+								params_schema: [],
+							},
+						],
+						available_readiness_policies: [
+							{
+								policy_key: 'threshold_ratio',
+								display_name: 'Ngưỡng số ca xác minh tối thiểu & tỷ lệ giải quyết cảnh báo',
+								description: 'Đạt tỷ lệ ca điều tra tối thiểu.',
+								params_schema: [
+									{
+										name: 'min_verified_cases',
+										label: 'Số ca đã xác minh tối thiểu',
+										param_type: 'integer',
+										default: 1,
+										min_value: 0,
+									},
+									{
+										name: 'min_resolution_ratio',
+										label: 'Tỷ lệ cảnh báo đã giải quyết tối thiểu (0.0 – 1.0)',
+										param_type: 'number',
+										default: 0.8,
+										min_value: 0,
+										max_value: 1,
+									},
+								],
+							},
+							{
+								policy_key: 'verified_count_only',
+								display_name: 'Chỉ yêu cầu đạt số lượng ca xác minh tối thiểu',
+								description: 'Chỉ kiểm tra số ca tối thiểu.',
+								params_schema: [
+									{
+										name: 'min_verified_cases',
+										label: 'Số ca đã xác minh tối thiểu',
+										param_type: 'integer',
+										default: 5,
+										min_value: 1,
+									},
+								],
+							},
+						],
+						updated_at: '2026-12-06T00:00:00Z',
+						updated_by: 'admin',
+					},
+				})
+			),
+			http.put(`${API}/v1/system-metadata/label-feedback-policy`, async ({ request }) => {
+				capturedPutBody = (await request.json()) as Record<string, unknown>;
+				return HttpResponse.json({
+					success: true,
+					data: {
+						config: capturedPutBody,
+						available_unflagged_policies: [],
+						available_readiness_policies: [],
+						updated_at: '2026-12-06T01:00:00Z',
+						updated_by: 'admin',
+					},
+				});
+			})
+		);
+
+		renderWithProviders(<AdminUsersPage />);
+		const metadataTabBtn = await screen.findByRole('button', { name: /Siêu dữ liệu hệ thống/i });
+		fireEvent.click(metadataTabBtn);
+
+		const unflaggedSelect = (await screen.findByLabelText(
+			/Chính sách xử lý giao dịch chưa bị gắn cờ/i
+		)) as HTMLSelectElement;
+		expect(unflaggedSelect.options).toHaveLength(2);
+		const maturityInput = screen.getByLabelText(/Số ngày trưởng thành \(maturity_days\)/i) as HTMLInputElement;
+		expect(maturityInput).toHaveAttribute('type', 'number');
+		const ratioInput = screen.getByLabelText(/Tỷ lệ cảnh báo đã giải quyết tối thiểu/i) as HTMLInputElement;
+		expect(ratioInput).toHaveAttribute('type', 'number');
+		expect(ratioInput).toHaveAttribute('step', '0.01');
+
+		const readinessSelect = screen.getByLabelText(
+			/Chính sách điều kiện sẵn sàng huấn luyện/i
+		) as HTMLSelectElement;
+		fireEvent.change(readinessSelect, { target: { value: 'verified_count_only' } });
+
+		const minCasesInput = (await screen.findByLabelText(/Số ca đã xác minh tối thiểu/i)) as HTMLInputElement;
+		expect(minCasesInput).toHaveAttribute('type', 'number');
+		// Empty numeric input shows Vietnamese client-side error instead of crashing API
+		fireEvent.change(minCasesInput, { target: { value: '' } });
+		fireEvent.click(screen.getByRole('button', { name: /Lưu chính sách phản hồi nhãn/i }));
+		expect(await screen.findByText(/yêu cầu giá trị số hợp lệ/i)).toBeInTheDocument();
+		expect(capturedPutBody).toBeNull();
+
+		fireEvent.change(minCasesInput, { target: { value: '12' } });
+		fireEvent.click(screen.getByRole('button', { name: /Lưu chính sách phản hồi nhãn/i }));
+
+		await waitFor(() => expect(capturedPutBody).not.toBeNull());
+		const sentBody = capturedPutBody as unknown as Record<string, unknown>;
+		expect(sentBody.readiness_policy).toBe('verified_count_only');
+		expect((sentBody.readiness_params as Record<string, unknown>)?.min_verified_cases).toBe(12);
+		expect(await screen.findByText(/Đã lưu cấu hình chính sách phản hồi nhãn/i)).toBeInTheDocument();
+	});
+});

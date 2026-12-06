@@ -38,6 +38,7 @@ def server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 		"ingestion_scheduler_enabled": False,  # tests drive IngestionSchedulerPoller.poll_once() explicitly
 		"ingestion_allow_sqlite": True,
 		"ingestion_allow_private_networks": True,
+		"feedback_poller_enabled": False,
 	}
 	for name, value in overrides.items():
 		monkeypatch.setattr(settings, name, value)

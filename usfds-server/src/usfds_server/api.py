@@ -43,6 +43,7 @@ from usfds_server.routers import (
 )
 from usfds_server.schemas.base_response import ApiResponse
 
+from usfds_server.services.feedback_poller import LabelFeedbackPoller
 from usfds_server.services.remote_poller import RemoteTrainingPoller
 from usfds_server.services.ingestion_scheduler import IngestionSchedulerPoller
 from usfds_server.providers.ingestion import get_ingestion_runtime, ingestion_job_queue
@@ -72,8 +73,20 @@ async def lifespan(app: FastAPI):
             interval_seconds=settings.ingestion_scheduler_tick_seconds,
         )
         ingestion_poller.start()
+    feedback_poller: LabelFeedbackPoller | None = None
+    if settings.feedback_poller_enabled:
+        feedback_poller = LabelFeedbackPoller(
+            session_factory_getter=lambda: _server_deps._session_factory,
+            storage_getter=lambda: get_storage(),
+            job_queue_getter=lambda: _server_deps.get_job_queue(),
+            dispatch_backend_getter=lambda: settings.dispatch_backend,
+            interval_seconds=settings.feedback_poll_interval_seconds,
+        )
+        feedback_poller.start()
     yield
-    # Shutdown: Stop background poller and clean up connections
+    # Shutdown: Stop background pollers and clean up connections
+    if feedback_poller is not None:
+        await feedback_poller.stop()
     if ingestion_poller is not None:
         await ingestion_poller.stop()
     if remote_poller is not None:

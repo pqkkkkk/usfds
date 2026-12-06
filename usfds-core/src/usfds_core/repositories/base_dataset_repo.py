@@ -3,7 +3,7 @@ from typing import List, Optional, Union
 from uuid import UUID
 
 from usfds_core.domain.entities.dataset import Dataset
-from usfds_core.domain.entities.enums import DatasetStatus
+from usfds_core.domain.entities.enums import DatasetPurpose, DatasetStatus, TrainingReadiness
 
 
 class IDatasetRepository(ABC):
@@ -40,8 +40,10 @@ class IDatasetRepository(ABC):
         search: Optional[str] = None,
         include_archived: bool = False,
         status: Optional[Union[DatasetStatus, str]] = None,
+        purpose: Optional[Union[DatasetPurpose, str]] = None,
+        readiness: Optional[Union[TrainingReadiness, str]] = None,
     ) -> List[Dataset]:
-        """List datasets with optional filtering by project, status, search query, or include_archived."""
+        """List datasets with optional filtering by project, status, purpose, readiness, search query, or include_archived."""
         pass
 
     @abstractmethod

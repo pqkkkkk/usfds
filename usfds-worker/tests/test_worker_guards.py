@@ -316,3 +316,169 @@ def test_worker_guards_include_source_ingestion_job_and_terminal_failure_sync(se
 		assert "OOM" in (run.error_message or "")
 		assert run.finished_at is not None
 	assert not local_storage.exists(staged)
+
+
+def test_worker_guards_include_feedback_combine_and_terminal_failure_sync(
+	session_factory,
+	local_storage,
+):
+	"""ISS-071 / INV-008: Guard 1:1 DATA_PIPELINE handlers, preserve planned_artifact_id on retry,
+	keep RUNNING on non-terminal retry, and release uq_active_feedback_job_per_dataset on terminal failure."""
+	import asyncio
+	from types import SimpleNamespace
+	from uuid import uuid4
+	from bullmq import UnrecoverableError
+	from usfds_core.domain.entities.dataset import Dataset
+	from usfds_core.domain.entities.enums import DatasetPurpose, FeedbackJobStatus, FeedbackTriggerSource, TrainingReadiness
+	from usfds_core.domain.entities.feedback import LabelFeedbackJob
+	from usfds_core.domain.entities.system import Project, User
+	from usfds_infra.database import (
+		SqlLabelFeedbackJobRepository,
+		SqliteDatasetRepository,
+		SqliteProjectRepository,
+		SqlUserRepository,
+	)
+	from usfds_infra.job_queue import JOB_DATASET_COMBINE, JOB_LABEL_FEEDBACK_SYNC
+	from usfds_worker.handlers import WorkerContext, handle_dataset_combine, handle_label_feedback_sync
+	from usfds_worker.main import DATA_PIPELINE_QUEUE_HANDLERS, _TERMINAL_SYNC_JOB_NAMES, _make_failed_listener
+
+	assert DATA_PIPELINE_QUEUE_HANDLERS.get(JOB_LABEL_FEEDBACK_SYNC) is handle_label_feedback_sync
+	assert DATA_PIPELINE_QUEUE_HANDLERS.get(JOB_DATASET_COMBINE) is handle_dataset_combine
+	assert JOB_LABEL_FEEDBACK_SYNC in _TERMINAL_SYNC_JOB_NAMES
+
+	ctx = WorkerContext(session_factory=session_factory, storage=local_storage)
+
+	user_id = uuid4()
+	proj_id = uuid4()
+	ds_id = uuid4()
+	fb_job_id = uuid4()
+	planned_art_id = uuid4()
+
+	with session_factory() as session:
+		SqlUserRepository(session).save(
+			User(user_id=user_id, username="w_fb", email="wfb@usfds.local", full_name="Worker FB", password_hash="h")
+		)
+		SqliteProjectRepository(session).save(Project(project_id=proj_id, user_id=user_id, project_name="W FB Proj"))
+		SqliteDatasetRepository(session).save(
+			Dataset(
+				dataset_id=ds_id,
+				project_id=proj_id,
+				user_id=user_id,
+				dataset_name="w_inf",
+				dataset_purpose=DatasetPurpose.INFERENCE,
+				training_readiness=TrainingReadiness.PENDING_LABELS,
+			)
+		)
+		SqlLabelFeedbackJobRepository(session).create_active_job(
+			LabelFeedbackJob(
+				job_id=fb_job_id,
+				project_id=proj_id,
+				dataset_id=ds_id,
+				trigger_source=FeedbackTriggerSource.AUTO_POLLER,
+				status=FeedbackJobStatus.PENDING,
+				source_watermark="wm-w1",
+				planned_artifact_id=planned_art_id,
+			)
+		)
+		session.commit()
+
+	# Transient error inside handler after RUNNING lock acquisition MUST preserve RUNNING + planned_artifact_id for BullMQ retry
+	from unittest.mock import patch
+	from types import SimpleNamespace as _NS
+	import pytest as _pytest
+
+	fake_ctx = _NS(
+		dataset=_NS(dataset_id=ds_id),
+		planned_artifact_id=planned_art_id,
+		raw_path="datasets/fake/raw.csv",
+		predictions_path="datasets/fake/pred.parquet",
+		detection_job=_NS(job_id=uuid4(), completed_at=None, created_at=None),
+		cases=[],
+		column_context=None,
+		policy_config=None,
+		previous_fingerprint=None,
+		previous_mapped_path=None,
+	)
+	with (
+		patch("usfds_worker.handlers.LabelFeedbackSyncService.prepare_execution", return_value=fake_ctx),
+		patch("usfds_worker.handlers.DuckDBLabelFeedbackMaterializer.materialize_feedback_mapped", side_effect=RuntimeError("transient S3 glitch")),
+	):
+		with session_factory() as session:
+			fb_repo = SqlLabelFeedbackJobRepository(session)
+			fb = fb_repo.get_by_id(fb_job_id)
+			assert fb is not None
+			fb.status = FeedbackJobStatus.RUNNING
+			fb_repo.save(fb)
+			session.commit()
+		with _pytest.raises(RuntimeError, match="transient S3 glitch"):
+			handle_label_feedback_sync(ctx, {"job_id": str(fb_job_id)})
+
+	with session_factory() as session:
+		fb = SqlLabelFeedbackJobRepository(session).get_by_id(fb_job_id)
+		assert fb is not None
+		assert fb.status == FeedbackJobStatus.RUNNING
+		assert fb.planned_artifact_id == planned_art_id
+		assert "transient S3 glitch" in (fb.error_message or "")
+
+	async def _run_listener():
+		pending: set[asyncio.Task] = set()
+		listener = _make_failed_listener(ctx, pending)
+
+		# Non-terminal transient retry MUST preserve RUNNING lock
+		listener(
+			SimpleNamespace(
+				id=str(fb_job_id),
+				name=JOB_LABEL_FEEDBACK_SYNC,
+				data={"job_id": str(fb_job_id)},
+				deferredFailure=None,
+				finishedOn=None,
+				failedReason="temporary S3 timeout",
+			),
+			RuntimeError("temporary S3 timeout"),
+		)
+		if pending:
+			await asyncio.gather(*list(pending))
+		with session_factory() as session:
+			fb = SqlLabelFeedbackJobRepository(session).get_by_id(fb_job_id)
+			assert fb is not None and fb.status == FeedbackJobStatus.RUNNING
+			assert fb.planned_artifact_id == planned_art_id
+
+		# Terminal failure MUST mark DB FAILED and release uq_active_feedback_job_per_dataset
+		listener(
+			SimpleNamespace(
+				id=str(fb_job_id),
+				name=JOB_LABEL_FEEDBACK_SYNC,
+				data={"job_id": str(fb_job_id)},
+				deferredFailure="max retries exceeded",
+				finishedOn=1700000000002,
+				failedReason="max retries exceeded",
+			),
+			UnrecoverableError("max retries exceeded"),
+		)
+		assert len(pending) == 1
+		await asyncio.gather(*list(pending))
+
+	asyncio.run(_run_listener())
+
+	with session_factory() as session:
+		fb_repo = SqlLabelFeedbackJobRepository(session)
+		fb = fb_repo.get_by_id(fb_job_id)
+		assert fb is not None
+		assert fb.status == FeedbackJobStatus.FAILED
+		assert fb.completed_at is not None
+		assert "max retries exceeded" in (fb.error_message or "")
+
+		# New active job succeeds once lock released
+		next_job = fb_repo.create_active_job(
+			LabelFeedbackJob(
+				job_id=uuid4(),
+				project_id=proj_id,
+				dataset_id=ds_id,
+				trigger_source=FeedbackTriggerSource.MANUAL,
+				status=FeedbackJobStatus.PENDING,
+				source_watermark="wm-w1",
+				planned_artifact_id=uuid4(),
+			)
+		)
+		assert next_job.status == FeedbackJobStatus.PENDING
+		session.commit()

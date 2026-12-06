@@ -139,7 +139,7 @@ ROLE_GRANTS: Dict[str, List[Tuple[str, GrantScope]]] = {
 		("project:read", GrantScope.PROJECT),
 		("dataset:create", GrantScope.OWN),
 		("dataset:read", GrantScope.PROJECT),
-		("dataset:update", GrantScope.OWN),
+		("dataset:update", GrantScope.PROJECT),
 		("dataset:archive", GrantScope.OWN),
 		("dataset:export", GrantScope.PROJECT),
 		("model:create", GrantScope.OWN),
