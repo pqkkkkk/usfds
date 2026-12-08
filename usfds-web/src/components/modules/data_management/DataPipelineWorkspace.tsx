@@ -7,6 +7,7 @@ import { DataProfilingWorkspace } from './DataProfilingWorkspace';
 import { SchemaMappingWorkspace } from './SchemaMappingWorkspace';
 import { DataValidationWorkspace } from './DataValidationWorkspace';
 import { FeatureEngineeringWorkspace } from './FeatureEngineeringWorkspace';
+import { FeedbackReadinessBanner } from './FeedbackReadinessBanner';
 import { useDatasetPipeline } from '../../../hooks/useDatasetPipeline';
 import { useProject } from '@/hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
@@ -56,6 +57,9 @@ export const DataPipelineWorkspace = () => {
     feError,
   } = useDatasetPipeline(datasetId, stepId, currentProjectId);
   const canUpdateDataset = canAccessRecord('updateDataset', datasetDetail?.dataset.user_id);
+  const isInferencePendingLabels =
+    datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+    datasetDetail?.dataset?.training_readiness !== 'READY';
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-dark-950">
@@ -96,8 +100,19 @@ export const DataPipelineWorkspace = () => {
             {/* Step 1: Profiling -> Proceed to Mapping */}
             {stepId === 'step-profiling' && canUpdateDataset && (
               <button
+                type="button"
+                disabled={isInferencePendingLabels}
+                title={
+                  isInferencePendingLabels
+                    ? 'Tập dữ liệu Inference đang chờ phản hồi nhãn tự động; không thể ánh xạ thủ công trước khi sẵn sàng.'
+                    : undefined
+                }
                 onClick={() => handleStepSelect('step-mapping')}
-                className="px-4 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold shadow-glow-blue transition flex items-center gap-1.5"
+                className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
+                  isInferencePendingLabels
+                    ? 'bg-dark-700 text-slate-500 cursor-not-allowed border border-dark-600'
+                    : 'bg-brand-500 hover:bg-brand-600 text-white shadow-glow-blue'
+                }`}
               >
                 <span>Tiếp tục tới Ánh xạ lược đồ</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -164,15 +179,20 @@ export const DataPipelineWorkspace = () => {
                 {activeFeArtifact && canUpdateDataset && (
                   <button
                     onClick={async () => {
-                      if (!feConfig || isExecutingFE) return;
+                      if (!feConfig || isExecutingFE || datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS') return;
                       try {
                         await executeFeatureEngineering(feConfig);
                       } catch (e) {
                         console.error('Re-run feature engineering failed:', e);
                       }
                     }}
-                    disabled={isExecutingFE}
-                    className="px-3 py-1.5 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs text-brand-300 transition flex items-center gap-1.5"
+                    disabled={isExecutingFE || datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS'}
+                    title={
+                      datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS'
+                        ? 'Tập dữ liệu suy luận đang chờ đủ nhãn điều tra trước khi chạy kỹ nghệ đặc trưng'
+                        : undefined
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs text-brand-300 transition flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isExecutingFE ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -189,7 +209,7 @@ export const DataPipelineWorkspace = () => {
                       if (activeFeArtifact) {
                         navigate('/models');
                       } else {
-                        if (!feConfig || isExecutingFE) return;
+                        if (!feConfig || isExecutingFE || datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS') return;
                         try {
                           await executeFeatureEngineering(feConfig);
                         } catch (e) {
@@ -197,9 +217,18 @@ export const DataPipelineWorkspace = () => {
                         }
                       }
                     }}
-                    disabled={!activeFeArtifact && (!feConfig || isExecutingFE)}
+                    disabled={
+                      !activeFeArtifact &&
+                      (!feConfig || isExecutingFE || datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS')
+                    }
+                    title={
+                      !activeFeArtifact && datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS'
+                        ? 'Tập dữ liệu suy luận đang chờ đủ nhãn điều tra trước khi chạy kỹ nghệ đặc trưng'
+                        : undefined
+                    }
                     className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 ${
-                      !activeFeArtifact && (!feConfig || isExecutingFE)
+                      !activeFeArtifact &&
+                      (!feConfig || isExecutingFE || datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS')
                         ? 'bg-dark-700 text-slate-500 cursor-not-allowed border border-dark-600'
                         : 'bg-brand-500 hover:bg-brand-600 text-white shadow-glow-blue'
                     }`}
@@ -236,6 +265,14 @@ export const DataPipelineWorkspace = () => {
         branchName={isNewMappingBranch ? 'new-schema-branch' : (activeMappedArtifact ? `branch-${activeMappedArtifact.artifact_id.slice(-6)}` : 'main')}
         forkedFromArtifactId={activeMappedArtifact?.artifact_id || sourceRawArtifact?.artifact_id}
       />
+
+      {datasetDetail?.dataset && currentProjectId && datasetDetail.dataset.dataset_purpose === 'INFERENCE' && (
+        <FeedbackReadinessBanner
+          dataset={datasetDetail.dataset}
+          projectId={currentProjectId}
+          canUpdateDataset={canUpdateDataset}
+        />
+      )}
 
       {/* Workspace Body */}
       <div className="flex-1 flex flex-col overflow-hidden">

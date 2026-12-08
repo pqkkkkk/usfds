@@ -19,10 +19,18 @@ from usfds_infra.database.repos.auth import (
 	SqlUserSessionRepository,
 )
 from usfds_infra.database.repos.system_metadata import SqlSystemColumnMetadataRepository
+from usfds_infra.database.repos.feedback import SqlLabelFeedbackJobRepository
 from usfds_infra.database.repos.feature import SqlFeatureRepository, SqlFeatureSetRepository
 from usfds_infra.database.repos.graph_sync import SqlGraphSyncRepository
 from usfds_infra.database.repos.olap_sync import SqlOlapSyncRepository
 from usfds_infra.database.repos.custom_report import SqlCustomReportRepository
+from usfds_infra.database.repos.system_settings import SqlSystemSettingsRepository
+from usfds_infra.database.repos.ingestion import (
+	SqlDataSourceConnectionRepository,
+	SqlIngestionApiKeyRepository,
+	SqlIngestionRunRepository,
+	SqlIngestionScheduleRepository,
+)
 
 __all__ = [
 	"SqliteProjectRepository",
@@ -40,9 +48,15 @@ __all__ = [
 	"SqlPermissionRepository",
 	"SqlProjectMemberRepository",
 	"SqlSystemColumnMetadataRepository",
+	"SqlLabelFeedbackJobRepository",
 	"SqlFeatureRepository",
 	"SqlFeatureSetRepository",
 	"SqlGraphSyncRepository",
 	"SqlOlapSyncRepository",
 	"SqlCustomReportRepository",
+	"SqlSystemSettingsRepository",
+	"SqlDataSourceConnectionRepository",
+	"SqlIngestionScheduleRepository",
+	"SqlIngestionRunRepository",
+	"SqlIngestionApiKeyRepository",
 ]

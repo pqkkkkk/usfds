@@ -26,10 +26,13 @@ if [[ ${#packages[@]} -eq 0 || "${packages[0]}" == "all" ]]; then
 	packages=("${ALL_PACKAGES[@]}")
 fi
 
-# Tests must never pick up deployment settings from the developer's shell.
+# Tests must never pick up deployment settings or local proxies from the developer's shell.
 for var in $(env | grep -o '^USFDS_[A-Z0-9_]*' || true); do
 	unset "$var"
 done
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
+export NO_PROXY="127.0.0.1,localhost"
+export no_proxy="127.0.0.1,localhost"
 
 _python_bin() {
 	if command -v uv >/dev/null 2>&1; then
@@ -52,7 +55,13 @@ _ensure_python_env() {
 	# Re-install whenever the lock or pyproject changed since the last install.
 	local venv lock_hash marker
 	venv="$(cd "$dir" && poetry env info -p)" || return 1
-	lock_hash="$(cat "$dir/poetry.lock" "$dir/pyproject.toml" | shasum | cut -d' ' -f1)"
+	if command -v shasum >/dev/null 2>&1; then
+		lock_hash="$(cat "$dir/poetry.lock" "$dir/pyproject.toml" | shasum | cut -d' ' -f1)"
+	elif command -v sha1sum >/dev/null 2>&1; then
+		lock_hash="$(cat "$dir/poetry.lock" "$dir/pyproject.toml" | sha1sum | cut -d' ' -f1)"
+	else
+		lock_hash="$(cat "$dir/poetry.lock" "$dir/pyproject.toml" | sha256sum | cut -d' ' -f1)"
+	fi
 	marker="$venv/.usfds-lock-hash"
 	if [[ ! -f "$marker" || "$(cat "$marker")" != "$lock_hash" ]]; then
 		echo "Installing dependencies for $(basename "$dir") ..."

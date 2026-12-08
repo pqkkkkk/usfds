@@ -19,6 +19,7 @@ from usfds_core.domain.entities.enums import (
     ModelVersionStatus,
     PipelineStage,
     ProjectStatus,
+    TrainingReadiness,
     TrainingRunStatus,
     ValidationStatus,
 )
@@ -239,6 +240,16 @@ class TrainingOrchestrationService:
                 if ds_status == DatasetStatus.ARCHIVED.value:
                     raise ResourceConflictError(
                         f"Tập dữ liệu '{dataset.dataset_name}' đang ở trạng thái ARCHIVED, không thể huấn luyện."
+                    )
+                readiness = (
+                    dataset.training_readiness.value
+                    if hasattr(dataset.training_readiness, "value")
+                    else str(dataset.training_readiness or TrainingReadiness.READY.value)
+                )
+                if readiness != TrainingReadiness.READY.value:
+                    raise ResourceConflictError(
+                        f"Tập dữ liệu '{dataset.dataset_name}' đang ở trạng thái '{readiness}', "
+                        "chưa đủ nhãn xác minh để huấn luyện mô hình."
                     )
 
         allowed_stages = (PipelineStage.FEATURE_ENGINEERED, PipelineStage.PRE_PROCESSED)

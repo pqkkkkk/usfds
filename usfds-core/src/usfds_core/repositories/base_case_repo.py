@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from uuid import UUID
 
-from usfds_core.domain.entities.case import AuditLog, Case, EntityBlacklist
+from usfds_core.domain.entities.case import AuditLog, Case, EntityBlacklist, FeedbackCaseRecord
 
 
 class CaseConflictError(ValueError):
@@ -29,6 +29,21 @@ class ICaseRepository(ABC):
 		"""event_id -> case_id for the given events of one project (override with a single IN query)."""
 		found = {event_id: self.get_by_event(project_id, event_id) for event_id in event_ids}
 		return {event_id: str(case.case_id) for event_id, case in found.items() if case is not None}
+
+	def list_feedback_records_by_project(self, project_id: UUID) -> list[FeedbackCaseRecord]:
+		"""Lightweight projection of case ground truth (override with a narrow SELECT query)."""
+		return [
+			FeedbackCaseRecord(
+				case_id=c.case_id,
+				event_id=c.event_id,
+				status=c.status,
+				verified_label=c.verified_label,
+				version=c.version,
+				created_at=c.created_at,
+				updated_at=c.updated_at,
+			)
+			for c in self.list_by_project(project_id)
+		]
 
 
 class IBlacklistRepository(ABC):

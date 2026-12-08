@@ -88,7 +88,11 @@ def _assemble_training_service(
         executor.run(payload)
 
     if settings.dispatch_backend == "queue":
-        local_dispatcher = QueueTrainingDispatcher(get_job_queue())
+        sess = getattr(training_run_repo, "session", None)
+        local_dispatcher = QueueTrainingDispatcher(
+            get_job_queue(),
+            on_before_dispatch=(sess.commit if sess is not None else None),
+        )
     else:
         local_dispatcher = SynchronousRunDispatcher(executor_func=dispatch_fn)
 

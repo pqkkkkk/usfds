@@ -398,3 +398,236 @@ def test_alembic_archive_columns_upgrade_downgrade_and_pg_sql(tmp_path):
 	assert "archived_from_status" not in {c["name"] for c in insp.get_columns("model_versions")}
 	engine.dispose()
 
+
+def test_label_feedback_migration_partial_index_and_rbac_project_scope(tmp_path):
+	"""ISS-070 / ISS-071 / INV-006 / INV-003: Upgrade consolidates system_configs into system_settings,
+	adds dataset columns & label_feedback_jobs (no attempt_count), enforces uq_active_feedback_job_per_dataset
+	& uq_active_ingestion_run_per_schedule partial unique indexes, seeds label_feedback config & PROJECT dataset:update."""
+	import pytest
+	from sqlalchemy.exc import IntegrityError
+	from usfds_core.domain.entities.enums import GrantScope, RoleScope
+	from usfds_infra.database import SqlRoleRepository, SqlPermissionRepository
+	from usfds_infra.database.models import LabelFeedbackJobModel
+	from usfds_infra.database.seed_rbac import seed_rbac
+	from usfds_infra.database.seed_system_metadata import seed_system_metadata
+
+	db_file = tmp_path / "feedback_mig.db"
+	engine = create_sqlite_engine(db_file)
+	cfg = alembic_config(f"sqlite:///{db_file.as_posix()}")
+	command.upgrade(cfg, "5d6e9064f70b")
+
+	alice_id = str(uuid4())
+	proj_id = str(uuid4())
+	ds_id = str(uuid4())
+
+	with engine.begin() as conn:
+		conn.execute(
+			text(
+				"INSERT INTO users (user_id, username, email, full_name, password_hash, status, created_at, updated_at) "
+				"VALUES (:uid, 'alice_fb', 'alice_fb@usfds.local', 'Alice', 'hash', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO projects (project_id, project_name, user_id, status, created_at, updated_at) "
+				"VALUES (:pid, 'Proj FB', :uid, 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"pid": proj_id, "uid": alice_id},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO datasets (dataset_id, project_id, user_id, dataset_name, contains_pii, status, created_at, updated_at) "
+				"VALUES (:did, :pid, :uid, 'legacy_train_ds', 0, 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"did": ds_id, "pid": proj_id, "uid": alice_id},
+		)
+
+	init_db(engine)
+	assert len(head_revisions()) == 1
+	assert _current_revision(engine) != "5d6e9064f70b"
+	assert schema_drift(engine) == []
+
+	with engine.connect() as conn:
+		assert conn.execute(
+			text("SELECT dataset_purpose, training_readiness FROM datasets WHERE dataset_id = :id"),
+			{"id": ds_id},
+		).one() == ("TRAINING", "READY")
+
+	insp = inspect(engine)
+	job_cols = {c["name"] for c in insp.get_columns("label_feedback_jobs")}
+	assert "attempt_count" not in job_cols
+	assert {"job_id", "dataset_id", "status", "source_watermark", "planned_artifact_id", "result_artifact_id"}.issubset(job_cols)
+
+	output = io.StringIO()
+	with redirect_stdout(output):
+		command.upgrade(alembic_config("postgresql+psycopg://usfds@localhost/usfds"), "head", sql=True)
+	pg_sql = output.getvalue()
+	assert "CREATE TABLE system_configs" in pg_sql
+	assert "DROP TABLE system_configs" in pg_sql
+	assert "CREATE TABLE label_feedback_jobs" in pg_sql
+	assert "uq_active_feedback_job_per_dataset" in pg_sql
+	assert "uq_active_ingestion_run_per_schedule" in pg_sql
+	assert "system_configs" not in insp.get_table_names()
+
+	factory = create_session_factory(engine)
+	with factory() as session:
+		seed_system_metadata(session)
+		seed_rbac(session, bootstrap_password_hash="h")
+		session.flush()
+
+		cfg_row = session.execute(
+			text("SELECT setting_key FROM system_settings WHERE setting_key = 'label_feedback'")
+		).scalar_one()
+		assert cfg_row == "label_feedback"
+
+		role_repo = SqlRoleRepository(session)
+		perm_repo = SqlPermissionRepository(session)
+		ds_role = role_repo.get_by_scope_and_name(RoleScope.PROJECT, "data_scientist")
+		assert ds_role is not None
+		perm_by_id = {p.permission_id: p.code for p in perm_repo.list_all()}
+		ds_grants = {perm_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(ds_role.role_id)}
+		assert ds_grants.get("dataset:update") == GrantScope.PROJECT
+
+		# Multiple terminal jobs on same dataset succeed; 2nd active PENDING/RUNNING job violates partial unique index
+		for status_val in ("COMPLETED", "FAILED", "SKIPPED"):
+			session.add(
+				LabelFeedbackJobModel(
+					job_id=str(uuid4()),
+					project_id=proj_id,
+					dataset_id=ds_id,
+					trigger_source="AUTO_POLLER",
+					status=status_val,
+					source_watermark="wm-1",
+				)
+			)
+		session.add(
+			LabelFeedbackJobModel(
+				job_id=str(uuid4()),
+				project_id=proj_id,
+				dataset_id=ds_id,
+				trigger_source="AUTO_POLLER",
+				status="RUNNING",
+				source_watermark="wm-2",
+			)
+		)
+		session.flush()
+
+		with pytest.raises(IntegrityError):
+			session.add(
+				LabelFeedbackJobModel(
+					job_id=str(uuid4()),
+					project_id=proj_id,
+					dataset_id=ds_id,
+					trigger_source="MANUAL",
+					status="PENDING",
+					source_watermark="wm-2",
+				)
+			)
+			session.flush()
+		session.rollback()
+
+	command.downgrade(cfg, "5d6e9064f70b")
+	assert _current_revision(engine) == "5d6e9064f70b"
+	insp_after = inspect(engine)
+	assert "system_configs" not in insp_after.get_table_names()
+	assert "label_feedback_jobs" not in insp_after.get_table_names()
+	assert "dataset_purpose" not in {c["name"] for c in insp_after.get_columns("datasets")}
+	engine.dispose()
+
+
+def test_consolidation_migration_preserves_system_configs_and_enforces_active_run_index(tmp_path):
+	"""P-01 + ISS-072: Upgrade from 7d903ab3c2fb -> head copies system_configs rows into system_settings,
+	drops system_configs, and enforces uq_active_ingestion_run_per_schedule partial unique index."""
+	from datetime import datetime, timezone
+	import json
+	import pytest
+	from sqlalchemy.exc import IntegrityError
+	from usfds_infra.database.models import (
+		DataSourceConnectionModel,
+		IngestionRunModel,
+		IngestionScheduleModel,
+	)
+
+	db_file = tmp_path / "consolidate_mig.db"
+	engine = create_sqlite_engine(db_file)
+	cfg = alembic_config(f"sqlite:///{db_file.as_posix()}")
+	command.upgrade(cfg, "7d903ab3c2fb")
+
+	custom_policy = {"unflagged_policy": "manual_only", "min_labeled_rows": 55}
+	uid, pid, cid, sid = str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
+	with engine.begin() as conn:
+		conn.execute(
+			text(
+				"INSERT INTO users (user_id, username, email, full_name, password_hash, status, created_at, updated_at) "
+				"VALUES (:uid, 'mig_u', 'mig_u@usfds.local', 'Mig', 'h', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"uid": uid},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO system_configs (config_id, config_key, category, config_value, description, updated_by, created_at, updated_at) "
+				"VALUES (:id, 'label_feedback', 'LABEL_FEEDBACK', :val, 'desc', 'admin_mig', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"id": str(uuid4()), "val": json.dumps(custom_policy)},
+		)
+		conn.execute(
+			text(
+				"INSERT INTO system_settings (setting_key, category, value, description, updated_at) "
+				"VALUES ('ingestion.policy', 'ingestion', :val, 'ing', CURRENT_TIMESTAMP)"
+			),
+			{"val": json.dumps({"max_pull_rows": 999})},
+		)
+
+	init_db(engine)
+	assert not inspect(engine).has_table("system_configs")
+	with engine.connect() as conn:
+		row = conn.execute(
+			text("SELECT category, value, updated_by FROM system_settings WHERE setting_key = 'label_feedback'")
+		).one()
+		assert row[0] == "LABEL_FEEDBACK" and row[2] == "admin_mig"
+		loaded = json.loads(row[1]) if isinstance(row[1], str) else row[1]
+		assert loaded["min_labeled_rows"] == 55
+		ing_created_at = conn.execute(
+			text("SELECT created_at FROM system_settings WHERE setting_key = 'ingestion.policy'")
+		).scalar_one()
+		assert ing_created_at is not None
+
+	factory = create_session_factory(engine)
+	with factory() as session:
+		session.execute(
+			text(
+				"INSERT INTO projects (project_id, project_name, user_id, status, created_at, updated_at) "
+				"VALUES (:pid, 'Mig Proj', :uid, 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+			),
+			{"pid": pid, "uid": uid},
+		)
+		session.add(DataSourceConnectionModel(connection_id=cid, user_id=uid, name="src", connector_type="sql_database", non_secret_config={}))
+		session.flush()
+		session.add(
+			IngestionScheduleModel(
+				schedule_id=sid, project_id=pid, connection_id=cid, user_id=uid,
+				name="s1", resource_spec={"table": "t"}, interval_minutes=15,
+				next_run_at=datetime.now(timezone.utc), options={},
+			)
+		)
+		session.flush()
+		session.add(
+			IngestionRunModel(
+				run_id=str(uuid4()), project_id=pid, user_id=uid, source_type="SQL_DATABASE",
+				connection_id=cid, schedule_id=sid, status="RUNNING", created_at=datetime.now(timezone.utc),
+			)
+		)
+		session.flush()
+		with pytest.raises(IntegrityError):
+			session.add(
+				IngestionRunModel(
+					run_id=str(uuid4()), project_id=pid, user_id=uid, source_type="SQL_DATABASE",
+					connection_id=cid, schedule_id=sid, status="PENDING", created_at=datetime.now(timezone.utc),
+				)
+			)
+			session.flush()
+		session.rollback()
+	engine.dispose()
+
+

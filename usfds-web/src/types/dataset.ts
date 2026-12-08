@@ -38,6 +38,10 @@ export interface DatasetResponse {
   archived_at?: string | null;
   contains_pii: boolean;
   data_classification?: DataClassification | string;
+  dataset_purpose?: DatasetPurpose | string;
+  training_readiness?: TrainingReadiness | string;
+  source_metadata?: Record<string, unknown> | null;
+  latest_feedback_job?: LabelFeedbackJobResponse | null;
   created_at: string;
   updated_at?: string;
   latest_stage?: PipelineStage | string;
@@ -213,4 +217,68 @@ export interface DataQualityReport {
   warnings: string[];
   critical_errors: string[];
   recommendations: string[];
+}
+
+
+export type DatasetPurpose = 'TRAINING' | 'INFERENCE';
+export type TrainingReadiness = 'READY' | 'PENDING_LABELS';
+export type FeedbackJobStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'SKIPPED' | 'FAILED';
+export type FeedbackTriggerSource = 'AUTO_POLLER' | 'MANUAL' | 'MANUAL_PROMOTE';
+
+export interface LabelFeedbackJobDelta {
+	added?: number;
+	revoked?: number;
+	relabeled?: number;
+}
+
+export interface LabelFeedbackJobSummary {
+	total_raw_rows?: number;
+	total_labeled_rows?: number;
+	verified_fraud_count?: number;
+	verified_legit_count?: number;
+	allow_matured_count?: number;
+	flagged_unsent_count?: number;
+	open_case_count?: number;
+	excluded_unmatured_allow_count?: number;
+	failed_reasons?: string[];
+	reason?: string;
+	delta?: LabelFeedbackJobDelta;
+}
+
+export interface LabelFeedbackJobResponse {
+	job_id: string;
+	project_id: string;
+	dataset_id: string;
+	trigger_source: FeedbackTriggerSource | string;
+	status: FeedbackJobStatus | string;
+	source_watermark: string;
+	planned_artifact_id?: string | null;
+	result_artifact_id?: string | null;
+	label_fingerprint?: string | null;
+	policy_snapshot?: Record<string, unknown> | null;
+	summary?: LabelFeedbackJobSummary | null;
+	next_maturity_at?: string | null;
+	error_message?: string | null;
+	created_by?: string | null;
+	created_at: string;
+	started_at?: string | null;
+	completed_at?: string | null;
+	duration_seconds?: number | null;
+}
+
+export interface PromoteReadinessRequest {
+	reason: string;
+}
+
+export interface PromoteReadinessResponse {
+	dataset: DatasetResponse;
+	feedback_job: LabelFeedbackJobResponse;
+}
+
+export interface CombineDatasetsRequest {
+	project_id: string;
+	dataset_ids: string[];
+	dataset_name: string;
+	display_name?: string;
+	description?: string;
 }

@@ -18,6 +18,7 @@ import {
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { LineageCanvasView } from '../LineageCanvasView';
+import { FeedbackReadinessBanner } from './FeedbackReadinessBanner';
 import { useDatasetDetail } from '../../../hooks/useDatasetDetail';
 import { useProject } from '@/hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
@@ -180,6 +181,14 @@ export const DatasetLineageExplorer = () => {
         </div>
       </div>
 
+      {datasetDetail?.dataset && currentProjectId && datasetDetail.dataset.dataset_purpose === 'INFERENCE' && (
+        <FeedbackReadinessBanner
+          dataset={datasetDetail.dataset}
+          projectId={currentProjectId}
+          canUpdateDataset={canUpdateDataset}
+        />
+      )}
+
       {/* Main View Area: Graph Canvas / Tree View + Inspector Panel */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left: Interactive Canvas or Tree View */}
@@ -283,8 +292,24 @@ export const DatasetLineageExplorer = () => {
                     </button>
                     {canUpdateDataset && (
                       <button
+                        type="button"
+                        disabled={
+                          datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+                          datasetDetail?.dataset?.training_readiness !== 'READY'
+                        }
+                        title={
+                          datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+                          datasetDetail?.dataset?.training_readiness !== 'READY'
+                            ? 'Tập dữ liệu Inference đang chờ phản hồi nhãn tự động; không thể ánh xạ thủ công trước khi sẵn sàng.'
+                            : undefined
+                        }
                         onClick={() => navigate(`/datasets/${datasetId}/workspace/step-mapping?artifactId=${selectedNode.id}`)}
-                        className="w-full py-2.5 px-3 rounded-lg bg-brand-500 hover:bg-brand-600 text-white font-semibold text-xs shadow-glow-blue transition flex items-center justify-center gap-2"
+                        className={`w-full py-2.5 px-3 rounded-lg font-semibold text-xs transition flex items-center justify-center gap-2 ${
+                          datasetDetail?.dataset?.dataset_purpose === 'INFERENCE' &&
+                          datasetDetail?.dataset?.training_readiness !== 'READY'
+                            ? 'bg-dark-800 text-slate-500 border border-dark-700 cursor-not-allowed'
+                            : 'bg-brand-500 hover:bg-brand-600 text-white shadow-glow-blue'
+                        }`}
                       >
                         <FileCheck2 className="w-4 h-4" />
                         <span>Bắt đầu ánh xạ lược đồ — tạo nhánh artifact mới</span>
@@ -305,8 +330,15 @@ export const DatasetLineageExplorer = () => {
                     </button>
                     {canUpdateDataset && (
                       <button
+                        type="button"
+                        disabled={datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS'}
+                        title={
+                          datasetDetail?.dataset?.training_readiness === 'PENDING_LABELS'
+                            ? 'Tập dữ liệu suy luận đang chờ đủ nhãn điều tra trước khi chạy kỹ nghệ đặc trưng'
+                            : undefined
+                        }
                         onClick={() => navigate(`/datasets/${datasetId}/workspace/step-feature-eng?artifactId=${selectedNode.id}`)}
-                        className="w-full py-2.5 px-3 rounded-lg bg-brand-500 hover:bg-brand-600 text-white font-semibold text-xs shadow-glow-blue transition flex items-center justify-center gap-2"
+                        className="w-full py-2.5 px-3 rounded-lg bg-brand-500 hover:bg-brand-600 text-white font-semibold text-xs shadow-glow-blue transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <Sliders className="w-4 h-4" />
                         <span>Chạy kỹ nghệ đặc trưng</span>

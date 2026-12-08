@@ -256,6 +256,40 @@ class Settings(BaseModel):
         default_factory=lambda: os.getenv("USFDS_OLAP_SYNC_AUTO", "true").lower() == "true",
         description="Automatically trigger OLAP sync after DetectionJob completion when engine requires_sync",
     )
+    feedback_poller_enabled: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_FEEDBACK_POLLER_ENABLED", "true").lower() == "true",
+        description="Enable background label feedback sync poller",
+    )
+    feedback_poll_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("USFDS_FEEDBACK_POLL_INTERVAL_SECONDS", "30.0")),
+        description="Polling interval in seconds for label feedback sync scheduler",
+    )
+
+    # Pluggable data source ingestion (ISS-070)
+    credentials_encryption_key: Optional[str] = Field(
+        default_factory=lambda: os.getenv("USFDS_CREDENTIALS_ENCRYPTION_KEY") or None,
+        description="Fernet key(s), comma separated newest first, encrypting data source connection secrets",
+    )
+    ingestion_scheduler_enabled: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_INGESTION_SCHEDULER_ENABLED", "true").lower() == "true",
+        description="Run the in-server Auto-Pull scheduler (also requires ingestion.policy.scheduler_enabled)",
+    )
+    ingestion_scheduler_tick_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("USFDS_INGESTION_SCHEDULER_TICK_SECONDS", "30")),
+        description="Seconds between Auto-Pull scheduler ticks",
+    )
+    ingestion_allow_private_networks: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_INGESTION_ALLOW_PRIVATE_NETWORKS", "true").lower() == "true",
+        description="Allow data source connections to private (RFC1918) network addresses",
+    )
+    ingestion_blocked_cidrs: str = Field(
+        default_factory=lambda: os.getenv("USFDS_INGESTION_BLOCKED_CIDRS", "169.254.0.0/16,fe80::/10,127.0.0.0/8"),
+        description="Comma-separated CIDRs data source connectors must never reach (cloud metadata, loopback)",
+    )
+    ingestion_allow_sqlite: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_INGESTION_ALLOW_SQLITE", "false").lower() == "true",
+        description="Allow SQLite file data sources (development and tests only)",
+    )
 
 
 settings = Settings()

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { investigationApi } from '@/api/investigationApi';
 import type {
@@ -50,6 +50,8 @@ export function useNetworkGraph({
 	const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
 	const [selectedEdge, setSelectedEdge] = useState<NetworkEdge | null>(null);
 	const [selectedEdgeTxKeys, setSelectedEdgeTxKeys] = useState<string[]>([]);
+	const [onlyRisky, setOnlyRisky] = useState<boolean>(false);
+	const [activePatternKey, setActivePatternKey] = useState<string | null>(null);
 
 	const engineStatusQuery = useQuery({
 		queryKey: [...NETWORK_GRAPH_QUERY_KEY, projectId, 'engine-status'],
@@ -109,6 +111,7 @@ export function useNetworkGraph({
 		setSelectedNodeIds([]);
 		setSelectedEdge(null);
 		setSelectedEdgeTxKeys([]);
+		setActivePatternKey(null);
 		setFocusedNodeId(data.nodes[0]?.id ?? null);
 	}, [subgraphQuery.data]);
 
@@ -266,6 +269,102 @@ export function useNetworkGraph({
 		setSelectedEdgeTxKeys([]);
 	}, []);
 
+	const selectNodes = useCallback(
+		(nodeIds: string[]) => {
+			const validSet = new Set(nodes.map((n) => n.id));
+			setSelectedNodeIds((prev) => {
+				const next = new Set(prev);
+				for (const id of nodeIds) {
+					if (validSet.has(id)) {
+						next.add(id);
+					}
+				}
+				return Array.from(next);
+			});
+		},
+		[nodes]
+	);
+
+	const addSelectedNode = useCallback(
+		(nodeId: string) => {
+			if (!nodes.some((n) => n.id === nodeId)) {
+				return;
+			}
+			setSelectedNodeIds((prev) => (prev.includes(nodeId) ? prev : [...prev, nodeId]));
+		},
+		[nodes]
+	);
+
+	const clearSelectedNodes = useCallback(() => {
+		setSelectedNodeIds([]);
+	}, []);
+
+	const togglePatternSpotlight = useCallback((pattern: NetworkPattern) => {
+		const key = `${pattern.pattern_type}:${pattern.node_id}`;
+		setActivePatternKey((prev) => {
+			if (prev === key) {
+				return null;
+			}
+			setFocusedNodeId(pattern.node_id);
+			return key;
+		});
+	}, []);
+
+	const clearPatternSpotlight = useCallback(() => {
+		setActivePatternKey(null);
+	}, []);
+
+	const dismissNotice = useCallback(() => {
+		setNotice(null);
+	}, []);
+
+	const dismissActionFeedback = useCallback(() => {
+		setActionFeedback(null);
+	}, []);
+
+	const highlightedNodeIds = useMemo(() => {
+		if (!activePatternKey) {
+			return [];
+		}
+		const active = patterns.find((p) => `${p.pattern_type}:${p.node_id}` === activePatternKey);
+		return active ? active.involved_node_ids : [];
+	}, [activePatternKey, patterns]);
+
+	const { visibleNodes, visibleEdges } = useMemo(() => {
+		if (!onlyRisky) {
+			return { visibleNodes: nodes, visibleEdges: edges };
+		}
+		const selectedSet = new Set(selectedNodeIds);
+		const keptIds = new Set<string>();
+		for (const n of nodes) {
+			if (
+				n.is_seed ||
+				n.risk_status !== 'NORMAL' ||
+				n.pattern_tags.length > 0 ||
+				n.is_blacklisted ||
+				selectedSet.has(n.id)
+			) {
+				keptIds.add(n.id);
+			}
+		}
+		for (const n of nodes) {
+			if (n.entity_type !== 'USER_ID' && !keptIds.has(n.id)) {
+				const connectsToKept = edges.some(
+					(e) =>
+						(e.source === n.id && keptIds.has(e.target)) ||
+						(e.target === n.id && keptIds.has(e.source))
+				);
+				if (connectsToKept) {
+					keptIds.add(n.id);
+				}
+			}
+		}
+		return {
+			visibleNodes: nodes.filter((n) => keptIds.has(n.id)),
+			visibleEdges: edges.filter((e) => keptIds.has(e.source) && keptIds.has(e.target)),
+		};
+	}, [onlyRisky, nodes, edges, selectedNodeIds]);
+
 	return {
 		seedType,
 		setSeedType,
@@ -281,18 +380,31 @@ export function useNetworkGraph({
 		toggleEntityType,
 		hideSuperNodes,
 		setHideSuperNodes,
+		onlyRisky,
+		setOnlyRisky,
 		engineStatusQuery,
 		hubsQuery,
 		subgraphQuery,
 		edgeTransactionsQuery,
 		nodes,
 		edges,
+		visibleNodes,
+		visibleEdges,
 		patterns,
+		activePatternKey,
+		highlightedNodeIds,
+		togglePatternSpotlight,
+		clearPatternSpotlight,
 		notice,
+		dismissNotice,
 		actionFeedback,
+		dismissActionFeedback,
 		selectedNodeIds,
 		setSelectedNodeIds,
 		toggleNodeSelection,
+		selectNodes,
+		addSelectedNode,
+		clearSelectedNodes,
 		focusedNodeId,
 		setFocusedNodeId,
 		selectedEdge,

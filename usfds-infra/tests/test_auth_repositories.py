@@ -210,7 +210,7 @@ def test_seed_rbac_syncs_builtin_role_own_scopes_idempotently(db_session):
 
 	ds_grants = {perm_by_id[rp.permission_id]: rp.grant_scope for rp in role_repo.get_role_permissions(ds_role.role_id)}
 	for own_code in (
-		"dataset:create", "dataset:update", "dataset:archive",
+		"dataset:create", "dataset:archive",
 		"model:create", "model:update", "model:archive", "training:create",
 		"deployment:deploy", "deployment:undeploy",
 		"rule:create", "rule:update", "rule:archive", "rule:deploy", "rule:undeploy",
@@ -219,7 +219,7 @@ def test_seed_rbac_syncs_builtin_role_own_scopes_idempotently(db_session):
 	):
 		assert ds_grants.get(own_code) == GrantScope.OWN, f"Expected OWN for {own_code}, got {ds_grants.get(own_code)}"
 	for proj_code in (
-		"project:read", "dataset:read", "dataset:export",
+		"project:read", "dataset:read", "dataset:update", "dataset:export",
 		"model:read", "training:read", "rule:read", "rule:dry_run",
 		"detection:read", "detection:export", "report:read",
 	):

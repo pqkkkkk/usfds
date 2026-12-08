@@ -7,8 +7,10 @@ from sqlalchemy.orm import Session
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
 from usfds_core.domain.entities.enums import (
     DataClassification,
+    DatasetPurpose,
     DatasetStatus,
     PipelineStage,
+    TrainingReadiness,
     ValidationStatus,
 )
 from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactRepository
@@ -46,6 +48,22 @@ class SqliteDatasetRepository(IDatasetRepository):
             except ValueError:
                 classification = model.data_classification
 
+        purpose_val: Union[DatasetPurpose, str] = DatasetPurpose.TRAINING
+        raw_purpose = getattr(model, "dataset_purpose", None)
+        if raw_purpose:
+            try:
+                purpose_val = DatasetPurpose(raw_purpose)
+            except ValueError:
+                purpose_val = raw_purpose
+
+        readiness_val: Union[TrainingReadiness, str] = TrainingReadiness.READY
+        raw_readiness = getattr(model, "training_readiness", None)
+        if raw_readiness:
+            try:
+                readiness_val = TrainingReadiness(raw_readiness)
+            except ValueError:
+                readiness_val = raw_readiness
+
         status_val: Union[DatasetStatus, str] = DatasetStatus.ACTIVE
         if model.status:
             try:
@@ -62,6 +80,9 @@ class SqliteDatasetRepository(IDatasetRepository):
             description=model.description,
             contains_pii=model.contains_pii,
             data_classification=classification,
+            dataset_purpose=purpose_val,
+            training_readiness=readiness_val,
+            source_metadata=dict(model.source_metadata) if getattr(model, "source_metadata", None) is not None else None,
             status=status_val,
             archived_at=model.archived_at,
             created_at=model.created_at,
@@ -75,6 +96,17 @@ class SqliteDatasetRepository(IDatasetRepository):
             if hasattr(dataset.data_classification, "value")
             else str(dataset.data_classification) if dataset.data_classification else None
         )
+        purpose_str = (
+            dataset.dataset_purpose.value
+            if hasattr(dataset.dataset_purpose, "value")
+            else str(dataset.dataset_purpose) if dataset.dataset_purpose else DatasetPurpose.TRAINING.value
+        )
+        readiness_str = (
+            dataset.training_readiness.value
+            if hasattr(dataset.training_readiness, "value")
+            else str(dataset.training_readiness) if dataset.training_readiness else TrainingReadiness.READY.value
+        )
+        src_meta = self._sanitize_json(dataset.source_metadata) if dataset.source_metadata is not None else None
         status_str = (
             dataset.status.value
             if hasattr(dataset.status, "value")
@@ -91,6 +123,9 @@ class SqliteDatasetRepository(IDatasetRepository):
                 description=dataset.description,
                 contains_pii=dataset.contains_pii,
                 data_classification=cls_str,
+                dataset_purpose=purpose_str,
+                training_readiness=readiness_str,
+                source_metadata=src_meta,
                 status=status_str,
                 archived_at=dataset.archived_at,
                 created_at=dataset.created_at or datetime.now(timezone.utc),
@@ -103,6 +138,9 @@ class SqliteDatasetRepository(IDatasetRepository):
             model.description = dataset.description
             model.contains_pii = dataset.contains_pii
             model.data_classification = cls_str
+            model.dataset_purpose = purpose_str
+            model.training_readiness = readiness_str
+            model.source_metadata = src_meta
             model.status = status_str
             model.archived_at = dataset.archived_at
             model.updated_at = datetime.now(timezone.utc)
@@ -140,6 +178,8 @@ class SqliteDatasetRepository(IDatasetRepository):
         search: Optional[str] = None,
         include_archived: bool = False,
         status: Optional[Union[DatasetStatus, str]] = None,
+        purpose: Optional[Union[DatasetPurpose, str]] = None,
+        readiness: Optional[Union[TrainingReadiness, str]] = None,
     ) -> List[Dataset]:
         stmt = select(DatasetModel)
         if project_id:
@@ -149,6 +189,12 @@ class SqliteDatasetRepository(IDatasetRepository):
             stmt = stmt.where(DatasetModel.status == status_str)
         elif not include_archived:
             stmt = stmt.where(DatasetModel.status != DatasetStatus.ARCHIVED.value)
+        if purpose is not None:
+            purpose_str = purpose.value if hasattr(purpose, "value") else str(purpose)
+            stmt = stmt.where(DatasetModel.dataset_purpose == purpose_str)
+        if readiness is not None:
+            readiness_str = readiness.value if hasattr(readiness, "value") else str(readiness)
+            stmt = stmt.where(DatasetModel.training_readiness == readiness_str)
         if search:
             search_pattern = f"%{search}%"
             stmt = stmt.where(

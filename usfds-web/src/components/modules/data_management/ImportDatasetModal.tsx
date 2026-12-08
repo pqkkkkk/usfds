@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   UploadCloud,
   FileSpreadsheet,
@@ -10,7 +11,16 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { useDatasetImport } from '../../../hooks/useDatasetImport';
+import { IngestionSourcePullTab } from './IngestionSourcePullTab';
 import type { DatasetDetailResponse, DataClassification } from '../../../types/dataset';
+
+type ImportTab = 'file' | 'sql_database' | 'external_s3';
+
+const IMPORT_TABS: Array<{ id: ImportTab; label: string }> = [
+  { id: 'file', label: 'Tải tệp' },
+  { id: 'sql_database', label: 'Banking SQL DB' },
+  { id: 'external_s3', label: 'External S3' },
+];
 
 interface ImportDatasetModalProps {
   isOpen: boolean;
@@ -25,6 +35,7 @@ export const ImportDatasetModal = ({
   onSuccess,
   defaultProjectId = '9a0aeacc-dcd0-4142-a858-33c90893025d'
 }: ImportDatasetModalProps) => {
+  const [activeTab, setActiveTab] = useState<ImportTab>('file');
   const {
     file,
     filePath,
@@ -87,8 +98,36 @@ export const ImportDatasetModal = ({
           </button>
         </div>
 
+        {/* Source tabs (ISS-070) */}
+        <div role="tablist" aria-label="Nguồn nhập dữ liệu" className="flex items-center gap-1.5 px-6 pt-3 pb-2 border-b border-dark-800">
+          {IMPORT_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${activeTab === tab.id
+                ? 'bg-brand-500 text-white font-bold'
+                : 'text-slate-400 hover:text-slate-200'
+                }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {activeTab !== 'file' && (
+          <IngestionSourcePullTab
+            key={activeTab}
+            projectId={defaultProjectId}
+            connectorType={activeTab}
+            onClose={onClose}
+          />
+        )}
+
         {/* Modal Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form onSubmit={handleSubmit} className={`${activeTab === 'file' ? '' : 'hidden '}flex-1 overflow-y-auto p-6 space-y-5`}>
           {errorMsg && (
             <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-start gap-2.5">
               <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -258,7 +297,7 @@ export const ImportDatasetModal = ({
         </form>
 
         {/* Modal Footer */}
-        <div className="flex items-center justify-end gap-3 p-4 border-t border-dark-800 bg-dark-950/80">
+        <div className={`${activeTab === 'file' ? 'flex' : 'hidden'} items-center justify-end gap-3 p-4 border-t border-dark-800 bg-dark-950/80`}>
           <button
             type="button"
             onClick={onClose}

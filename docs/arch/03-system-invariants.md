@@ -14,7 +14,8 @@ Read this file for **every** task (plan and review).
 ## Architecture principles
 
 ### `P-01` — Configurable
-- **Rule:** Business-significant values (thresholds, limits, column roles, label mappings, compute routing) live in **system metadata** (`SystemColumnMetadata` and future kinds) editable via UI, never hardcoded in services. `USFDS_*` env vars are only for deployment infrastructure and secrets.
+- **Rule:** Business-significant values (thresholds, limits, column roles, label mappings, compute routing) live in **system metadata** (`SystemColumnMetadata` and future kinds) editable via UI, never hardcoded in services. `USFDS_*` env vars are only for deployment infrastructure and secrets. <!-- [26-12-06] ISS-070: `system_settings` (`ingestion.policy`) is the first non-column kind: ingestion limits & intervals are editable by `system_admin`; only `USFDS_CREDENTIALS_ENCRYPTION_KEY` and network/SQLite safety flags stay in env. -->
+- **Secrets UI scope:** <!-- [26-12-06] ISS-070 --> no UI may collect third-party service keys (LLM, Modal, S3 of USFDS itself). The only secret-entry UIs are `system_admin`-managed external data source credentials (write-only, Fernet-encrypted at rest, never returned) and issuing/revoking USFDS-internal Push API keys (SHA-256 hash stored, plaintext shown once).
 - **Guard:** Tier 3 (`usfds-review`) · **Gap:** `ISS-058` (limits & routing still constants/env vars).
 
 ### `P-02` — Pluggable
@@ -36,7 +37,7 @@ Read this file for **every** task (plan and review).
 ## Group A — Security, authorization & project isolation
 
 ### `INV-001` — Authenticated-by-default API & safe CORS
-- **Rule:** Every FastAPI route outside `PUBLIC_ROUTES_ALLOWLIST` (`/health`, `/api/health`, `/api/v1/auth/{mode,login,refresh,logout}`) enforces an auth dependency (`get_actor_context` / `get_current_user` / `require_system_permission`). Any route in `MANUAL_SESSION_AUTH_ALLOWLIST` (currently empty) must still reject unauthenticated calls with `401`. If `USFDS_CORS_ORIGINS` contains `*`, `allow_credentials` must be `False` (`ISS-014`).
+- **Rule:** Every FastAPI route outside `PUBLIC_ROUTES_ALLOWLIST` (`/health`, `/api/health`, `/api/v1/auth/{mode,login,refresh,logout}`) enforces an auth dependency (`get_actor_context` / `get_current_user` / `require_system_permission` / `get_push_auth_context`<!-- [26-12-06] ISS-070: Banking Push API accepts a project-scoped API key or a JWT; key runs as its creator, whose ACTIVE status and `dataset:create` (+ `detection:create` for auto-detect) are re-checked on every call; key scope/project mismatch is rejected -->). Any route in `MANUAL_SESSION_AUTH_ALLOWLIST` (currently empty) must still reject unauthenticated calls with `401`. If `USFDS_CORS_ORIGINS` contains `*`, `allow_credentials` must be `False` (`ISS-014`).
 - **Guard:** Tier 1 (`usfds-server/tests/test_route_security_guard.py`) + Tier 2 (`test_auth_and_rbac_api.py`).
 
 ### `INV-002` — Project isolation & anti-404-oracle
@@ -82,7 +83,8 @@ Read this file for **every** task (plan and review).
   - CPU-bound handlers in `usfds-worker` run via `asyncio.to_thread` to keep the BullMQ lock alive; fire-and-forget jobs (`training_run`, `batch_inference`) exit immediately if DB status is already terminal.
   - `JOB_*` / `QUEUE_*` catalogs in `usfds-infra`, `usfds-worker`, and `InlineJobQueue` stay 1:1; deterministic errors are wrapped in `UnrecoverableError` (`ISS-021`).
   - Background pollers and async sync handlers split *read DB → network/storage I/O without a DB session → write DB*.
-- **Guard:** Tier 1 (`usfds-worker/tests/test_worker_guards.py`) + Tier 2 (`test_queue_mode_api.py`, `test_queue_timeout_api.py`, `test_remote_poller.py`) + Tier 3.
+  - <!-- [26-12-06] ISS-070 --> `source_ingestion` (and the Auto-Pull poller) never holds a DB session across the external extract; `ingestion_runs` terminal states are immutable and a terminal BullMQ failure syncs the run to `FAILED`, a stale RUNNING run is failed on redelivery, an enqueue failure fails the run, and Push / admin-test endpoints commit before streaming the body or calling the connector.
+- **Guard:** Tier 1 (`usfds-worker/tests/test_worker_guards.py`) + Tier 2 (`test_queue_mode_api.py`, `test_queue_timeout_api.py`, `test_remote_poller.py`, `test_ingestion_api.py`) + Tier 3.
 
 ### `INV-016` — No pandas for data processing
 - **Rule:** New code never uses `pandas` in `usfds-core`, `usfds-infra`, `usfds-server`, or `usfds-worker` (neither `import pandas` nor `.df()` / `.fetchdf()` / `.to_pandas()`). Use bounded DuckDB (`INV-007`) or PyArrow; pass NumPy / Arrow at model fit/predict boundaries. Legacy files stay frozen in a shrink-only allowlist (sole approved exception: `services/training/models/deep/frame_features.py`).

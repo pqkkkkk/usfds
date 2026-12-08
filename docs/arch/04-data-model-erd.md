@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. -->
+<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -75,6 +75,9 @@ erDiagram
         string user_id FK "UQ(project_id, dataset_name)"
         string status "ACTIVE | ARCHIVED"
         datetime archived_at "nullable"
+        string dataset_purpose "TRAINING | INFERENCE"
+        string training_readiness "READY | PENDING_LABELS"
+        json source_metadata "nullable"
     }
     dataset_artifacts {
         string artifact_id PK
@@ -261,3 +264,120 @@ erDiagram
 ```
 
 The warehouse facts (`C5`) are stored as per-job Parquet files (read on demand by `DuckDBAnalyticEngine`) and optionally materialized into an external OLAP store (e.g. ClickHouse `fact_transactions` via `ClickHouseAnalyticEngine`), tracked per job in `olap_sync_state`; analytics sessions join OLTP `fraud_cases` (module 5) in real time for `VERIFIED_CASE` ground truth, and `custom_reports` stores saved user-built report configurations. <!-- [26-11-30] -->
+
+## 7. Data source ingestion & system settings — [module 2](modules/data-and-features.md)
+<!-- [26-12-06] ISS-070: system_settings, data_source_connections, ingestion_schedules, ingestion_runs, ingestion_api_keys. -->
+
+```mermaid
+erDiagram
+    users |o--o{ system_settings : "updated_by (RESTRICT)"
+    projects |o--o{ data_source_connections : "nullable project, null = global (CASCADE)"
+    users ||--o{ data_source_connections : "owner (RESTRICT)"
+    projects ||--o{ ingestion_schedules : "CASCADE"
+    data_source_connections ||--o{ ingestion_schedules : "uses (RESTRICT)"
+    users ||--o{ ingestion_schedules : "owner (RESTRICT)"
+    projects ||--o{ ingestion_runs : "CASCADE"
+    users ||--o{ ingestion_runs : "triggered_by (RESTRICT)"
+    data_source_connections |o--o{ ingestion_runs : "source (SET NULL)"
+    ingestion_schedules |o--o{ ingestion_runs : "schedule (SET NULL)"
+    datasets |o--o{ ingestion_runs : "produced (SET NULL)"
+    dataset_artifacts |o--o{ ingestion_runs : "raw artifact (SET NULL)"
+    projects ||--o{ ingestion_api_keys : "scoped_to (CASCADE)"
+    users ||--o{ ingestion_api_keys : "created_by (RESTRICT)"
+
+    system_settings {
+        string setting_key PK "e.g. ingestion.policy, label_feedback"
+        string category "ingestion | LABEL_FEEDBACK | graph | warehouse"
+        json value "JSONB on PostgreSQL"
+        string updated_by "nullable"
+        string updated_by_user_id FK "nullable"
+        datetime created_at
+        datetime updated_at
+    }
+
+    data_source_connections {
+        string connection_id PK
+        string project_id FK "nullable = global"
+        string user_id FK
+        string connector_type "sql_database | external_s3"
+        json non_secret_config
+        text encrypted_secret "Fernet ciphertext, never returned by the API"
+        bool is_active
+    }
+
+    ingestion_schedules {
+        string schedule_id PK
+        string project_id FK
+        string connection_id FK
+        string user_id FK
+        json resource_spec
+        string watermark_column
+        string watermark_type "TIMESTAMP | NUMERIC | S3_LAST_MODIFIED"
+        string last_watermark "advanced only when a run COMPLETED"
+        int interval_minutes "configurable, >= ingestion.policy.min_interval_minutes"
+        bool is_enabled
+        datetime next_run_at "IX(is_enabled, next_run_at) for atomic claim"
+    }
+
+    ingestion_runs {
+        string run_id PK
+        string project_id FK
+        string user_id FK
+        string source_type "sql_database | external_s3 | push_api | file_upload"
+        string idempotency_key "nullable, UQ(project_id, idempotency_key)"
+        string status "PENDING | RUNNING | COMPLETED | NO_NEW_DATA | FAILED"
+        string connection_id FK "nullable"
+        string schedule_id FK "nullable"
+        string dataset_id FK "nullable"
+        string artifact_id FK "nullable"
+        string watermark_from "nullable"
+        string watermark_to "nullable"
+        json result_meta "e.g. detection_job_id"
+    }
+
+    ingestion_api_keys {
+        string key_id PK
+        string project_id FK
+        string user_id FK "run owner for push runs"
+        string key_prefix
+        string key_hash "SHA-256, unique"
+        json scopes "ingest:push, detection:trigger"
+        bool is_active
+        datetime expires_at "nullable"
+    }
+```
+
+Every ingestion source converges on `DatasetIngestionService.import_dataset` (one `Dataset` + RAW `DatasetArtifact` per run, `C2`). `system_settings` is the shared JSON configuration registry (`P-01`); the `ingestion.policy` document is validated by `IngestionPolicyConfig`. Connection secrets live only in `data_source_connections.encrypted_secret`; Push API keys store only their SHA-256 hash (`INV-004`). <!-- [26-12-06] -->
+
+### Label Feedback Loop & System Configs <!-- [26-12-06] ISS-071 -->
+
+- `datasets` gains `dataset_purpose` (`TRAINING | INFERENCE`, default `TRAINING`), `training_readiness` (`READY | PENDING_LABELS`, default `READY`), and `source_metadata` (JSON).
+- `system_settings` (with `setting_key = 'label_feedback'`) stores configurable runtime metadata for policy registries & Hard ML Gates (`system_configs` was consolidated into `system_settings`). <!-- [26-12-06] -->
+- `label_feedback_jobs` is the append-only synchronization execution ledger (no `attempt_count`; concurrency enforced by partial unique index `uq_active_feedback_job_per_dataset` on `(dataset_id) WHERE status IN ('PENDING', 'RUNNING')`).
+
+```mermaid
+erDiagram
+    projects ||--o{ label_feedback_jobs : "scopes"
+    datasets ||--o{ label_feedback_jobs : "syncs"
+    dataset_artifacts ||--o{ label_feedback_jobs : "produces result_artifact_id"
+    label_feedback_jobs {
+        string job_id PK
+        string project_id FK
+        string dataset_id FK
+        string trigger_source
+        string status
+        string source_watermark
+        string planned_artifact_id
+        string result_artifact_id FK
+        string label_fingerprint
+        json policy_snapshot
+        json summary
+        datetime next_maturity_at
+        text error_message
+        string created_by
+        datetime created_at
+        datetime started_at
+        datetime completed_at
+        float duration_seconds
+    }
+```

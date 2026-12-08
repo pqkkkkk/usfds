@@ -1,10 +1,10 @@
 # Module 4 — Detection Inference & Rule Engine
-<!-- [26-11-27] Created. [26-11-28] English rewrite. [26-11-29] Rule archive lifecycle (ISS-065). [26-12-03] Fixed /api/v1/ path, removed Resolved line, deduplicated BR-DT-07/C3/state-machines to 02, noted prediction_results pandas allowlist status. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite. [26-11-29] Rule archive lifecycle (ISS-065). [26-12-03] Fixed /api/v1/ path, removed Resolved line, deduplicated BR-DT-07/C3/state-machines to 02, noted prediction_results pandas allowlist status. [26-12-06] Documented auto-registration of uploaded inference files into Dataset(INFERENCE, PENDING_LABELS) for label feedback loop. -->
 
 ## 1. Responsibility & boundary
 - **Does:**
   - Manages JsonLogic business rules (`Rule` + immutable `RuleVersion`) and backtests them (`RuleExecutor.backtest_dataframe` via BullMQ `rule_backtest`).
-  - Orchestrates hybrid fraud detection (`InferenceService.start_detection_job` + `BatchInferenceExecutor`): optional `APPROVED` `ModelVersion` + snapshot of `ACTIVE` `RuleVersion`s, decided by `BR-DT-07` (see [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#2-flow-b--inference--investigation--insight)).
+  - Orchestrates hybrid fraud detection (`InferenceService.start_detection_job` + `BatchInferenceExecutor`): optional `APPROVED` `ModelVersion` + snapshot of `ACTIVE` `RuleVersion`s, decided by `BR-DT-07` (see [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#2-flow-b--inference--investigation--insight)). When scoring an uploaded `input_file_path` (CSV/Parquet), automatically registers a `Dataset(purpose=INFERENCE, training_readiness=PENDING_LABELS)` + `RAW` `DatasetArtifact` (`detection_jobs.target_artifact_id`) to anchor the closed-loop label feedback pipeline. <!-- [26-12-06] -->
   - Paginates and exports prediction results with DuckDB over `predictions.parquet` (`prediction_results.py`).
   - Triggers warehouse fact write and non-blocking graph/OLAP syncs (best effort) after a job is `COMPLETED`.
 - **Does not:** manage cases; check `EntityBlacklist` during rule evaluation or batch scoring. `BatchInferenceExecutor` never touches the DB (`INV-005`).
@@ -14,8 +14,8 @@
 | Resource | Owned | Boundary |
 |---|---|---|
 | Rule catalog | `rules`, `rule_versions` | Each `condition` / `action` edit creates a new immutable `RuleVersion`. `ACTIVE` requires locked (`BR-PM-04`) and valid (`BR-PM-05`) `project.raw_schema`. |
-| Detection jobs | `detection_jobs` | Holds `summary_metrics`, `input_path`, `output_path`, `score_threshold`, `use_rules`. |
-| Inference files | `datasets/{project_id}/inferences/inputs/{job_id}/...`, `datasets/{project_id}/inferences/{target}/{job_id}/predictions.parquet` | `predictions.parquet` feeds `ProjectWarehouse.write_job_facts` (`C5`) and `CaseService.intake`. |
+| Detection jobs | `detection_jobs` | Holds `summary_metrics`, `input_path`, `output_path`, `target_artifact_id` (links back to `DatasetArtifact` / auto-registered `INFERENCE` dataset), `score_threshold`, `use_rules`. <!-- [26-12-06] --> |
+| Inference files | `datasets/{project_id}/inferences/inputs/{job_id}/...`, `datasets/{project_id}/inferences/{target}/{job_id}/predictions.parquet` | `predictions.parquet` feeds `ProjectWarehouse.write_job_facts` (`C5`) and `CaseService.intake`; uploaded `input_file_path` also links to `RAW` `dataset_artifacts` for label feedback sync. <!-- [26-12-06] --> |
 
 ## 3. Shared contracts
 

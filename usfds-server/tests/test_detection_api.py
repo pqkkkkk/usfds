@@ -283,7 +283,8 @@ def test_detection_api_end_to_end(server_settings):
 		bench = client.get(f"/api/v1/cases/{case_id}/workbench?project_id={project_id}")
 		assert bench.status_code == 200, bench.text
 		assert bench.json()["data"]["profile"]["timeline"]
-		assert bench.json()["data"]["audit_logs"][-1]["note"] == "Confirmed high-value anomaly during batch scan"
+		note_logs = [log for log in bench.json()["data"]["audit_logs"] if log["action"] == "NOTE_ADDED"]
+		assert note_logs and note_logs[-1]["note"] == "Confirmed high-value anomaly during batch scan"
 		retry = client.post(f"/api/v1/detection/jobs/{job1['job_id']}/send-to-investigation", json={"event_ids": [first_flagged["event_id"]]})
 		assert retry.json()["data"]["accepted_count"] == 0
 		assert retry.json()["data"]["skipped_event_ids"] == [first_flagged["event_id"]]

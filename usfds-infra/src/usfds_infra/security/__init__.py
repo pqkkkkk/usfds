@@ -61,3 +61,12 @@ class JwtTokenProvider(ITokenProvider):
 
 	def hash_refresh_token(self, raw_token: str) -> str:
 		return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+from usfds_infra.security.secret_cipher import (  # noqa: E402
+	DisabledSecretCipher,
+	FernetSecretCipher,
+	build_secret_cipher,
+	derive_fernet_key,
+	mask_secret,
+)

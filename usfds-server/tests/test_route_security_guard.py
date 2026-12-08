@@ -39,6 +39,7 @@ AUTH_DEPENDENCY_NAMES: frozenset[str] = frozenset({
 	"get_actor_context",
 	"get_current_user",
 	"_dependency",  # closure returned by require_system_permission(...)
+	"get_push_auth_context",  # ISS-070: Banking Push API key / JWT; project scope + RBAC enforced in PushAuthContext.authorize
 })
 
 # Prefixes where every route belongs to project-scoped domain resources (INV-002).
@@ -123,7 +124,9 @@ def test_project_scoped_routes_always_resolve_actor_context():
 		if not route.path.startswith(PROJECT_SCOPED_PREFIXES):
 			continue
 		dep_names = set(_iter_dependant_call_names(route.dependant))
-		if "get_actor_context" not in dep_names:
+		# ISS-070: the Push API authenticates by project-scoped API key or JWT and resolves the key owner's
+		# ActorContext inside PushAuthContext.authorize(project_id), so it satisfies INV-002 as well.
+		if not (dep_names & {"get_actor_context", "get_push_auth_context"}):
 			for method in sorted(route.methods or ()):
 				if method in {"HEAD", "OPTIONS"} or (method, route.path) in MANUAL_SESSION_AUTH_ALLOWLIST:
 					continue

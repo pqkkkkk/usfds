@@ -18,6 +18,7 @@ from usfds_infra.database.tables.auth import (
 	UserSessionModel,
 )
 from usfds_infra.database.tables.system_metadata import SystemColumnMetadataModel
+from usfds_infra.database.tables.feedback import LabelFeedbackJobModel
 from usfds_infra.database.tables.feature import (
 	DatasetArtifactFeatureModel,
 	DatasetArtifactFeatureSetModel,
@@ -29,6 +30,13 @@ from usfds_infra.database.tables.feature import (
 from usfds_infra.database.tables.graph_sync import GraphSyncStateModel
 from usfds_infra.database.tables.olap_sync import OlapSyncStateModel
 from usfds_infra.database.tables.custom_report import CustomReportModel
+from usfds_infra.database.tables.system_settings import SystemSettingModel
+from usfds_infra.database.tables.ingestion import (
+	DataSourceConnectionModel,
+	IngestionApiKeyModel,
+	IngestionRunModel,
+	IngestionScheduleModel,
+)
 
 __all__ = [
 	"ProjectModel",
@@ -49,6 +57,7 @@ __all__ = [
 	"SystemUserRoleModel",
 	"ProjectMemberModel",
 	"SystemColumnMetadataModel",
+	"LabelFeedbackJobModel",
 	"FeatureModel",
 	"FeatureDependencyModel",
 	"FeatureSetModel",
@@ -58,4 +67,9 @@ __all__ = [
 	"GraphSyncStateModel",
 	"OlapSyncStateModel",
 	"CustomReportModel",
+	"SystemSettingModel",
+	"DataSourceConnectionModel",
+	"IngestionScheduleModel",
+	"IngestionRunModel",
+	"IngestionApiKeyModel",
 ]

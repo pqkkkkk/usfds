@@ -31,6 +31,7 @@ from usfds_core.domain.schemas.preprocessing_config import (
 )
 from usfds_core.domain.schemas.training_payload import TrainingRunPayload
 from usfds_core.services.data_management.service import DataManagementService
+from usfds_core.services.feedback import LabelFeedbackConfigService, LabelFeedbackSyncService
 from usfds_core.services.inference.executor import BatchInferenceExecutor
 from usfds_core.services.inference.inference_service import InferenceService
 from usfds_core.services.insight_report.olap_ports import (
@@ -56,8 +57,10 @@ from usfds_infra.database import (
 	SqlFeatureRepository,
 	SqlFeatureSetRepository,
 	SqlGraphSyncRepository,
+	SqlLabelFeedbackJobRepository,
 	SqlOlapSyncRepository,
 	SqlSystemColumnMetadataRepository,
+	SqlSystemSettingsRepository,
 	SqliteDatasetArtifactRepository,
 	SqliteDatasetRepository,
 	SqliteDetectionJobRepository,
@@ -69,7 +72,9 @@ from usfds_infra.database import (
 	SqliteTrainingRunRepository,
 )
 from usfds_infra.database.case_repositories import SqliteAuditRepository, SqliteBlacklistRepository, SqliteCaseRepository
+from usfds_infra.feedback import DuckDBLabelFeedbackMaterializer
 from usfds_infra.graph import DuckDBGraphFactSource, build_graph_engine_registry
+from usfds_infra.ingestion.runner import build_ingestion_runtime, execute_ingestion_run
 from usfds_infra.job_queue import JOB_GRAPH_SYNC, JOB_OLAP_SYNC, QUEUE_ANALYTICS
 
 logger = logging.getLogger(__name__)
@@ -89,6 +94,13 @@ class WorkerContext:
 	graph_sync_auto: bool = True
 	graph_engine_override: Optional[IGraphEngineProvider] = None
 	olap_sync_auto: bool = True
+	# Data source ingestion (ISS-070): must mirror the server's settings so secrets decrypt identically.
+	credentials_encryption_key: Optional[str] = None
+	jwt_secret: str = "dev-insecure-usfds-jwt-secret-change-in-prod"
+	auth_mode: str = "local_auto"
+	ingestion_allow_private_networks: bool = True
+	ingestion_blocked_cidrs: str = "169.254.0.0/16,fe80::/10,127.0.0.0/8"
+	ingestion_allow_sqlite: bool = False
 
 
 def _resolve_worker_graph_engine(
@@ -119,6 +131,7 @@ def _build_data_management_service(session: Session, storage: IFileStorage) -> D
 	artifact_repo = SqliteDatasetArtifactRepository(session)
 	project_repo = SqliteProjectRepository(session)
 	rule_repo = SqliteRuleRepository(session)
+	feedback_job_repo = SqlLabelFeedbackJobRepository(session)
 	project_service = ProjectManagementService(
 		project_repo=project_repo,
 		dataset_repo=dataset_repo,
@@ -137,6 +150,7 @@ def _build_data_management_service(session: Session, storage: IFileStorage) -> D
 		metadata_repo=SqlSystemColumnMetadataRepository(session),
 		feature_repo=SqlFeatureRepository(session),
 		feature_set_repo=SqlFeatureSetRepository(session),
+		feedback_job_repo=feedback_job_repo,
 	)
 
 
@@ -361,6 +375,27 @@ def handle_dataset_ingestion(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[s
 			"dataset_id": str(dataset.dataset_id),
 			"artifact_id": str(artifact.artifact_id),
 		}
+
+
+def handle_source_ingestion(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
+	"""Run one IngestionRun (SQL / external S3 pull or Banking Push payload) to a terminal state (ISS-070).
+
+	Source errors are recorded on the run (FAILED) and returned in the summary; they are not raised, so BullMQ does
+	not retry a deterministic failure. A redelivered job for a finished run is a no-op. 3-phase DB hygiene: the
+	network extraction holds no DB session (INV-008).
+	"""
+	run_id = UUID(str(data["run_id"]))
+	logger.info(f"Executing source ingestion run {run_id}")
+	cipher, registry = build_ingestion_runtime(
+		encryption_key=ctx.credentials_encryption_key,
+		jwt_secret=ctx.jwt_secret,
+		auth_mode=ctx.auth_mode,
+		allow_private_networks=ctx.ingestion_allow_private_networks,
+		blocked_cidrs_csv=ctx.ingestion_blocked_cidrs,
+		allow_sqlite=ctx.ingestion_allow_sqlite,
+		own_database_urls=(ctx.db_url,),
+	)
+	return execute_ingestion_run(ctx.session_factory, ctx.storage, cipher, registry, run_id, ctx.job_queue)
 
 
 def handle_schema_mapping(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -790,3 +825,104 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 	if raise_on_failure and (result.jobs_failed > 0 or setup_error is not None):
 		raise RuntimeError(result.errors[0] if result.errors else (setup_error or "OLAP sync failed"))
 	return result.to_dict()
+
+
+def _build_feedback_sync_service(session: Session, ctx: WorkerContext) -> LabelFeedbackSyncService:
+	return LabelFeedbackSyncService(
+		dataset_repo=SqliteDatasetRepository(session),
+		artifact_repo=SqliteDatasetArtifactRepository(session),
+		feedback_job_repo=SqlLabelFeedbackJobRepository(session),
+		config_service=LabelFeedbackConfigService(SqlSystemSettingsRepository(session)),
+		file_storage=ctx.storage,
+		materializer=DuckDBLabelFeedbackMaterializer(ctx.storage),
+		detection_job_repo=SqliteDetectionJobRepository(session),
+		case_repo=SqliteCaseRepository(session),
+		audit_repo=SqliteAuditRepository(session),
+		metadata_repo=SqlSystemColumnMetadataRepository(session),
+		model_version_repo=SqliteModelVersionRepository(session),
+		training_run_repo=SqliteTrainingRunRepository(session),
+		project_repo=SqliteProjectRepository(session),
+	)
+
+
+def handle_label_feedback_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
+	"""Execute a queued LabelFeedbackJob with strict 3-phase DB hygiene (INV-008)."""
+	job_id = UUID(str(data["job_id"]))
+
+	# Phase 1: short session -> mark RUNNING and capture detached snapshot
+	with ctx.session_factory() as session:
+		svc = _build_feedback_sync_service(session, ctx)
+		try:
+			prep_ctx = svc.prepare_execution(job_id)
+			session.commit()
+		except Exception as exc:
+			svc.record_execution_failure(job_id, exc, mark_failed_on_transient=False)
+			session.commit()
+			raise
+
+	if prep_ctx is None:
+		return {"job_id": str(job_id), "status": "SKIPPED_TERMINAL"}
+
+	# Phase 2 & 3: bounded DuckDB materialization WITHOUT open DB session, then short commit session
+	try:
+		materializer = DuckDBLabelFeedbackMaterializer(ctx.storage)
+		result = materializer.materialize_feedback_mapped(
+			dataset_id=prep_ctx.dataset.dataset_id,
+			planned_artifact_id=prep_ctx.planned_artifact_id,
+			raw_path=prep_ctx.raw_path,
+			predictions_path=prep_ctx.predictions_path,
+			detection_job_id=prep_ctx.detection_job.job_id,
+			detection_completed_at=prep_ctx.detection_job.completed_at or prep_ctx.detection_job.created_at,
+			cases=prep_ctx.cases,
+			column_ctx=prep_ctx.column_context,
+			policy_config=prep_ctx.policy_config,
+			previous_fingerprint=prep_ctx.previous_fingerprint,
+			previous_mapped_path=prep_ctx.previous_mapped_path,
+			now=datetime.now(timezone.utc),
+		)
+		with ctx.session_factory() as session:
+			svc = _build_feedback_sync_service(session, ctx)
+			finalized = svc.finalize_execution(prep_ctx, result)
+			session.commit()
+			status_str = finalized.status.value if hasattr(finalized.status, "value") else str(finalized.status)
+			return {
+				"job_id": str(finalized.job_id),
+				"status": status_str,
+				"result_artifact_id": str(finalized.result_artifact_id) if finalized.result_artifact_id else None,
+			}
+	except Exception as exc:
+		with ctx.session_factory() as err_session:
+			svc = _build_feedback_sync_service(err_session, ctx)
+			svc.record_execution_failure(job_id, exc, mark_failed_on_transient=False)
+			err_session.commit()
+		raise
+
+
+def handle_dataset_combine(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]:
+	"""Execute Combine Datasets job on QUEUE_DATA_PIPELINE with 3-phase DB hygiene (INV-008)."""
+	with ctx.session_factory() as session:
+		svc = _build_feedback_sync_service(session, ctx)
+		prep = svc.prepare_combine(
+			project_id=UUID(str(data["project_id"])),
+			dataset_ids=[UUID(str(x)) for x in data["dataset_ids"]],
+			dataset_name=str(data["dataset_name"]),
+			actor_user_id=UUID(str(data["user_id"])),
+			actor_name=str(data.get("user_name") or "system"),
+			display_name=data.get("display_name"),
+			description=data.get("description"),
+		)
+	combined = DuckDBLabelFeedbackMaterializer(ctx.storage).combine_mapped_artifacts(
+		new_dataset_id=prep.new_dataset_id,
+		new_artifact_id=prep.new_artifact_id,
+		sources=prep.sources,
+		active_metadata=prep.active_metadata,
+	)
+	with ctx.session_factory() as session:
+		svc = _build_feedback_sync_service(session, ctx)
+		new_ds, new_art = svc.finalize_combine(prep, combined)
+		session.commit()
+		return {
+			"dataset_id": str(new_ds.dataset_id),
+			"artifact_id": str(new_art.artifact_id),
+		}
+

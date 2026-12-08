@@ -39,6 +39,13 @@ class WorkerSettings:
 	clickhouse_secure: bool = False
 	olap_sync_batch_size: int = 20_000
 	olap_sync_auto: bool = True
+	# Data source ingestion (ISS-070): same values as usfds-server so connection secrets decrypt identically
+	credentials_encryption_key: Optional[str] = None
+	jwt_secret: str = "dev-insecure-usfds-jwt-secret-change-in-prod"
+	auth_mode: str = "local_auto"
+	ingestion_allow_private_networks: bool = True
+	ingestion_blocked_cidrs: str = "169.254.0.0/16,fe80::/10,127.0.0.0/8"
+	ingestion_allow_sqlite: bool = False
 
 	@classmethod
 	def from_env(cls) -> "WorkerSettings":
@@ -71,4 +78,10 @@ class WorkerSettings:
 			clickhouse_secure=os.getenv("USFDS_CLICKHOUSE_SECURE", "false").lower() == "true",
 			olap_sync_batch_size=int(os.getenv("USFDS_OLAP_SYNC_BATCH_SIZE", "20000")),
 			olap_sync_auto=os.getenv("USFDS_OLAP_SYNC_AUTO", "true").lower() == "true",
+			credentials_encryption_key=os.getenv("USFDS_CREDENTIALS_ENCRYPTION_KEY") or None,
+			jwt_secret=os.getenv("USFDS_JWT_SECRET", "dev-insecure-usfds-jwt-secret-change-in-prod"),
+			auth_mode=os.getenv("USFDS_AUTH_MODE", "local_auto").lower(),
+			ingestion_allow_private_networks=os.getenv("USFDS_INGESTION_ALLOW_PRIVATE_NETWORKS", "true").lower() == "true",
+			ingestion_blocked_cidrs=os.getenv("USFDS_INGESTION_BLOCKED_CIDRS", "169.254.0.0/16,fe80::/10,127.0.0.0/8"),
+			ingestion_allow_sqlite=os.getenv("USFDS_INGESTION_ALLOW_SQLITE", "false").lower() == "true",
 		)

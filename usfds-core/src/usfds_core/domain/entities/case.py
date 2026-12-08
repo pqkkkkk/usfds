@@ -102,3 +102,15 @@ class AuditLog:
 	details: dict[str, Any] = field(default_factory=dict)
 	log_id: UUID = field(default_factory=uuid4)
 	created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+@dataclass(frozen=True)
+class FeedbackCaseRecord:
+	"""Lightweight case projection used by Label Feedback materialization (avoids loading JSON blobs)."""
+	case_id: UUID
+	event_id: str
+	status: CaseStatus | str
+	verified_label: int | None
+	version: int
+	created_at: datetime | None
+	updated_at: datetime | None

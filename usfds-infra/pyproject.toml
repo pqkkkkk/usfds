@@ -21,6 +21,7 @@ bullmq = {version = "^3.5", extras = ["postgres"]}
 alembic = "^1.14"
 pyjwt = "^2.15.1"
 bcrypt = "^5.0.0"
+cryptography = ">=42.0.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0.0"

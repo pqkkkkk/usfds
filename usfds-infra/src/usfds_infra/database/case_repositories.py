@@ -7,7 +7,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from usfds_core.domain.entities.case import AuditLog, BlacklistEntityType, Case, CaseStatus, EntityBlacklist
+from usfds_core.domain.entities.case import AuditLog, BlacklistEntityType, Case, CaseStatus, EntityBlacklist, FeedbackCaseRecord
 from usfds_core.domain.entities.enums import RiskLevel, RuleAction
 from usfds_core.repositories.base_case_repo import CaseConflictError, IAuditRepository, IBlacklistRepository, ICaseRepository
 from usfds_infra.database.case_models import AuditLogModel, CaseModel, EntityBlacklistModel
@@ -65,6 +65,41 @@ class SqliteCaseRepository(ICaseRepository):
 
 	def list_by_project(self, project_id: UUID) -> list[Case]:
 		return [_case(model) for model in self.session.scalars(select(CaseModel).where(CaseModel.project_id == str(project_id)).order_by(CaseModel.created_at, CaseModel.case_id))]
+
+	def list_feedback_records_by_project(self, project_id: UUID) -> list[FeedbackCaseRecord]:
+		rows = self.session.execute(
+			select(
+				CaseModel.case_id,
+				CaseModel.event_id,
+				CaseModel.status,
+				CaseModel.version,
+				CaseModel.created_at,
+				CaseModel.updated_at,
+			)
+			.where(CaseModel.project_id == str(project_id))
+			.order_by(CaseModel.created_at, CaseModel.case_id)
+		).all()
+		records: list[FeedbackCaseRecord] = []
+		for cid, ev, st, ver, cre, upd in rows:
+			status_enum = CaseStatus(st)
+			if status_enum == CaseStatus.RESOLVED_FRAUD:
+				vlbl = 1
+			elif status_enum == CaseStatus.RESOLVED_LEGITIMATE:
+				vlbl = 0
+			else:
+				vlbl = None
+			records.append(
+				FeedbackCaseRecord(
+					case_id=UUID(str(cid)),
+					event_id=ev,
+					status=status_enum,
+					verified_label=vlbl,
+					version=int(ver or 1),
+					created_at=_utc(cre),
+					updated_at=_utc(upd),
+				)
+			)
+		return records
 
 	def get_case_ids_by_events(self, project_id: UUID, event_ids: list[str]) -> dict[str, str]:
 		if not event_ids:

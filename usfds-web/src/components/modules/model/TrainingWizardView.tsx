@@ -126,9 +126,10 @@ export const TrainingWizardView: React.FC = () => {
 				}
 			}
 
-			if (!targetDsId && dsList.length > 0) {
+			const readyDatasets = dsList.filter((d) => d.training_readiness !== 'PENDING_LABELS');
+			if (!targetDsId && readyDatasets.length > 0) {
 				// Prefer a dataset that has at least one FEATURE_ENGINEERED or PRE_PROCESSED artifact
-				const dsWithEligible = dsList.find((d) =>
+				const dsWithEligible = readyDatasets.find((d) =>
 					(artMap[d.dataset_id] || []).some(
 						(a) =>
 							(a.pipeline_stage === 'FEATURE_ENGINEERED' ||
@@ -136,7 +137,7 @@ export const TrainingWizardView: React.FC = () => {
 							a.validation_status !== 'FAILED'
 					)
 				);
-				targetDsId = (dsWithEligible || dsList[0]).dataset_id;
+				targetDsId = (dsWithEligible || readyDatasets[0]).dataset_id;
 			}
 
 			if (targetDsId && !targetArtId) {
@@ -438,14 +439,17 @@ export const TrainingWizardView: React.FC = () => {
 										className="w-full px-3 py-2.5 bg-dark-950 border border-dark-700 rounded-lg text-xs text-slate-100 focus:border-brand-500 focus:outline-none"
 									>
 										<option value="">-- Chọn tập dữ liệu --</option>
-										{datasets.map((ds) => (
-											<option key={ds.dataset_id} value={ds.dataset_id}>
-												{ds.display_name && ds.display_name !== ds.dataset_name
-													? `${ds.display_name} — ${ds.dataset_name}`
-													: ds.dataset_name}{' '}
-												({ds.artifacts_count} artifacts)
-											</option>
-										))}
+										{datasets
+											.filter((ds) => ds.training_readiness !== 'PENDING_LABELS')
+											.map((ds) => (
+												<option key={ds.dataset_id} value={ds.dataset_id}>
+													{ds.display_name && ds.display_name !== ds.dataset_name
+														? `${ds.display_name} — ${ds.dataset_name}`
+														: ds.dataset_name}{' '}
+													({ds.artifacts_count} artifacts)
+													{ds.dataset_purpose === 'INFERENCE' ? ' [Inference · Đã phản hồi nhãn]' : ''}
+												</option>
+											))}
 									</select>
 								</div>
 

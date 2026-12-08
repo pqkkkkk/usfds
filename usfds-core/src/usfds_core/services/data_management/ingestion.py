@@ -1,14 +1,16 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
-from typing import Dict, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 from uuid import UUID, uuid4
 
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
 from usfds_core.domain.entities.enums import (
     DataClassification,
+    DatasetPurpose,
     PipelineStage,
     ProjectStatus,
+    TrainingReadiness,
     ValidationStatus,
 )
 from usfds_core.domain.exceptions import ResourceConflictError
@@ -73,6 +75,10 @@ class DatasetIngestionService:
         data_classification: Optional[DataClassification] = None,
         user_name: str = "system",
         max_file_size: int = DEFAULT_MAX_FILE_SIZE,
+        dataset_purpose: Union[DatasetPurpose, str] = DatasetPurpose.TRAINING,
+        training_readiness: Union[TrainingReadiness, str] = TrainingReadiness.READY,
+        source_metadata: Optional[Dict[str, Any]] = None,
+        allow_lock_schema: bool = True,
     ) -> Tuple[Dataset, DatasetArtifact]:
         """Entry point for Data Management: Imports a dataset file via bounded DuckDB,
         validates/locks the Project RAW schema, creates the Dataset entity, computes
@@ -84,11 +90,6 @@ class DatasetIngestionService:
 
         src_path = Path(path_str)
         ext = src_path.suffix.lower()
-        file_size = (
-            self.file_storage.get_file_size(path_str)
-            if hasattr(self.file_storage, "get_file_size")
-            else len(self.file_storage.read_bytes(path_str))
-        )
         src_name = src_path.name
         src_stem = src_path.stem
 
@@ -97,12 +98,18 @@ class DatasetIngestionService:
                 f"Định dạng tệp '{ext}' không được hỗ trợ. Vui lòng chọn tệp .csv, .parquet hoặc .json."
             )
 
-        if file_size == 0:
-            raise ValueError("Tệp dữ liệu rỗng (0 bytes). Vui lòng kiểm tra lại nội dung tệp.")
-        if file_size > max_file_size:
-            raise ValueError(
-                f"Kích thước tệp ({file_size} bytes) vượt quá dung lượng tối đa cho phép ({max_file_size} bytes)."
-            )
+        if (
+            getattr(type(self.file_storage), "get_file_size", None)
+            is not getattr(IFileStorage, "get_file_size", None)
+            and hasattr(self.file_storage, "get_file_size")
+        ):
+            file_size = self.file_storage.get_file_size(path_str)
+            if file_size == 0:
+                raise ValueError("Tệp dữ liệu rỗng (0 bytes). Vui lòng kiểm tra lại nội dung tệp.")
+            if file_size > max_file_size:
+                raise ValueError(
+                    f"Kích thước tệp ({file_size} bytes) vượt quá dung lượng tối đa cho phép ({max_file_size} bytes)."
+                )
 
         # 1. Initialize Dataset Entity & Check Project Status
         dataset_id = uuid4()
@@ -124,6 +131,10 @@ class DatasetIngestionService:
                     raise ResourceConflictError(
                         f"Không thể tải dữ liệu vào dự án '{project.project_name}' vì dự án đang ở trạng thái ARCHIVED."
                     )
+                if not project.is_schema_locked and not allow_lock_schema:
+                    raise ValueError(
+                        "Dự án chưa khóa cấu trúc RAW (raw_schema). Vui lòng nhập tập dữ liệu huấn luyện trước khi chạy phát hiện."
+                    )
 
         if self.dataset_repo is not None:
             existing = self.dataset_repo.get_by_name(effective_project_id, effective_name)
@@ -141,19 +152,13 @@ class DatasetIngestionService:
             description=description,
             contains_pii=contains_pii,
             data_classification=data_classification or DataClassification.INTERNAL,
+            dataset_purpose=dataset_purpose,
+            training_readiness=training_readiness,
+            source_metadata=source_metadata,
         )
 
-        # 2. Copy/save file to storage
+        # 2-5. Validate schema, inspect, and profile BEFORE copying/cleaning up staged upload
         storage_dest = f"datasets/{dataset_id}/raw/{src_name}"
-        if hasattr(self.file_storage, "save_file"):
-            self.file_storage.save_file(path_str, storage_dest)
-        else:
-            self.file_storage.save_bytes(storage_dest, self.file_storage.read_bytes(path_str))
-        from usfds_core.storage.staging import cleanup_staged_upload
-
-        cleanup_staged_upload(self.file_storage, path_str)
-
-        # 3-5. Inspect schema, strip extra columns if needed, hash, and profile via bounded DuckDB
         validation_status = ValidationStatus.PASSED
         schema_validation_dict = None
         columns: list[str] = []
@@ -161,9 +166,19 @@ class DatasetIngestionService:
         row_count = 0
         checksum = ""
         profile_summary = None
+        should_lock_project_schema = False
+
+        from usfds_core.storage.staging import cleanup_staged_upload
 
         try:
-            with self.file_storage.open_local_path(storage_dest) as local_path:
+            with self.file_storage.open_local_path(path_str) as local_path:
+                local_size = local_path.stat().st_size
+                if local_size == 0:
+                    raise ValueError("Tệp dữ liệu rỗng (0 bytes). Vui lòng kiểm tra lại nội dung tệp.")
+                if local_size > max_file_size:
+                    raise ValueError(
+                        f"Kích thước tệp ({local_size} bytes) vượt quá dung lượng tối đa cho phép ({max_file_size} bytes)."
+                    )
                 expected_cols_to_strip: Optional[list[str]] = None
                 conn = create_utc_bounded_duckdb_connection()
                 try:
@@ -171,7 +186,7 @@ class DatasetIngestionService:
                         conn,
                         local_path,
                         view_name="raw_src",
-                        source_hint=storage_dest,
+                        source_hint=path_str,
                     )
                     row_count = int(conn.execute('SELECT COUNT(*) FROM "raw_src"').fetchone()[0])
                     if row_count == 0 or len(columns) == 0:
@@ -187,8 +202,7 @@ class DatasetIngestionService:
                             project.raw_schema = locked_schema.to_dict()
                             project.base_dataset_id = dataset_id
                             project.updated_at = datetime.now(timezone.utc)
-                            if self.project_repo is not None:
-                                self.project_repo.save(project)
+                            should_lock_project_schema = True
                             schema_validation_dict = {
                                 "action": "SCHEMA_LOCKED",
                                 "is_valid": True,
@@ -229,7 +243,7 @@ class DatasetIngestionService:
                                 filter_conn,
                                 local_path,
                                 view_name="raw_src",
-                                source_hint=storage_dest,
+                                source_hint=path_str,
                             )
                             proj_sql = ", ".join(quote_ident(c) for c in expected_cols_to_strip)
                             copy_query_to_file(
@@ -241,8 +255,20 @@ class DatasetIngestionService:
                         finally:
                             filter_conn.close()
 
-                        # Upload filtered artifact after releasing any handle on local_path
-                        self.file_storage.upload_file(filtered_path, storage_dest)
+                        if (
+                            getattr(type(self.file_storage), "upload_file", None)
+                            is not getattr(IFileStorage, "upload_file", None)
+                            and hasattr(self.file_storage, "upload_file")
+                        ):
+                            self.file_storage.upload_file(filtered_path, storage_dest)
+                        elif (
+                            getattr(type(self.file_storage), "save_file", None)
+                            is not getattr(IFileStorage, "save_file", None)
+                            and hasattr(self.file_storage, "save_file")
+                        ):
+                            self.file_storage.save_file(filtered_path, storage_dest)
+                        else:
+                            self.file_storage.save_bytes(storage_dest, filtered_path.read_bytes())
                         checksum = sha256_file(filtered_path)
 
                         profile_conn = create_utc_bounded_duckdb_connection()
@@ -260,6 +286,20 @@ class DatasetIngestionService:
                             )
                         finally:
                             profile_conn.close()
+
+            if expected_cols_to_strip is None:
+                if (
+                    getattr(type(self.file_storage), "save_file", None)
+                    is not getattr(IFileStorage, "save_file", None)
+                    and hasattr(self.file_storage, "save_file")
+                ):
+                    self.file_storage.save_file(path_str, storage_dest)
+                else:
+                    self.file_storage.save_bytes(storage_dest, self.file_storage.read_bytes(path_str))
+
+            cleanup_staged_upload(self.file_storage, path_str)
+            if should_lock_project_schema and project is not None and self.project_repo is not None:
+                self.project_repo.save(project)
         except Exception:
             self._cleanup_failed_ingestion(storage_dest, dataset_id)
             raise

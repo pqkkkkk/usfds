@@ -19,6 +19,7 @@ import pandas as pd
 from usfds_core.domain.entities.dataset import DatasetArtifact
 from usfds_core.domain.entities.detection import DetectionJob, Pipeline
 from usfds_core.domain.entities.enums import (
+    DatasetPurpose,
     DatasetStatus,
     DeploymentStatus,
     DetectionJobStatus,
@@ -26,6 +27,7 @@ from usfds_core.domain.entities.enums import (
     ModelVersionStatus,
     PipelineStage,
     ProjectStatus,
+    TrainingReadiness,
 )
 from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.inference_payload import (
@@ -663,6 +665,8 @@ class InferenceService:
         job_id: UUID,
         target_artifact_id: Optional[UUID] = None,
         input_file_path: Optional[str] = None,
+        user_id: Optional[UUID] = None,
+        user_name: Optional[str] = None,
     ) -> Tuple[str, Dict[str, Any]]:
         """Validates and resolves the input data source for a DetectionJob (SUC-15):
         - Option 1: target_artifact_id (MUST be at PipelineStage.RAW).
@@ -748,6 +752,49 @@ class InferenceService:
         if not (self.file_storage and self.file_storage.exists(clean_path_str)):
             raise FileNotFoundError(f"Input file not found at '{clean_path_str}'.")
 
+        if self.dataset_repo is not None and self.artifact_repo is not None and self.project_repo is not None:
+            from usfds_core.services.data_management.ingestion import DatasetIngestionService
+
+            filename = Path(clean_path_str).name or f"batch_input{ext}"
+            stem = Path(clean_path_str).stem[:80] or "batch_input"
+            auto_dataset_name = f"{stem}_inf_{str(job_id)[:8]}"
+            ingestion_svc = DatasetIngestionService(
+                file_storage=self.file_storage,
+                artifact_repo=self.artifact_repo,
+                dataset_repo=self.dataset_repo,
+                project_repo=self.project_repo,
+                schema_validator=self.schema_validator,
+            )
+            dataset, artifact = ingestion_svc.import_dataset(
+                file_path=clean_path_str,
+                dataset_name=auto_dataset_name,
+                display_name=filename,
+                description=f"Auto-registered inference dataset from detection job {job_id}",
+                project_id=project_id,
+                user_id=user_id,
+                user_name=user_name or "system",
+                dataset_purpose=DatasetPurpose.INFERENCE,
+                training_readiness=TrainingReadiness.PENDING_LABELS,
+                source_metadata={
+                    "origin": "detection_upload",
+                    "detection_job_id": str(job_id),
+                    "original_file_path": clean_path_str,
+                    "input_file_name": filename,
+                },
+                allow_lock_schema=False,
+            )
+            stored_input_path = (artifact.output_paths or {}).get("raw") or artifact.storage_path
+            return stored_input_path, {
+                "input_source_type": "FILE",
+                "input_file_name": filename,
+                "original_file_path": clean_path_str,
+                "target_artifact_id": str(artifact.artifact_id),
+                "dataset_id": str(dataset.dataset_id),
+                "dataset_name": dataset.display_name or dataset.dataset_name,
+                "auto_registered_dataset": True,
+                "input_label": filename,
+            }
+
         from usfds_core.services.data_management.duckdb_io import (
             create_bounded_duckdb_connection,
             register_file_view,
@@ -797,6 +844,20 @@ class InferenceService:
             "input_label": filename,
         }
 
+    def _cleanup_auto_registered_dataset(self, dataset_id: UUID, storage_path: str) -> None:
+        if self.dataset_repo is not None:
+            try:
+                self.dataset_repo.delete(dataset_id)
+            except Exception:
+                pass
+        if self.file_storage is not None:
+            try:
+                if storage_path:
+                    self.file_storage.delete(storage_path)
+                self.file_storage.delete(f"datasets/{dataset_id}")
+            except Exception:
+                pass
+
     def start_detection_job(
         self,
         project_id: UUID,
@@ -820,90 +881,105 @@ class InferenceService:
             job_id=job_id,
             target_artifact_id=target_artifact_id,
             input_file_path=input_file_path,
+            user_id=user_id,
+            user_name=user_name,
         )
 
-        # 2. Resolve optional AI ModelVersion & lineage artifacts
-        fe_path: Optional[str] = None
-        prep_path: Optional[str] = None
-        column_mapping: Dict[str, str] = {}
-        label_value_mapping: Optional[Dict[str, int]] = None
-        model_uri: Optional[str] = None
-        model_meta: Dict[str, Any] = {}
-        effective_threshold = score_threshold if score_threshold is not None else 0.5
+        auto_dataset_id: Optional[UUID] = None
+        if input_meta.get("auto_registered_dataset") and input_meta.get("dataset_id"):
+            auto_dataset_id = UUID(str(input_meta["dataset_id"]))
 
-        if model_version_id is not None:
-            fe_path, prep_path, column_mapping, model_meta = self._trace_model_version_lineage(
-                model_version_id=model_version_id,
-                project_id=project_id,
-            )
-            model_uri = model_meta.get("artifact_uri")
-            if score_threshold is None:
-                effective_threshold = float(model_meta.get("default_threshold") or 0.5)
+        effective_target_artifact_id = target_artifact_id
+        if effective_target_artifact_id is None and input_meta.get("target_artifact_id"):
+            effective_target_artifact_id = UUID(str(input_meta["target_artifact_id"]))
 
-        if not (0.0 < effective_threshold < 1.0):
-            raise ValueError("score_threshold must be strictly between 0.0 and 1.0.")
+        try:
+            # 2. Resolve optional AI ModelVersion & lineage artifacts
+            fe_path: Optional[str] = None
+            prep_path: Optional[str] = None
+            column_mapping: Dict[str, str] = {}
+            label_value_mapping: Optional[Dict[str, int]] = None
+            model_uri: Optional[str] = None
+            model_meta: Dict[str, Any] = {}
+            effective_threshold = score_threshold if score_threshold is not None else 0.5
 
-        # 3. Resolve ACTIVE project rules
-        active_snapshots: List[ActiveRuleSnapshot] = []
-        if use_rules and self.rule_manager:
-            active_pairs = self.rule_manager.get_active_rules_with_versions(project_id)
-            for rule, ver in active_pairs:
-                act_str = ver.action.value if hasattr(ver.action, "value") else str(ver.action)
-                active_snapshots.append(
-                    ActiveRuleSnapshot(
-                        rule_id=str(rule.rule_id),
-                        rule_version_id=str(ver.rule_version_id),
-                        version_number=ver.version_number,
-                        rule_code=rule.rule_code,
-                        rule_name=rule.name,
-                        action=act_str,
-                        condition=ver.condition or {},
+            if model_version_id is not None:
+                fe_path, prep_path, column_mapping, model_meta = self._trace_model_version_lineage(
+                    model_version_id=model_version_id,
+                    project_id=project_id,
+                )
+                model_uri = model_meta.get("artifact_uri")
+                if score_threshold is None:
+                    effective_threshold = float(model_meta.get("default_threshold") or 0.5)
+
+            if not (0.0 < effective_threshold < 1.0):
+                raise ValueError("score_threshold must be strictly between 0.0 and 1.0.")
+
+            # 3. Resolve ACTIVE project rules
+            active_snapshots: List[ActiveRuleSnapshot] = []
+            if use_rules and self.rule_manager:
+                active_pairs = self.rule_manager.get_active_rules_with_versions(project_id)
+                for rule, ver in active_pairs:
+                    act_str = ver.action.value if hasattr(ver.action, "value") else str(ver.action)
+                    active_snapshots.append(
+                        ActiveRuleSnapshot(
+                            rule_id=str(rule.rule_id),
+                            rule_version_id=str(ver.rule_version_id),
+                            version_number=ver.version_number,
+                            rule_code=rule.rule_code,
+                            rule_name=rule.name,
+                            action=act_str,
+                            condition=ver.condition or {},
+                        )
                     )
+
+            if model_version_id is None and len(active_snapshots) == 0:
+                raise ValueError(
+                    "Cannot start a Rule-Only detection job when the project has no ACTIVE business rules."
                 )
 
-        if model_version_id is None and len(active_snapshots) == 0:
-            raise ValueError(
-                "Cannot start a Rule-Only detection job when the project has no ACTIVE business rules."
+            # 4. Initialize and persist DetectionJob
+            engine_tag = str(model_version_id) if model_version_id else "rule-only"
+            output_storage_path = (
+                f"datasets/{project_id}/inferences/{engine_tag}/{job_id}/predictions.parquet"
+            )
+            resolved_job_name = (
+                job_name.strip()
+                if job_name and job_name.strip()
+                else f"detection-{int(datetime.now(timezone.utc).timestamp())}"
             )
 
-        # 4. Initialize and persist DetectionJob
-        engine_tag = str(model_version_id) if model_version_id else "rule-only"
-        output_storage_path = (
-            f"datasets/{project_id}/inferences/{engine_tag}/{job_id}/predictions.parquet"
-        )
-        resolved_job_name = (
-            job_name.strip()
-            if job_name and job_name.strip()
-            else f"detection-{int(datetime.now(timezone.utc).timestamp())}"
-        )
+            initial_meta: Dict[str, Any] = {
+                **input_meta,
+                **model_meta,
+                "use_rules": use_rules,
+                "active_rules_count": len(active_snapshots),
+                "score_threshold": round(effective_threshold, 4),
+            }
 
-        initial_meta: Dict[str, Any] = {
-            **input_meta,
-            **model_meta,
-            "use_rules": use_rules,
-            "active_rules_count": len(active_snapshots),
-            "score_threshold": round(effective_threshold, 4),
-        }
+            job = DetectionJob(
+                job_id=job_id,
+                project_id=project_id,
+                user_id=user_id or uuid4(),
+                deployment_id=model_version_id,
+                target_artifact_id=effective_target_artifact_id,
+                model_version_id=model_version_id,
+                score_threshold=round(effective_threshold, 4),
+                use_rules=use_rules,
+                input_path=resolved_input_path,
+                job_name=resolved_job_name,
+                output_path=output_storage_path,
+                status=DetectionJobStatus.PENDING,
+                summary_metrics=initial_meta,
+                created_by=user_name or "system",
+            )
 
-        job = DetectionJob(
-            job_id=job_id,
-            project_id=project_id,
-            user_id=user_id or uuid4(),
-            deployment_id=model_version_id,
-            target_artifact_id=target_artifact_id,
-            model_version_id=model_version_id,
-            score_threshold=round(effective_threshold, 4),
-            use_rules=use_rules,
-            input_path=resolved_input_path,
-            job_name=resolved_job_name,
-            output_path=output_storage_path,
-            status=DetectionJobStatus.PENDING,
-            summary_metrics=initial_meta,
-            created_by=user_name or "system",
-        )
-
-        if self.detection_job_repo:
-            self.detection_job_repo.save(job)
+            if self.detection_job_repo:
+                self.detection_job_repo.save(job)
+        except Exception:
+            if auto_dataset_id is not None:
+                self._cleanup_auto_registered_dataset(auto_dataset_id, resolved_input_path)
+            raise
 
         rule_feature_definitions: List[Dict[str, Any]] = []
         if active_snapshots and self.feature_repo is not None:
