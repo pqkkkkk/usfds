@@ -2,11 +2,11 @@
 
 import base64
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from uuid import UUID, uuid4
 
 import pandas as pd
@@ -76,6 +76,12 @@ from usfds_infra.feedback import DuckDBLabelFeedbackMaterializer
 from usfds_infra.graph import DuckDBGraphFactSource, build_graph_engine_registry
 from usfds_infra.ingestion.runner import build_ingestion_runtime, execute_ingestion_run
 from usfds_infra.job_queue import JOB_GRAPH_SYNC, JOB_OLAP_SYNC, QUEUE_ANALYTICS
+from usfds_infra.security.secret_cipher import build_secret_cipher
+from usfds_infra.storage_engines import (
+	StorageEngineRuntimeResolver,
+	load_effective_graph_settings,
+	load_effective_olap_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +99,14 @@ class WorkerContext:
 	graph_sync_batch_size: int = 500
 	graph_sync_auto: bool = True
 	graph_engine_override: Optional[IGraphEngineProvider] = None
+	olap_engine: str = "duckdb"
+	clickhouse_host: str = ""
+	clickhouse_port: int = 8123
+	clickhouse_user: str = "default"
+	clickhouse_password: str = ""
+	clickhouse_database: str = "usfds"
+	clickhouse_secure: bool = False
+	olap_sync_batch_size: int = 20_000
 	olap_sync_auto: bool = True
 	# Data source ingestion (ISS-070): must mirror the server's settings so secrets decrypt identically.
 	credentials_encryption_key: Optional[str] = None
@@ -101,29 +115,87 @@ class WorkerContext:
 	ingestion_allow_private_networks: bool = True
 	ingestion_blocked_cidrs: str = "169.254.0.0/16,fe80::/10,127.0.0.0/8"
 	ingestion_allow_sqlite: bool = False
+	storage_engine_allow_loopback: bool = False
+	clickhouse_client_factory: Optional[Callable[[Optional[str]], Any]] = None
+
+
+def _build_worker_runtime_resolver(ctx: WorkerContext) -> StorageEngineRuntimeResolver:
+	cipher = build_secret_cipher(
+		encryption_key=ctx.credentials_encryption_key,
+		fallback_secret=ctx.jwt_secret,
+		require_explicit_key=(str(ctx.auth_mode or "local_auto").strip().lower() == "required"),
+	)
+	return StorageEngineRuntimeResolver(
+		secret_cipher=cipher,
+		file_storage=ctx.storage,
+		primary_db_url=ctx.db_url,
+		auth_mode=ctx.auth_mode,
+		has_encryption_key=bool(ctx.credentials_encryption_key),
+		allow_private_networks=ctx.ingestion_allow_private_networks,
+		allow_loopback=ctx.storage_engine_allow_loopback,
+		blocked_cidrs_csv=ctx.ingestion_blocked_cidrs,
+		olap_engine=ctx.olap_engine,
+		clickhouse_host=ctx.clickhouse_host,
+		clickhouse_port=ctx.clickhouse_port,
+		clickhouse_user=ctx.clickhouse_user,
+		clickhouse_password=ctx.clickhouse_password,
+		clickhouse_database=ctx.clickhouse_database,
+		clickhouse_secure=ctx.clickhouse_secure,
+		olap_sync_batch_size=ctx.olap_sync_batch_size,
+		olap_sync_auto=ctx.olap_sync_auto,
+		graph_engine=ctx.graph_engine,
+		age_db_url=ctx.age_db_url,
+		age_graph_name=ctx.age_graph_name,
+		graph_sync_batch_size=ctx.graph_sync_batch_size,
+		graph_sync_auto=ctx.graph_sync_auto,
+		clickhouse_client_factory=ctx.clickhouse_client_factory,
+	)
 
 
 def _resolve_worker_graph_engine(
 	ctx: WorkerContext,
+	session: Optional[Session] = None,
 	engine_id_override: Optional[str] = None,
+	use_staged_config: bool = False,
 ) -> tuple[IGraphEngineProvider, DuckDBGraphFactSource]:
+	resolver = _build_worker_runtime_resolver(ctx)
+	settings_repo = SqlSystemSettingsRepository(session) if session is not None else None
+	eff = load_effective_graph_settings(settings_repo, resolver, use_staged=use_staged_config)
 	registry, fact_source = build_graph_engine_registry(
 		file_storage=ctx.storage,
-		age_db_url=ctx.age_db_url,
+		age_db_url=resolver.resolve_age_db_url(eff),
 		fallback_db_url=ctx.db_url,
-		age_graph_name=ctx.age_graph_name,
-		graph_sync_batch_size=ctx.graph_sync_batch_size,
+		age_graph_name=eff.apache_age.graph_name,
+		graph_sync_batch_size=eff.sync_batch_size,
+		cache_max_entries=eff.cache_max_entries,
+		cache_ttl_seconds=eff.cache_ttl_seconds,
+		buffer_pool_mb=eff.buffer_pool_mb,
+		super_node_degree_threshold=eff.super_node_degree,
 	)
-	if ctx.graph_engine_override is not None:
-		return ctx.graph_engine_override, fact_source
-	engine_id = (engine_id_override or ctx.graph_engine or "ladybug").strip().lower()
+	clean_override = engine_id_override.strip().lower() if engine_id_override else None
+	if ctx.graph_engine_override is not None and not use_staged_config:
+		if clean_override is None or ctx.graph_engine_override.engine_id == clean_override:
+			return ctx.graph_engine_override, fact_source
+	engine_id = clean_override or eff.active_engine_id or "ladybug"
 	return registry.resolve(engine_id), fact_source
 
 
-def _resolve_worker_analytic_engine(ctx: WorkerContext) -> IAnalyticEngineProvider:
-	if ctx.analytic_engine is not None:
-		return ctx.analytic_engine
-	return DuckDBAnalyticEngine(file_storage=ctx.storage)
+def _resolve_worker_analytic_engine(
+	ctx: WorkerContext,
+	session: Optional[Session] = None,
+	engine_id_override: Optional[str] = None,
+	use_staged_config: bool = False,
+) -> IAnalyticEngineProvider:
+	clean_override = engine_id_override.strip().lower() if engine_id_override else None
+	if ctx.analytic_engine is not None and not use_staged_config:
+		if clean_override is None or ctx.analytic_engine.engine_id == clean_override:
+			return ctx.analytic_engine
+	resolver = _build_worker_runtime_resolver(ctx)
+	settings_repo = SqlSystemSettingsRepository(session) if session is not None else None
+	eff = load_effective_olap_settings(settings_repo, resolver, use_staged=use_staged_config)
+	registry = resolver.build_olap_registry(eff)
+	engine_id = clean_override or eff.active_engine_id or "duckdb"
+	return registry.resolve(engine_id)
 
 
 def _build_data_management_service(session: Session, storage: IFileStorage) -> DataManagementService:
@@ -220,10 +292,13 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 	payload = BatchInferencePayload.model_validate(data)
 	logger.info(f"Executing batch inference job {payload.job_id}")
 	completed_jobs_to_sync: List[DetectionJob] = []
-	engine = _resolve_worker_analytic_engine(ctx)
-	should_olap_sync = bool(ctx.olap_sync_auto and engine.requires_sync)
 
 	with ctx.session_factory() as session:
+		resolver = _build_worker_runtime_resolver(ctx)
+		eff_olap = load_effective_olap_settings(SqlSystemSettingsRepository(session), resolver)
+		engine = _resolve_worker_analytic_engine(ctx, session)
+		should_olap_sync = bool(eff_olap.sync_auto and engine.requires_sync)
+
 		job_repo = SqliteDetectionJobRepository(session)
 		existing_job = job_repo.get_by_id(payload.job_id)
 		if existing_job and existing_job.status in _TERMINAL_JOB_STATUSES:
@@ -274,18 +349,22 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 			raise
 
 	# Post-completion non-blocking graph sync trigger (ISS-066 / INV-008): never fails DetectionJob.
-	if completed_job is not None and completed_job.status == DetectionJobStatus.COMPLETED and ctx.graph_sync_auto:
+	if completed_job is not None and completed_job.status == DetectionJobStatus.COMPLETED:
 		try:
-			graph_engine, fact_source = _resolve_worker_graph_engine(ctx)
-			if graph_engine.requires_sync:
-				with ctx.session_factory() as sync_session:
-					GraphSyncService(
-						engine=graph_engine,
-						fact_source=fact_source,
-						sync_repo=SqlGraphSyncRepository(sync_session),
-					).mark_pending(completed_job.project_id, completed_job.job_id)
-					sync_session.commit()
-
+			graph_engine = None
+			with ctx.session_factory() as sync_session:
+				g_resolver = _build_worker_runtime_resolver(ctx)
+				eff_graph = load_effective_graph_settings(SqlSystemSettingsRepository(sync_session), g_resolver)
+				if eff_graph.sync_auto:
+					graph_engine, fact_source = _resolve_worker_graph_engine(ctx, sync_session)
+					if graph_engine.requires_sync:
+						GraphSyncService(
+							engine=graph_engine,
+							fact_source=fact_source,
+							sync_repo=SqlGraphSyncRepository(sync_session),
+						).mark_pending(completed_job.project_id, completed_job.job_id)
+						sync_session.commit()
+			if graph_engine is not None and graph_engine.requires_sync:
 				sync_payload = {
 					"project_id": str(completed_job.project_id),
 					"mode": "incremental",
@@ -325,6 +404,7 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 						"project_id": str(completed_job.project_id),
 						"mode": "incremental",
 						"job_id": str(completed_job.job_id),
+						"engine_id": engine.engine_id,
 						"raise_on_failure": True,
 					},
 					job_id=f"olap-sync-{completed_job.job_id}",
@@ -337,6 +417,7 @@ def handle_batch_inference(ctx: WorkerContext, data: Dict[str, Any]) -> None:
 						"project_id": str(completed_job.project_id),
 						"mode": "incremental",
 						"job_id": str(completed_job.job_id),
+						"engine_id": engine.engine_id,
 					},
 				)
 		except Exception as olap_err:
@@ -569,7 +650,7 @@ def handle_insight_report(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str,
 			file_storage=ctx.storage,
 			model_version_repo=SqliteModelVersionRepository(session),
 			model_repo=SqliteModelRepository(session),
-			analytic_engine=_resolve_worker_analytic_engine(ctx),
+			analytic_engine=_resolve_worker_analytic_engine(ctx, session),
 			custom_report_repo=SqlCustomReportRepository(session),
 		)
 		result = getattr(service, _INSIGHT_OPERATIONS[operation])(**params)
@@ -586,20 +667,43 @@ def handle_graph_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any
 	raw_job_id = data.get("job_id")
 	job_id = UUID(str(raw_job_id)) if raw_job_id else None
 	engine_id_override = data.get("engine_id")
+	use_staged_config = bool(data.get("use_staged_config", False))
+	allow_archived = bool(data.get("allow_archived", False))
+	skip_purge = bool(data.get("skip_purge", False))
 
-	engine, fact_source = _resolve_worker_graph_engine(ctx, engine_id_override=engine_id_override)
-	if not engine.requires_sync:
-		return {
-			"engine_id": engine.engine_id,
-			"mode": mode,
-			"skipped": True,
-			"synced_jobs": 0,
-			"nodes_synced": 0,
-			"edges_synced": 0,
-		}
-
-	# Phase 1: short OLTP DB session to read jobs & mark target jobs SYNCING, then CLOSE session before S3/DuckDB/AGE I/O.
+	# Phase 1: short OLTP DB session to resolve engine, check ARCHIVED, recover stale SYNCING, & mark target jobs SYNCING.
 	with ctx.session_factory() as session:
+		resolver = _build_worker_runtime_resolver(ctx)
+		eff_graph = load_effective_graph_settings(
+			SqlSystemSettingsRepository(session),
+			resolver,
+			use_staged=use_staged_config,
+		)
+		engine, fact_source = _resolve_worker_graph_engine(
+			ctx,
+			session,
+			engine_id_override=engine_id_override,
+			use_staged_config=use_staged_config,
+		)
+		if not engine.requires_sync:
+			return {
+				"engine_id": engine.engine_id,
+				"mode": mode,
+				"skipped": True,
+				"synced_jobs": 0,
+				"nodes_synced": 0,
+				"edges_synced": 0,
+			}
+
+		project = SqliteProjectRepository(session).get_by_id(project_id)
+		if not project:
+			raise LookupError(f"Project '{project_id}' not found.")
+		proj_status = project.status.value if hasattr(project.status, "value") else str(project.status)
+		if proj_status == ProjectStatus.ARCHIVED.value and not allow_archived:
+			raise ResourceConflictError(
+				f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể đồng bộ đồ thị."
+			)
+
 		jobs = SqliteDetectionJobRepository(session).list_by_project(project_id)
 		completed_jobs = filter_completed_jobs(jobs)
 		sync_svc = GraphSyncService(
@@ -607,8 +711,12 @@ def handle_graph_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any
 			fact_source=fact_source,
 			sync_repo=SqlGraphSyncRepository(session),
 		)
+		timeout_min = max(1, int(eff_graph.stale_sync_timeout_minutes or 30))
+		recovered_stale = sync_svc.recover_stale_syncing(timeout_min)
 		target_jobs = sync_svc.select_target_jobs(project_id, completed_jobs, mode=mode, job_id=job_id)
 		if mode == "incremental" and not target_jobs:
+			if recovered_stale:
+				session.commit()
 			return {
 				"engine_id": engine.engine_id,
 				"mode": mode,
@@ -630,6 +738,7 @@ def handle_graph_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any
 			completed_jobs=completed_jobs,
 			mode=mode,
 			target_jobs=target_jobs,
+			skip_purge=skip_purge,
 		)
 	except Exception as exc:
 		# Phase 3 (error): open short DB session to record FAILED status.
@@ -652,7 +761,7 @@ def handle_graph_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any
 			fact_source=fact_source,
 			sync_repo=sync_repo,
 		)
-		if mode == "full_rebuild" and not completed_jobs:
+		if mode == "full_rebuild" and not completed_jobs and not skip_purge:
 			sync_repo.delete_by_project(project_id, engine_id=engine.engine_id)
 		else:
 			sync_svc.mark_jobs_synced(project_id, job_results)
@@ -676,28 +785,39 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 		raise ValueError(f"Unsupported OLAP sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
 	job_id = UUID(str(data["job_id"])) if data.get("job_id") else None
 	raise_on_failure = bool(data.get("raise_on_failure", False))
+	engine_id_override = data.get("engine_id")
+	use_staged_config = bool(data.get("use_staged_config", False))
+	allow_archived = bool(data.get("allow_archived", False))
+	skip_purge = bool(data.get("skip_purge", False))
 
-	engine = _resolve_worker_analytic_engine(ctx)
-	ok, reason = engine.is_available()
-	if not ok:
-		raise AnalyticEngineUnavailableError(reason or f"OLAP analytic engine '{engine.engine_id}' is not available.")
-
-	if not engine.requires_sync:
-		return OlapSyncResult(
-			project_id=str(project_id),
-			engine_id=engine.engine_id,
-			mode=mode,
-			requires_sync=False,
-		).to_dict()
-
-	# Phase 1: short DB session — validate project, pick target jobs, mark SYNCING, then CLOSE session before I/O
+	# Phase 1: short DB session — resolve engine, validate project, recover stale SYNCING, mark SYNCING, then CLOSE session before I/O
 	targeted: List[tuple[DetectionJob, int]] = []
 	with ctx.session_factory() as session:
+		resolver = _build_worker_runtime_resolver(ctx)
+		eff_olap = load_effective_olap_settings(
+			SqlSystemSettingsRepository(session),
+			resolver,
+			use_staged=use_staged_config,
+		)
+		engine = _resolve_worker_analytic_engine(
+			ctx,
+			session,
+			engine_id_override=engine_id_override,
+			use_staged_config=use_staged_config,
+		)
+		if not engine.requires_sync:
+			return OlapSyncResult(
+				project_id=str(project_id),
+				engine_id=engine.engine_id,
+				mode=mode,
+				requires_sync=False,
+			).to_dict()
+
 		project = SqliteProjectRepository(session).get_by_id(project_id)
 		if not project:
 			raise LookupError(f"Project '{project_id}' not found.")
 		proj_status = project.status.value if hasattr(project.status, "value") else str(project.status)
-		if proj_status == ProjectStatus.ARCHIVED.value:
+		if proj_status == ProjectStatus.ARCHIVED.value and not allow_archived:
 			raise ResourceConflictError(
 				f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể đồng bộ OLAP."
 			)
@@ -709,6 +829,13 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 			and bool(j.output_path)
 		]
 		sync_repo = SqlOlapSyncRepository(session)
+		timeout_min = max(1, int(eff_olap.stale_sync_timeout_minutes or 30))
+		cutoff = datetime.now(timezone.utc) - timedelta(minutes=timeout_min)
+		sync_repo.fail_stale_syncing(
+			engine.engine_id,
+			cutoff,
+			f"Tác vụ đồng bộ OLAP quá hạn ({timeout_min} phút trong trạng thái SYNCING).",
+		)
 		existing_by_job = {
 			r.detection_job_id: r
 			for r in sync_repo.list_by_project(project_id, engine_id=engine.engine_id)
@@ -746,18 +873,41 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 				error_message=None,
 				attempt_count=attempts,
 				synced_at=prev.synced_at if prev else None,
+				created_at=prev.created_at if prev else now,
 				updated_at=now,
 			))
 			targeted.append((j, attempts))
 		session.commit()
 
-	# Phase 2: NO DB session open — stream S3/storage facts & push to external OLAP engine
+	# Phase 2: NO DB session open — check engine availability & stream facts to external OLAP engine
+	ok, reason = engine.is_available()
+	if not ok:
+		unavail_msg = reason or f"OLAP analytic engine '{engine.engine_id}' is not available."
+		if targeted:
+			with ctx.session_factory() as fail_session:
+				fail_repo = SqlOlapSyncRepository(fail_session)
+				done_at = datetime.now(timezone.utc)
+				for j, attempts in targeted:
+					fail_repo.upsert(OlapSyncRecord(
+						project_id=project_id,
+						engine_id=engine.engine_id,
+						detection_job_id=j.job_id,
+						status=OlapSyncStatus.FAILED,
+						records_synced=0,
+						source_fingerprint=str(j.output_path or ""),
+						error_message=unavail_msg,
+						attempt_count=attempts,
+						updated_at=done_at,
+					))
+				fail_session.commit()
+		raise AnalyticEngineUnavailableError(unavail_msg)
+
 	outcomes: List[tuple[DetectionJob, int, Optional[int], Optional[str]]] = []
 	purged_ok = False
 	setup_error: Optional[str] = None
 	try:
 		engine.ensure_schema()
-		if mode == "full_rebuild" and job_id is None:
+		if mode == "full_rebuild" and job_id is None and not skip_purge:
 			engine.purge_project(project_id)
 			purged_ok = True
 	except Exception as exc:
@@ -787,7 +937,7 @@ def handle_olap_sync(ctx: WorkerContext, data: Dict[str, Any]) -> Dict[str, Any]
 		result.errors.append(setup_error)
 	with ctx.session_factory() as session:
 		sync_repo = SqlOlapSyncRepository(session)
-		if mode == "full_rebuild" and job_id is None and purged_ok:
+		if mode == "full_rebuild" and job_id is None and purged_ok and not skip_purge:
 			sync_repo.delete_by_project(project_id, engine_id=engine.engine_id)
 		for j, attempts, rows_synced, err_msg in outcomes:
 			done_at = datetime.now(timezone.utc)

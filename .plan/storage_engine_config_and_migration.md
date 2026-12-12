@@ -1,7 +1,7 @@
 # Plan: System Maintenance Mode & Admin-Configurable OLAP/Graph Engine Switching
 
 > **Task ID:** `storage_engine_config_and_migration` (= this file name) · **Issues:** ISS-074 · **Spec:** `docs/arch/01-context-and-runtime.md`, `docs/arch/modules/insight-and-warehouse.md`, `docs/arch/modules/investigation-and-graph.md`, `docs/issues/12-12-2026.md`
-> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M2)
+> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M3)
 
 ## 1. Context (facts)
 - Trong chế độ Client–Server, các adapter OLAP (`duckdb`, `clickhouse`) và Graph (`ladybug`, `apache_age`) đã được đăng ký đồng thời qua Registry Pattern tại `usfds-infra/src/usfds_infra/analytics/factory.py:11-25` và `usfds-infra/src/usfds_infra/graph/factory.py:11-43`, và driver đã được cài sẵn trong `deploy/Dockerfile.server:21` & `deploy/Dockerfile.worker:21`. Dữ liệu nguồn chuẩn (`C5`) nằm trên Object Storage (`predictions.parquet` & `warehouse/{project_id}/fact_transactions/`), còn bảng `olap_sync_state` và `graph_sync_state` đã tách trạng thái theo khóa `(project_id, engine_id, detection_job_id)`.
@@ -180,10 +180,10 @@ sequenceDiagram
   - [x] [core] Cập nhật `OlapSyncService` & `GraphSyncService` (per-job `full_rebuild`, `allow_archived`, stale `SYNCING` recovery) + mở rộng repo ports
   - [x] [infra] Tạo `usfds_infra/storage_engines/runtime.py` (Fernet cipher, `.env` fallback, SSRF check, `SqlActiveWorkloadInspector`) và cập nhật `SqlOlapSyncRepository` / `SqlGraphSyncRepository`
   - [x] [verify] `./scripts/test.sh core infra`
-- [ ] **M2 — Worker dynamic config resolution & per-job migration execution** (`usfds-worker`)
-  - [ ] [tests] Viết `usfds-worker/tests/test_storage_engine_migration_worker.py`
-  - [ ] [worker] Cập nhật `WorkerContext`, `_resolve_worker_analytic_engine`, `_resolve_worker_graph_engine`, `handle_olap_sync`, `handle_graph_sync`, `main.py` (append-only)
-  - [ ] [verify] `./scripts/test.sh core infra worker`
+- [x] **M2 — Worker dynamic config resolution & per-job migration execution** (`usfds-worker`)
+  - [x] [tests] Viết `usfds-worker/tests/test_storage_engine_migration_worker.py`
+  - [x] [worker] Cập nhật `WorkerContext`, `_resolve_worker_analytic_engine`, `_resolve_worker_graph_engine`, `handle_olap_sync`, `handle_graph_sync`, `main.py` (append-only)
+  - [x] [verify] `./scripts/test.sh core infra worker`
 - [ ] **M3 — Server APIs, Maintenance Middleware, Poller coordination & async `/reports/sync`** (`usfds-server`, `deploy`)
   - [ ] [tests] Viết `usfds-server/tests/test_storage_engine_migration_api.py` (sync + queue mode + RBAC + middleware + poller + retry/cancel)
   - [ ] [server] Tạo `migration_poller.py`, `providers/storage_engines.py`, `schemas/storage_engine_api_schemas.py`; cập nhật `providers/{insight,graph}.py`, `insight_report_router.py`, `system_metadata_router.py`, `ingestion_scheduler.py`, `feedback_poller.py`, `api.py`, `config.py`, `dependencies.py`, `deploy/.env.example`
@@ -198,6 +198,7 @@ sequenceDiagram
 
 Checkpoint log (the agent appends one line per finished milestone):
 - **M1 (done):** Core & infra storage engine schemas/services, Fernet cipher & SSRF guard, per-job `GraphSyncService.full_rebuild`, `allow_archived`, stale `SYNCING` recovery — `./scripts/test.sh core` (`320 passed, 15 skipped`) & `infra` (`112 passed`) green.
+- **M2 (done):** Worker dynamic OLAP/Graph config & Fernet staged decryption (`WorkerContext`, `handlers.py`, `config.py`, `main.py`), `allow_archived`, `skip_purge`, 3-phase `is_available()`, stale `SYNCING` recovery — `./scripts/test.sh core infra worker` (`320` / `112` / `20` passed) green.
 
 ## 7. Review hotspots (filled in after implementation)
 - *(sẽ điền sau khi hoàn tất triển khai)*

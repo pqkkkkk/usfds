@@ -292,22 +292,10 @@ async def _serve(settings: WorkerSettings) -> None:
 		secret_key=settings.s3_secret_key,
 		region=settings.s3_region,
 	)
-	olap_registry = build_analytic_engine_registry(
-		file_storage=storage,
-		clickhouse_config=ClickHouseConfig(
-			host=settings.clickhouse_host,
-			port=settings.clickhouse_port,
-			username=settings.clickhouse_user,
-			password=settings.clickhouse_password,
-			database=settings.clickhouse_database,
-			secure=settings.clickhouse_secure,
-			batch_size=settings.olap_sync_batch_size,
-		),
-	)
 	ctx = WorkerContext(
 		session_factory=create_session_factory(engine),
 		storage=storage,
-		analytic_engine=olap_registry.resolve(settings.olap_engine),
+		analytic_engine=None,
 		job_queue=BullMQJobQueue(settings.db_url, schema=settings.bullmq_schema),
 		graph_engine=settings.graph_engine,
 		age_db_url=settings.age_db_url,
@@ -315,6 +303,14 @@ async def _serve(settings: WorkerSettings) -> None:
 		age_graph_name=settings.age_graph_name,
 		graph_sync_batch_size=settings.graph_sync_batch_size,
 		graph_sync_auto=settings.graph_sync_auto,
+		olap_engine=settings.olap_engine,
+		clickhouse_host=settings.clickhouse_host,
+		clickhouse_port=settings.clickhouse_port,
+		clickhouse_user=settings.clickhouse_user,
+		clickhouse_password=settings.clickhouse_password,
+		clickhouse_database=settings.clickhouse_database,
+		clickhouse_secure=settings.clickhouse_secure,
+		olap_sync_batch_size=settings.olap_sync_batch_size,
 		olap_sync_auto=settings.olap_sync_auto,
 		credentials_encryption_key=settings.credentials_encryption_key,
 		jwt_secret=settings.jwt_secret,
@@ -322,6 +318,7 @@ async def _serve(settings: WorkerSettings) -> None:
 		ingestion_allow_private_networks=settings.ingestion_allow_private_networks,
 		ingestion_blocked_cidrs=settings.ingestion_blocked_cidrs,
 		ingestion_allow_sqlite=settings.ingestion_allow_sqlite,
+		storage_engine_allow_loopback=settings.storage_engine_allow_loopback,
 	)
 	opts = {
 		**build_bullmq_opts(settings.db_url, settings.bullmq_schema),

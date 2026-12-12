@@ -46,6 +46,7 @@ class WorkerSettings:
 	ingestion_allow_private_networks: bool = True
 	ingestion_blocked_cidrs: str = "169.254.0.0/16,fe80::/10,127.0.0.0/8"
 	ingestion_allow_sqlite: bool = False
+	storage_engine_allow_loopback: bool = False
 
 	@classmethod
 	def from_env(cls) -> "WorkerSettings":
@@ -84,4 +85,5 @@ class WorkerSettings:
 			ingestion_allow_private_networks=os.getenv("USFDS_INGESTION_ALLOW_PRIVATE_NETWORKS", "true").lower() == "true",
 			ingestion_blocked_cidrs=os.getenv("USFDS_INGESTION_BLOCKED_CIDRS", "169.254.0.0/16,fe80::/10,127.0.0.0/8"),
 			ingestion_allow_sqlite=os.getenv("USFDS_INGESTION_ALLOW_SQLITE", "false").lower() == "true",
+			storage_engine_allow_loopback=os.getenv("USFDS_STORAGE_ENGINE_ALLOW_LOOPBACK", "false").lower() == "true",
 		)
