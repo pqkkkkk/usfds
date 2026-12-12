@@ -25,3 +25,4 @@ export * from './useIngestionRuns';
 export * from './useIngestionSchedules';
 export * from './useIngestionApiKeys';
 export * from './useLabelFeedbackPolicy';
+export * from './useAdminRbac';

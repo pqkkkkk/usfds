@@ -44,6 +44,11 @@ export interface RoleGrantDto {
 	grant_scope: string;
 }
 
+export interface RoleAssignmentCountsDto {
+	system: number;
+	project: number;
+}
+
 export interface RoleDto {
 	role_id: string;
 	name: string;
@@ -52,6 +57,14 @@ export interface RoleDto {
 	is_system: boolean;
 	description: string | null;
 	grants: RoleGrantDto[];
+	assignment_counts?: RoleAssignmentCountsDto;
+}
+
+export interface ProjectMemberCandidateDto {
+	user_id: string;
+	username: string;
+	full_name: string | null;
+	email: string | null;
 }
 
 export interface PermissionDto {

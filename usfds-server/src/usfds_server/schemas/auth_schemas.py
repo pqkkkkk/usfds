@@ -99,6 +99,11 @@ class RoleGrantDto(BaseModel):
 	grant_scope: str
 
 
+class RoleAssignmentCountsDto(BaseModel):
+	system: int = 0
+	project: int = 0
+
+
 class RoleDto(BaseModel):
 	role_id: UUID
 	name: str
@@ -107,6 +112,7 @@ class RoleDto(BaseModel):
 	is_system: bool
 	description: Optional[str] = None
 	grants: List[RoleGrantDto] = []
+	assignment_counts: RoleAssignmentCountsDto = Field(default_factory=RoleAssignmentCountsDto)
 
 
 class CreateRoleRequest(BaseModel):
@@ -115,6 +121,11 @@ class CreateRoleRequest(BaseModel):
 	scope: str
 	description: Optional[str] = None
 	grants: List[RoleGrantDto] = []
+
+
+class UpdateRoleRequest(BaseModel):
+	display_name: str = Field(..., min_length=1, max_length=150)
+	description: Optional[str] = None
 
 
 class SetRolePermissionsRequest(BaseModel):
@@ -128,6 +139,13 @@ class PermissionDto(BaseModel):
 	action: str
 	scope: str
 	description: Optional[str] = None
+
+
+class ProjectMemberCandidateDto(BaseModel):
+	user_id: UUID
+	username: str
+	full_name: Optional[str] = None
+	email: Optional[str] = None
 
 
 class ProjectRoleSummaryDto(BaseModel):

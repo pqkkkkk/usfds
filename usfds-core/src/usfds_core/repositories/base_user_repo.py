@@ -36,6 +36,15 @@ class IUserRepository(ABC):
 		pass
 
 	@abstractmethod
+	def search_project_member_candidates(
+		self,
+		project_id: UUID,
+		query: Optional[str] = None,
+		limit: int = 20,
+	) -> List[User]:
+		pass
+
+	@abstractmethod
 	def delete(self, user_id: UUID) -> bool:
 		pass
 

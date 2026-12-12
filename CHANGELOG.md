@@ -2,6 +2,16 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-12-10 — ISS-073: Custom Role CRUD, Permission Matrix UI, Multi-Role Assignment & Project Member Candidates
+Plan: `.plan/custom_rbac_management.md` · Board: `.plan/BOARD.md`
+
+- Core (`usfds-core/{repositories/{base_rbac_repo,base_user_repo},services/auth/{access_logic,auth_service,authz_service}}.py`): added `system_metadata:manage` to `SYSTEM_ONLY_PERMISSIONS`, added `update_role`, `delete_role`, `search_project_member_candidates`, and `count_active_system_role_users` port; locked built-in roles (`is_system=True`) read-only (`403`), blocked deleting assigned custom roles (`409`), enforced `>= 1` `SYSTEM` role + last active `system_admin` protection (`409` on demote/disable), checked `project_member:manage` (`PROJECT`/`SYSTEM`) in `list_roles(scope=PROJECT)`, and deduplicated/guarded `system_roles` & `permission_code` grants.
+- Infra (`usfds-infra/database/repos/auth.py`): implemented PostgreSQL-compatible `search_project_member_candidates` (`.ilike()`, `not_in` subquery, `limit <= 20`, `ACTIVE` only) and `count_active_system_role_users`.
+- Server (`usfds-server/{schemas/auth_schemas,routers/{rbac_router,user_router,project_router}}.py`): added `PATCH/DELETE /api/v1/rbac/roles/{role_id}`, `assignment_counts` on `RoleDto`, `GET /api/v1/projects/{project_id}/member-candidates`, `RoleScope.SYSTEM` validation in `set_system_roles`, `super_admin_refusal` on `create_user`, and `_ensure_can_modify_target_user` on `update_user`/`set_user_status`/`reset_password`.
+- Web (`usfds-web/src/{types/auth,api/{userAdminApi,projectMemberApi},lib/rbacCatalog,hooks/{useAdminRbac,useProjectMembers,index},components/modules/{admin/{PermissionMatrixEditor,RolesPermissionsTab,UsersAdminTab},project_management/ProjectMembersSection},pages/AdminUsersPage}.ts(x)`): added Master-Detail Roles & Permissions UI (CRUD, Clone, grouped Vietnamese matrix with `Tắt/OWN/PROJECT` & `Tắt/SYSTEM`), multi-`SYSTEM` role assignment & badges in Users tab, existing-user search & attach in `ProjectMembersSection`, and removed `AdminUsersPage.tsx` from `COMPONENT_API_IMPORT_ALLOWLIST` (`test_layering_guard.mjs`).
+- Docs: `docs/arch/modules/auth-and-access.md` (`[26-12-10]`, `INV-015`), `docs/issues/12-10-2026.md` (`ISS-073`), `docs/issues/README.md`, and `.plan/BOARD.md` synced.
+- Verified: pre-hardening 5-package backend suite (`core`: `324 passed, 9 skipped`, `infra`: `108 passed`, `server`: `113 passed`, `worker`: `18 passed`, `cli`: `5 passed`); post-hardening `core` RBAC/guards (`16 passed`), `server` RBAC/route-security (`20 passed`), `web` (`40 files / 145 passed` w/ `--maxWorkers=2`, `vite build` & `oxlint` `0 errors`), and 7/7 Live E2E steps against `usfds-pg` + `usfds-s3` + `http://localhost:5173`.
+
 ## 2026-12-06 — ISS-071: Automated Closed-Loop Label Feedback, Pluggable Policies & Combine Datasets
 Plan: `.plan/label_feedback_loop.md` · Board: `.plan/BOARD.md`
 

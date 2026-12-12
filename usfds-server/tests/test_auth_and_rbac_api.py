@@ -1623,3 +1623,400 @@ def test_list_endpoints_support_cursor_pagination_and_return_owner(server_settin
 		assert test_client.get(f"/api/v1/training/runs/{run_id}", params={"project_id": proj_id}, headers=u1_headers).json()["data"]["owner"]["username"] == "owner_u1"
 		assert test_client.get(f"/api/v1/rules/{rule_id}", params={"project_id": proj_id}, headers=u1_headers).json()["data"]["owner"]["username"] == "owner_u1"
 		assert test_client.get(f"/api/v1/detection/jobs/{job_id}", params={"project_id": proj_id}, headers=u1_headers).json()["data"]["owner"]["username"] == "owner_u1"
+
+
+def test_custom_role_crud_and_assignment_counts_api(server_settings, monkeypatch):
+	"""ISS-073: Custom roles support full CRUD + assignment_counts; built-in roles are read-only (403); deleting in-use role returns 409."""
+	from fastapi.testclient import TestClient
+	from usfds_server.api import app
+
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+	with TestClient(app) as test_client:
+		login_res = test_client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+		admin_headers = {"Authorization": f"Bearer {login_res.json()['data']['access_token']}"}
+
+		proj_res = test_client.post("/api/v1/projects", json={"project_name": "CRUD Role Proj"}, headers=admin_headers)
+		assert proj_res.status_code in (200, 201), proj_res.text
+		project_id = proj_res.json()["data"]["project_id"]
+
+		# Create custom PROJECT role with initial grants
+		create_res = test_client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "case_reviewer_api",
+				"display_name": "Case Reviewer",
+				"scope": "PROJECT",
+				"description": "Initial desc",
+				"grants": [
+					{"permission_code": "project:read", "grant_scope": "PROJECT"},
+					{"permission_code": "case:read", "grant_scope": "PROJECT"},
+				],
+			},
+			headers=admin_headers,
+		)
+		assert create_res.status_code == 201, create_res.text
+		created = create_res.json()["data"]
+		role_id = created["role_id"]
+		assert created["assignment_counts"] == {"system": 0, "project": 0}
+
+		# Update display_name & description via PATCH
+		patch_res = test_client.patch(
+			f"/api/v1/rbac/roles/{role_id}",
+			json={"display_name": "Case Reviewer Pro", "description": "Updated desc"},
+			headers=admin_headers,
+		)
+		assert patch_res.status_code == 200, patch_res.text
+		assert patch_res.json()["data"]["display_name"] == "Case Reviewer Pro"
+		assert patch_res.json()["data"]["description"] == "Updated desc"
+		assert patch_res.json()["data"]["name"] == "case_reviewer_api"
+
+		# Update grants via PUT /permissions
+		put_res = test_client.put(
+			f"/api/v1/rbac/roles/{role_id}/permissions",
+			json={
+				"grants": [
+					{"permission_code": "project:read", "grant_scope": "PROJECT"},
+					{"permission_code": "case:read", "grant_scope": "OWN"},
+					{"permission_code": "case:manual_review", "grant_scope": "PROJECT"},
+				]
+			},
+			headers=admin_headers,
+		)
+		assert put_res.status_code == 200, put_res.text
+		assert len(put_res.json()["data"]["grants"]) == 3
+
+		# Assign to a new member in project -> assignment_counts.project becomes 1 -> DELETE blocked 409
+		mem_res = test_client.post(
+			f"/api/v1/projects/{project_id}/members",
+			json={
+				"username": "reviewer_u1",
+				"password": "UserPass123!",
+				"role_id": role_id,
+			},
+			headers=admin_headers,
+		)
+		assert mem_res.status_code == 201, mem_res.text
+		mem_uid = mem_res.json()["data"]["user_id"]
+
+		roles_list = test_client.get("/api/v1/rbac/roles", headers=admin_headers).json()["data"]
+		custom_row = next(r for r in roles_list if r["role_id"] == role_id)
+		assert custom_row["assignment_counts"] == {"system": 0, "project": 1}
+
+		del_conflict = test_client.delete(f"/api/v1/rbac/roles/{role_id}", headers=admin_headers)
+		assert del_conflict.status_code == 409, del_conflict.text
+
+		# Remove member -> DELETE succeeds
+		rm_res = test_client.delete(f"/api/v1/projects/{project_id}/members/{mem_uid}", headers=admin_headers)
+		assert rm_res.status_code == 200, rm_res.text
+
+		del_ok = test_client.delete(f"/api/v1/rbac/roles/{role_id}", headers=admin_headers)
+		assert del_ok.status_code == 200, del_ok.text
+		assert del_ok.json()["data"] is True
+
+		# Built-in role is read-only (403 on PATCH, PUT permissions, DELETE)
+		builtin_role = next(r for r in roles_list if r["name"] == "fraud_analyst")
+		assert test_client.patch(
+			f"/api/v1/rbac/roles/{builtin_role['role_id']}",
+			json={"display_name": "Hacked"},
+			headers=admin_headers,
+		).status_code == 403
+		assert test_client.put(
+			f"/api/v1/rbac/roles/{builtin_role['role_id']}/permissions",
+			json={"grants": [{"permission_code": "case:read", "grant_scope": "PROJECT"}]},
+			headers=admin_headers,
+		).status_code == 403
+		assert test_client.delete(
+			f"/api/v1/rbac/roles/{builtin_role['role_id']}",
+			headers=admin_headers,
+		).status_code == 403
+
+
+def test_system_role_assignment_and_last_admin_guard_api(server_settings, monkeypatch):
+	"""ISS-073: Multi-SYSTEM role assignment works for custom roles; empty roles (400), last admin lockout (409), and escalation (403) are blocked."""
+	from fastapi.testclient import TestClient
+	from usfds_server.api import app
+
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+	with TestClient(app) as test_client:
+		login_res = test_client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+		admin_headers = {"Authorization": f"Bearer {login_res.json()['data']['access_token']}"}
+		admin_me = test_client.get("/api/v1/auth/me", headers=admin_headers).json()["data"]
+		admin_id = admin_me["user_id"]
+
+		roles = test_client.get("/api/v1/rbac/roles", params={"scope": "SYSTEM"}, headers=admin_headers).json()["data"]
+		sys_member = next(r for r in roles if r["name"] == "system_member")
+
+		# Create custom SYSTEM role (system_auditor with user:read, role:read)
+		auditor_res = test_client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "system_auditor",
+				"display_name": "System Auditor",
+				"scope": "SYSTEM",
+				"grants": [
+					{"permission_code": "user:read", "grant_scope": "SYSTEM"},
+					{"permission_code": "role:read", "grant_scope": "SYSTEM"},
+				],
+			},
+			headers=admin_headers,
+		)
+		assert auditor_res.status_code == 201, auditor_res.text
+		auditor_role_id = auditor_res.json()["data"]["role_id"]
+
+		# Create user with custom SYSTEM role directly
+		u_res = test_client.post(
+			"/api/v1/users",
+			json={
+				"username": "auditor_u1",
+				"password": "UserPass123!",
+				"system_roles": ["system_auditor"],
+			},
+			headers=admin_headers,
+		)
+		assert u_res.status_code == 201, u_res.text
+		u_id = u_res.json()["data"]["user_id"]
+		assert auditor_role_id in u_res.json()["data"]["system_role_ids"]
+
+		# Empty role list -> 400
+		empty_res = test_client.put(
+			f"/api/v1/users/{u_id}/system-roles",
+			json={"role_ids": []},
+			headers=admin_headers,
+		)
+		assert empty_res.status_code == 400, empty_res.text
+
+		# Assign multiple SYSTEM roles [system_member, system_auditor] -> 200 and active on /auth/me
+		multi_res = test_client.put(
+			f"/api/v1/users/{u_id}/system-roles",
+			json={"role_ids": [sys_member["role_id"], auditor_role_id]},
+			headers=admin_headers,
+		)
+		assert multi_res.status_code == 200, multi_res.text
+		assert set(multi_res.json()["data"]) == {"system_member", "system_auditor"}
+
+		u_login = test_client.post("/api/v1/auth/login", json={"username": "auditor_u1", "password": "UserPass123!"})
+		u_headers = {"Authorization": f"Bearer {u_login.json()['data']['access_token']}"}
+		u_me = test_client.get("/api/v1/auth/me", headers=u_headers).json()["data"]
+		assert set(u_me["system_role_keys"]) == {"system_member", "system_auditor"}
+		assert "user:read" in u_me["system_permissions"]
+
+		# Last active system_admin cannot be demoted or disabled -> 409
+		demote_res = test_client.put(
+			f"/api/v1/users/{admin_id}/system-roles",
+			json={"role_ids": [sys_member["role_id"]]},
+			headers=admin_headers,
+		)
+		assert demote_res.status_code == 409, demote_res.text
+
+		disable_res = test_client.patch(
+			f"/api/v1/users/{admin_id}/status",
+			json={"status": "DISABLED"},
+			headers=admin_headers,
+		)
+		assert disable_res.status_code == 409, disable_res.text
+
+		# Non-system_admin with user:create cannot create a system_admin user -> 403
+		creator_role = test_client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "user_creator",
+				"display_name": "User Creator",
+				"scope": "SYSTEM",
+				"grants": [{"permission_code": "user:create", "grant_scope": "SYSTEM"}],
+			},
+			headers=admin_headers,
+		).json()["data"]
+		creator_u = test_client.post(
+			"/api/v1/users",
+			json={"username": "creator_u1", "password": "UserPass123!", "system_roles": ["user_creator"]},
+			headers=admin_headers,
+		)
+		assert creator_u.status_code == 201
+		creator_token = test_client.post("/api/v1/auth/login", json={"username": "creator_u1", "password": "UserPass123!"}).json()["data"]["access_token"]
+		escalate_res = test_client.post(
+			"/api/v1/users",
+			json={"username": "evil_admin", "password": "UserPass123!", "system_roles": ["system_admin"]},
+			headers={"Authorization": f"Bearer {creator_token}"},
+		)
+		assert escalate_res.status_code == 403, escalate_res.text
+
+		# Duplicate system_roles in POST /users deduplicates cleanly without 500 IntegrityError
+		dup_user_res = test_client.post(
+			"/api/v1/users",
+			json={"username": "dup_role_u", "password": "UserPass123!", "system_roles": ["system_member", "system_member"]},
+			headers=admin_headers,
+		)
+		assert dup_user_res.status_code == 201, dup_user_res.text
+
+		# Passing PROJECT role_id to PUT /users/{id}/system-roles returns 400
+		proj_role = next(
+			r
+			for r in test_client.get("/api/v1/rbac/roles", params={"scope": "PROJECT"}, headers=admin_headers).json()["data"]
+			if r["name"] == "fraud_analyst"
+		)
+		wrong_scope_res = test_client.put(
+			f"/api/v1/users/{u_id}/system-roles",
+			json={"role_ids": [proj_role["role_id"]]},
+			headers=admin_headers,
+		)
+		assert wrong_scope_res.status_code == 400, wrong_scope_res.text
+
+		# Duplicate permission_code in PUT /rbac/roles/{id}/permissions returns 400
+		dup_grant_res = test_client.put(
+			f"/api/v1/rbac/roles/{auditor_role_id}/permissions",
+			json={
+				"grants": [
+					{"permission_code": "user:read", "grant_scope": "SYSTEM"},
+					{"permission_code": "user:read", "grant_scope": "SYSTEM"},
+				]
+			},
+			headers=admin_headers,
+		)
+		assert dup_grant_res.status_code == 400, dup_grant_res.text
+
+		# Non-system_admin with user:update / user:reset_password cannot disable or reset password of a system_admin
+		delegated_admin_mgr = test_client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "delegated_user_mgr",
+				"display_name": "Delegated User Manager",
+				"scope": "SYSTEM",
+				"grants": [
+					{"permission_code": "user:update", "grant_scope": "SYSTEM"},
+					{"permission_code": "user:reset_password", "grant_scope": "SYSTEM"},
+				],
+			},
+			headers=admin_headers,
+		).json()["data"]
+		test_client.post(
+			"/api/v1/users",
+			json={"username": "mgr_u2", "password": "UserPass123!", "system_roles": ["delegated_user_mgr"]},
+			headers=admin_headers,
+		)
+		mgr2_token = test_client.post("/api/v1/auth/login", json={"username": "mgr_u2", "password": "UserPass123!"}).json()["data"]["access_token"]
+		mgr2_headers = {"Authorization": f"Bearer {mgr2_token}"}
+		assert test_client.patch(
+			f"/api/v1/users/{admin_id}/status",
+			json={"status": "DISABLED"},
+			headers=mgr2_headers,
+		).status_code == 403
+		assert test_client.post(
+			f"/api/v1/users/{admin_id}/reset-password",
+			json={"new_password": "HackedPass123!"},
+			headers=mgr2_headers,
+		).status_code == 403
+
+
+def test_project_member_candidates_and_custom_manager_role_api(server_settings, monkeypatch):
+	"""ISS-073: Custom PROJECT manager role can list PROJECT roles and search ACTIVE non-member candidates (no user:read needed)."""
+	from fastapi.testclient import TestClient
+	from usfds_server.api import app
+
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+	with TestClient(app) as test_client:
+		login_res = test_client.post("/api/v1/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+		admin_headers = {"Authorization": f"Bearer {login_res.json()['data']['access_token']}"}
+
+		proj_res = test_client.post("/api/v1/projects", json={"project_name": "Candidates Proj"}, headers=admin_headers)
+		project_id = proj_res.json()["data"]["project_id"]
+
+		# Create custom PROJECT manager role (has project_member:manage + case:read, NO user:read)
+		mgr_role = test_client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "custom_team_lead",
+				"display_name": "Custom Team Lead",
+				"scope": "PROJECT",
+				"grants": [
+					{"permission_code": "project:read", "grant_scope": "PROJECT"},
+					{"permission_code": "project_member:read", "grant_scope": "PROJECT"},
+					{"permission_code": "project_member:manage", "grant_scope": "PROJECT"},
+					{"permission_code": "case:read", "grant_scope": "PROJECT"},
+				],
+			},
+			headers=admin_headers,
+		).json()["data"]
+
+		# Create manager, active candidate, and disabled user
+		mgr_u = test_client.post(
+			"/api/v1/users",
+			json={"username": "lead_alice", "password": "UserPass123!", "full_name": "Alice Lead", "system_roles": ["system_member"]},
+			headers=admin_headers,
+		).json()["data"]
+		cand_u = test_client.post(
+			"/api/v1/users",
+			json={"username": "cand_bob", "password": "UserPass123!", "full_name": "Bob Candidate", "email": "bob@usfds.local", "system_roles": ["system_member"]},
+			headers=admin_headers,
+		).json()["data"]
+		disabled_u = test_client.post(
+			"/api/v1/users",
+			json={"username": "cand_disabled", "password": "UserPass123!", "system_roles": ["system_member"]},
+			headers=admin_headers,
+		).json()["data"]
+		test_client.patch(f"/api/v1/users/{disabled_u['user_id']}/status", json={"status": "DISABLED"}, headers=admin_headers)
+
+		# Attach lead_alice and cand_disabled as NOT/IS members properly: only lead_alice in project
+		test_client.post(
+			f"/api/v1/projects/{project_id}/members",
+			json={"user_id": mgr_u["user_id"], "role_id": mgr_role["role_id"]},
+			headers=admin_headers,
+		)
+
+		mgr_token = test_client.post("/api/v1/auth/login", json={"username": "lead_alice", "password": "UserPass123!"}).json()["data"]["access_token"]
+		mgr_headers = {"Authorization": f"Bearer {mgr_token}"}
+
+		# Custom project manager can list PROJECT roles (without being named project_admin)
+		proj_roles_res = test_client.get("/api/v1/rbac/roles", params={"scope": "PROJECT"}, headers=mgr_headers)
+		assert proj_roles_res.status_code == 200, proj_roles_res.text
+
+		# Candidate lookup returns only ACTIVE non-members matching query, minimal fields only
+		cand_res = test_client.get(
+			f"/api/v1/projects/{project_id}/member-candidates",
+			params={"q": "cand", "limit": 20},
+			headers=mgr_headers,
+		)
+		assert cand_res.status_code == 200, cand_res.text
+		cand_list = cand_res.json()["data"]
+		assert [c["username"] for c in cand_list] == ["cand_bob"]
+		assert set(cand_list[0].keys()) == {"user_id", "username", "full_name", "email"}
+
+		# Add cand_bob using a PROJECT role covered by mgr's grants (e.g. a custom case_reader)
+		reader_role = test_client.post(
+			"/api/v1/rbac/roles",
+			json={
+				"name": "case_reader",
+				"display_name": "Case Reader",
+				"scope": "PROJECT",
+				"grants": [{"permission_code": "case:read", "grant_scope": "PROJECT"}],
+			},
+			headers=admin_headers,
+		).json()["data"]
+		add_res = test_client.post(
+			f"/api/v1/projects/{project_id}/members",
+			json={"user_id": cand_u["user_id"], "role_id": reader_role["role_id"]},
+			headers=mgr_headers,
+		)
+		assert add_res.status_code == 201, add_res.text
+
+		# cand_bob (lacking project_member:manage) gets 403 on /member-candidates
+		cand_token = test_client.post("/api/v1/auth/login", json={"username": "cand_bob", "password": "UserPass123!"}).json()["data"]["access_token"]
+		assert test_client.get(
+			f"/api/v1/projects/{project_id}/member-candidates",
+			headers={"Authorization": f"Bearer {cand_token}"},
+		).status_code == 403
+
+		# Cross-project /member-candidates lookup returns 403 (INV-002)
+		other_proj_id = test_client.post("/api/v1/projects", json={"project_name": "Other Proj"}, headers=admin_headers).json()["data"]["project_id"]
+		assert test_client.get(
+			f"/api/v1/projects/{other_proj_id}/member-candidates",
+			headers=mgr_headers,
+		).status_code == 403

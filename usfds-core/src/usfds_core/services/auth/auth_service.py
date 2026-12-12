@@ -6,6 +6,7 @@ from uuid import UUID
 from usfds_core.domain.entities.auth import AuthenticationError, UserSession
 from usfds_core.domain.entities.enums import RoleScope, UserStatus
 from usfds_core.domain.entities.system import User
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.repositories.base_rbac_repo import IRoleRepository
 from usfds_core.repositories.base_session_repo import IUserSessionRepository
 from usfds_core.repositories.base_user_repo import IUserRepository
@@ -184,7 +185,7 @@ class AuthService:
 				status=UserStatus.ACTIVE,
 			)
 		)
-		role_names = system_role_names or ["system_member"]
+		role_names = list(dict.fromkeys(system_role_names or ["system_member"]))
 		role_ids: List[UUID] = []
 		for rname in role_names:
 			role = self.role_repo.get_by_scope_and_name(RoleScope.SYSTEM, rname)
@@ -215,6 +216,15 @@ class AuthService:
 		user = self.user_repo.get_by_id(user_id)
 		if user is None:
 			raise LookupError(f"User {user_id} not found")
+		if status == UserStatus.DISABLED and str(user.status) == UserStatus.ACTIVE.value:
+			sys_admin_role = self.role_repo.get_by_scope_and_name(RoleScope.SYSTEM, "system_admin")
+			if sys_admin_role is not None:
+				user_role_ids = self.role_repo.get_system_user_role_ids(user_id)
+				if (
+					sys_admin_role.role_id in user_role_ids
+					and self.role_repo.count_active_system_role_users("system_admin", exclude_user_id=user_id) == 0
+				):
+					raise ResourceConflictError("Cannot disable the last active system administrator")
 		user.status = status
 		saved = self.user_repo.save(user)
 		if status == UserStatus.DISABLED:

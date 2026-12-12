@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence
 from uuid import UUID
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 from usfds_core.domain.entities.auth import (
 	ActorContext,
@@ -111,6 +111,30 @@ class SqlUserRepository(IUserRepository):
 
 	def list_all(self) -> List[User]:
 		stmt = select(UserModel).order_by(UserModel.created_at.asc(), UserModel.username.asc())
+		return [self._to_entity(m) for m in self.session.execute(stmt).scalars().all()]
+
+	def search_project_member_candidates(
+		self,
+		project_id: UUID,
+		query: Optional[str] = None,
+		limit: int = 20,
+	) -> List[User]:
+		safe_limit = min(max(limit, 1), 20)
+		member_subq = select(ProjectMemberModel.user_id).where(ProjectMemberModel.project_id == str(project_id))
+		stmt = select(UserModel).where(
+			UserModel.status == UserStatus.ACTIVE.value,
+			UserModel.user_id.not_in(member_subq),
+		)
+		if query and query.strip():
+			pattern = f"%{query.strip()}%"
+			stmt = stmt.where(
+				or_(
+					UserModel.username.ilike(pattern),
+					UserModel.full_name.ilike(pattern),
+					UserModel.email.ilike(pattern),
+				)
+			)
+		stmt = stmt.order_by(UserModel.username.asc()).limit(safe_limit)
 		return [self._to_entity(m) for m in self.session.execute(stmt).scalars().all()]
 
 	def delete(self, user_id: UUID) -> bool:
@@ -392,6 +416,23 @@ class SqlRoleRepository(IRoleRepository):
 			select(func.count()).select_from(ProjectMemberModel).where(ProjectMemberModel.role_id == str(role_id))
 		).scalar_one()
 		return {"system": int(sys_count), "project": int(proj_count)}
+
+	def count_active_system_role_users(self, role_name: str, exclude_user_id: Optional[UUID] = None) -> int:
+		stmt = (
+			select(func.count(func.distinct(SystemUserRoleModel.user_id)))
+			.select_from(SystemUserRoleModel)
+			.join(RoleModel, RoleModel.role_id == SystemUserRoleModel.role_id)
+			.join(UserModel, UserModel.user_id == SystemUserRoleModel.user_id)
+			.where(
+				RoleModel.scope == RoleScope.SYSTEM.value,
+				RoleModel.name == role_name,
+				UserModel.status == UserStatus.ACTIVE.value,
+			)
+		)
+		if exclude_user_id is not None:
+			stmt = stmt.where(UserModel.user_id != str(exclude_user_id))
+		count = self.session.execute(stmt).scalar_one()
+		return int(count or 0)
 
 	def delete(self, role_id: UUID) -> bool:
 		model = self.session.get(RoleModel, str(role_id))

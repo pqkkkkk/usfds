@@ -15,6 +15,8 @@ from usfds_core.domain.entities.auth import (
 	RolePermission,
 )
 from usfds_core.domain.entities.enums import GrantScope, RoleScope, UserStatus
+from usfds_core.domain.entities.system import User
+from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.repositories.base_rbac_repo import (
 	IPermissionRepository,
 	IProjectMemberRepository,
@@ -123,8 +125,11 @@ class AuthzService:
 
 	def list_roles(self, actor: ActorContext, scope: Optional[RoleScope] = None) -> List[Tuple[Role, List[Tuple[str, GrantScope]]]]:
 		if not actor.is_system_admin and effective_scope(actor, "role:read", None) is None:
-			# Allow project_admins to list PROJECT roles for member assignment UI
-			if scope != RoleScope.PROJECT or not any("project_admin" in p.role_keys for p in actor.projects):
+			# Allow project managers (PROJECT/SYSTEM scope on project_member:manage) to list PROJECT roles
+			if scope != RoleScope.PROJECT or not any(
+				effective_scope(actor, "project_member:manage", p.project_id) in (GrantScope.PROJECT, GrantScope.SYSTEM)
+				for p in actor.projects
+			):
 				raise PermissionDeniedError("Missing permission: role:read")
 		roles = self.role_repo.list_all(scope)
 		perm_by_id: Dict[UUID, Permission] = {p.permission_id: p for p in self.permission_repo.list_all()}
@@ -151,18 +156,50 @@ class AuthzService:
 		description: Optional[str] = None,
 	) -> Role:
 		self.require_system_permission(actor, "role:manage")
-		if not is_valid_role_key(name):
+		clean_name = name.strip()
+		clean_display = display_name.strip()
+		if not is_valid_role_key(clean_name):
 			raise ValueError(f"Invalid role key: {name}")
-		if self.role_repo.get_by_scope_and_name(scope, name) is not None:
-			raise ValueError(f"Role {name} already exists in scope {scope.value}")
+		if not clean_display:
+			raise ValueError("Role display_name is required")
+		refusal = super_admin_refusal(actor.is_system_admin, clean_name, [])
+		if refusal:
+			raise PermissionDeniedError(refusal)
+		if self.role_repo.get_by_scope_and_name(scope, clean_name) is not None:
+			raise ValueError(f"Role {clean_name} already exists in scope {scope.value}")
+		clean_desc = description.strip() if description is not None and description.strip() else None
 		role = Role(
 			role_id=uuid4(),
-			name=name,
-			display_name=display_name,
+			name=clean_name,
+			display_name=clean_display,
 			scope=scope,
-			description=description,
+			description=clean_desc,
 			is_system=False,
 		)
+		return self.role_repo.save(role)
+
+	def update_role(
+		self,
+		actor: ActorContext,
+		role_id: UUID,
+		display_name: str,
+		description: Optional[str] = None,
+	) -> Role:
+		self.require_system_permission(actor, "role:manage")
+		role = self.role_repo.get_by_id(role_id)
+		if role is None:
+			raise LookupError(f"Role {role_id} not found")
+		if role.is_system:
+			raise PermissionDeniedError("Built-in system roles are read-only")
+		existing_grants = self._resolve_role_grants(role.role_id)
+		refusal = super_admin_refusal(actor.is_system_admin, role.name, existing_grants)
+		if refusal:
+			raise PermissionDeniedError(refusal)
+		clean_display = display_name.strip()
+		if not clean_display:
+			raise ValueError("Role display_name is required")
+		role.display_name = clean_display
+		role.description = description.strip() if description is not None and description.strip() else None
 		return self.role_repo.save(role)
 
 	def set_role_permissions(
@@ -174,28 +211,60 @@ class AuthzService:
 		self.require_system_permission(actor, "role:manage")
 		role = self.role_repo.get_by_id(role_id)
 		if role is None:
-			raise ValueError(f"Role {role_id} not found")
+			raise LookupError(f"Role {role_id} not found")
+		if role.is_system:
+			raise PermissionDeniedError("Built-in system roles are read-only")
+		existing_grants = self._resolve_role_grants(role.role_id)
+		refusal_existing = super_admin_refusal(actor.is_system_admin, role.name, existing_grants)
+		if refusal_existing:
+			raise PermissionDeniedError(refusal_existing)
 		refusal = super_admin_refusal(actor.is_system_admin, role.name, grants)
 		if refusal:
 			raise PermissionDeniedError(refusal)
 		assert_grant_scopes(role.scope, grants)
 		perm_by_code = {p.code: p for p in self.permission_repo.list_all()}
+		seen_codes: set[str] = set()
 		rp_list: List[RolePermission] = []
 		for perm_key, grant_scope in grants:
+			if perm_key in seen_codes:
+				raise ValueError(f"Duplicate permission grant: {perm_key}")
+			seen_codes.add(perm_key)
 			perm = perm_by_code.get(perm_key)
 			if perm is None:
 				raise ValueError(f"Unknown permission key: {perm_key}")
 			rp_list.append(RolePermission(role_id=role.role_id, permission_id=perm.permission_id, grant_scope=grant_scope))
 		return self.role_repo.set_role_permissions(role.role_id, rp_list)
 
+	def delete_role(self, actor: ActorContext, role_id: UUID) -> bool:
+		self.require_system_permission(actor, "role:manage")
+		role = self.role_repo.get_by_id(role_id)
+		if role is None:
+			raise LookupError(f"Role {role_id} not found")
+		if role.is_system:
+			raise PermissionDeniedError("Built-in system roles cannot be deleted")
+		existing_grants = self._resolve_role_grants(role.role_id)
+		refusal = super_admin_refusal(actor.is_system_admin, role.name, existing_grants)
+		if refusal:
+			raise PermissionDeniedError(refusal)
+		counts = self.role_repo.count_role_assignments(role_id)
+		total = counts.get("system", 0) + counts.get("project", 0)
+		if total > 0:
+			raise ResourceConflictError(
+				f"Role '{role.name}' is currently assigned ({total} active assignment(s)) and cannot be deleted"
+			)
+		return self.role_repo.delete(role_id)
+
 	def set_system_user_roles(self, actor: ActorContext, target_user_id: UUID, role_keys: List[str]) -> List[str]:
 		self.require_system_permission(actor, "user:update")
+		unique_keys = list(dict.fromkeys(role_keys))
+		if not unique_keys:
+			raise ValueError("At least one SYSTEM role is required")
 		target_user = self.user_repo.get_by_id(target_user_id)
 		if target_user is None:
-			raise ValueError(f"User {target_user_id} not found")
+			raise LookupError(f"User {target_user_id} not found")
 		role_ids: List[UUID] = []
 		resolved_keys: List[str] = []
-		for key in dict.fromkeys(role_keys):
+		for key in unique_keys:
 			role = self.role_repo.get_by_scope_and_name(RoleScope.SYSTEM, key)
 			if role is None:
 				raise ValueError(f"Unknown SYSTEM role: {key}")
@@ -205,8 +274,33 @@ class AuthzService:
 				raise PermissionDeniedError(refusal)
 			role_ids.append(role.role_id)
 			resolved_keys.append(role.name)
+		current_role_ids = self.role_repo.get_system_user_role_ids(target_user_id)
+		current_role_names: List[str] = []
+		for rid in current_role_ids:
+			existing_role = self.role_repo.get_by_id(rid)
+			if existing_role is not None:
+				current_role_names.append(existing_role.name)
+		if "system_admin" in current_role_names and "system_admin" not in resolved_keys:
+			if not actor.is_system_admin:
+				raise PermissionDeniedError("Only system_admin can modify a system_admin user")
+			if (
+				str(target_user.status) == UserStatus.ACTIVE.value
+				and self.role_repo.count_active_system_role_users("system_admin", exclude_user_id=target_user_id) == 0
+			):
+				raise ResourceConflictError("Cannot remove system_admin from the last active system administrator")
 		self.role_repo.set_system_user_roles(target_user_id, role_ids, assigned_by=actor.user_id)
 		return resolved_keys
+
+	def search_project_member_candidates(
+		self,
+		actor: ActorContext,
+		project_id: UUID,
+		query: Optional[str] = None,
+		limit: int = 20,
+	) -> List[User]:
+		self.require_project_permission(actor, "project_member:manage", project_id, action="mutate")
+		safe_limit = min(max(limit, 1), 20)
+		return self.user_repo.search_project_member_candidates(project_id, query=query, limit=safe_limit)
 
 	def list_project_members(self, actor: ActorContext, project_id: UUID) -> List[ProjectActorContext]:
 		self.require_project_permission(actor, "project_member:read", project_id, action="read")

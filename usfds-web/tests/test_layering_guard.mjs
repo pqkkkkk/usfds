@@ -29,7 +29,6 @@ const COMPONENT_API_IMPORT_ALLOWLIST = new Set([
 	'src/components/modules/rule/RuleDryRunWorkspace.tsx',
 	'src/components/modules/rule/RuleVersionHistoryModal.tsx',
 	'src/components/modules/rule/RuleWorkspace.tsx',
-	'src/pages/AdminUsersPage.tsx',
 ]);
 
 // Internal dev docs viewer is excluded from product layering allowlist.

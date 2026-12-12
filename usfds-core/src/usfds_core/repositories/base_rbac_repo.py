@@ -53,6 +53,10 @@ class IRoleRepository(ABC):
 		pass
 
 	@abstractmethod
+	def count_active_system_role_users(self, role_name: str, exclude_user_id: Optional[UUID] = None) -> int:
+		pass
+
+	@abstractmethod
 	def delete(self, role_id: UUID) -> bool:
 		pass
 

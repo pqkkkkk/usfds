@@ -29,6 +29,7 @@ SYSTEM_ONLY_PERMISSIONS = frozenset({
 	"role:read",
 	"role:manage",
 	"model_builtin:manage",
+	"system_metadata:manage",
 	"audit:system_read",
 	"project:create",
 	"project:list_all",

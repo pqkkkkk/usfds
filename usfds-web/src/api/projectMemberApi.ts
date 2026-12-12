@@ -1,10 +1,22 @@
 import { apiClient } from './client';
 import type { ApiResponse } from '@/types';
-import type { ProjectMemberDto } from '@/types/auth';
+import type { ProjectMemberCandidateDto, ProjectMemberDto } from '@/types/auth';
 
 export const projectMemberApi = {
 	listMembers: (projectId: string): Promise<ApiResponse<ProjectMemberDto[]>> =>
 		apiClient.get<ProjectMemberDto[]>(`/v1/projects/${projectId}/members`),
+
+	searchCandidates: (projectId: string, query?: string, limit: number = 20): Promise<ApiResponse<ProjectMemberCandidateDto[]>> =>
+		apiClient.get<ProjectMemberCandidateDto[]>(`/v1/projects/${projectId}/member-candidates`, {
+			...(query && query.trim() ? { q: query.trim() } : {}),
+			limit,
+		}),
+
+	addExistingMember: (
+		projectId: string,
+		payload: { user_id: string; role_id: string }
+	): Promise<ApiResponse<ProjectMemberDto>> =>
+		apiClient.post<ProjectMemberDto>(`/v1/projects/${projectId}/members`, payload),
 
 	createMember: (
 		projectId: string,

@@ -39,6 +39,18 @@ export const userAdminApi = {
 	}): Promise<ApiResponse<RoleDto>> =>
 		apiClient.post<RoleDto>('/v1/rbac/roles', payload),
 
+	updateRole: (
+		roleId: string,
+		payload: {
+			display_name: string;
+			description?: string | null;
+		}
+	): Promise<ApiResponse<RoleDto>> =>
+		apiClient.patch<RoleDto>(`/v1/rbac/roles/${roleId}`, payload),
+
+	deleteRole: (roleId: string): Promise<ApiResponse<boolean>> =>
+		apiClient.delete<boolean>(`/v1/rbac/roles/${roleId}`),
+
 	setRolePermissions: (roleId: string, grants: RoleGrantDto[]): Promise<ApiResponse<RoleDto>> =>
 		apiClient.put<RoleDto>(`/v1/rbac/roles/${roleId}/permissions`, { grants }),
 

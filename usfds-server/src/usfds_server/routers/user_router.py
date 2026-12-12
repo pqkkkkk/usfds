@@ -4,9 +4,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from usfds_core.domain.entities.auth import ActorContext
-from usfds_core.domain.entities.enums import UserStatus
+from usfds_core.domain.entities.auth import ActorContext, PermissionDeniedError
+from usfds_core.domain.entities.enums import RoleScope, UserStatus
 from usfds_core.domain.entities.system import User
+from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.services.auth.access_logic import super_admin_refusal
 from usfds_core.services.auth.auth_service import AuthService
 from usfds_core.services.auth.authz_service import AuthzService
 from usfds_server.providers.auth import get_actor_context, get_auth_service, get_authz_service
@@ -21,6 +23,15 @@ from usfds_server.schemas.auth_schemas import (
 from usfds_server.schemas.base_response import ApiResponse
 
 router = APIRouter(prefix="/api/v1/users", tags=["Users"])
+
+
+def _ensure_can_modify_target_user(actor: ActorContext, authz: AuthzService, target_user_id: UUID) -> None:
+	if actor.is_system_admin:
+		return
+	for rid in authz.role_repo.get_system_user_role_ids(target_user_id):
+		role = authz.role_repo.get_by_id(rid)
+		if role is not None and role.name == "system_admin":
+			raise PermissionDeniedError("Only system_admin can modify a system_admin user")
 
 
 def _to_admin_user(user: User, authz: AuthzService) -> AdminUserResponse:
@@ -62,12 +73,20 @@ def create_user(
 ) -> ApiResponse[AdminUserResponse]:
 	authz.require_system_permission(actor, "user:create")
 	try:
+		role_names = request.system_roles or ["system_member"]
+		for rname in role_names:
+			role = authz.role_repo.get_by_scope_and_name(RoleScope.SYSTEM, rname)
+			if role is None:
+				raise ValueError(f"Unknown system role: {rname}")
+			refusal = super_admin_refusal(actor.is_system_admin, role.name, authz._resolve_role_grants(role.role_id))
+			if refusal:
+				raise PermissionDeniedError(refusal)
 		user = auth_service.create_user(
 			username=request.username,
 			password=request.password,
 			email=request.email,
 			full_name=request.full_name,
-			system_role_names=request.system_roles,
+			system_role_names=role_names,
 			assigned_by=actor.user_id,
 		)
 		return ApiResponse.ok(data=_to_admin_user(user, authz), message="User created", status_code=201)
@@ -99,11 +118,14 @@ def update_user(
 	authz: AuthzService = Depends(get_authz_service),
 ) -> ApiResponse[AdminUserResponse]:
 	authz.require_system_permission(actor, "user:update")
+	_ensure_can_modify_target_user(actor, authz, user_id)
 	try:
 		user = auth_service.update_user(user_id=user_id, full_name=request.full_name, email=request.email)
 		return ApiResponse.ok(data=_to_admin_user(user, authz), message="User updated")
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
@@ -117,12 +139,15 @@ def set_user_status(
 	authz: AuthzService = Depends(get_authz_service),
 ) -> ApiResponse[AdminUserResponse]:
 	authz.require_system_permission(actor, "user:update")
+	_ensure_can_modify_target_user(actor, authz, user_id)
 	try:
 		next_status = UserStatus(request.status)
 		user = auth_service.set_user_status(user_id=user_id, status=next_status)
 		return ApiResponse.ok(data=_to_admin_user(user, authz), message="User status updated")
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
@@ -136,11 +161,14 @@ def reset_password(
 	authz: AuthzService = Depends(get_authz_service),
 ) -> ApiResponse[bool]:
 	authz.require_system_permission(actor, "user:reset_password")
+	_ensure_can_modify_target_user(actor, authz, user_id)
 	try:
 		auth_service.reset_password(user_id=user_id, new_password=request.new_password)
 		return ApiResponse.ok(data=True, message="Password reset successfully")
 	except LookupError as exc:
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
@@ -159,8 +187,14 @@ def set_system_roles(
 			role = authz.role_repo.get_by_id(rid)
 			if role is None:
 				raise ValueError(f"Role {rid} not found")
+			if role.scope != RoleScope.SYSTEM:
+				raise ValueError(f"Role '{role.name}' is not a SYSTEM role")
 			role_keys.append(role.name)
 		assigned = authz.set_system_user_roles(actor, user_id, role_keys)
 		return ApiResponse.ok(data=assigned, message="System roles updated")
+	except LookupError as exc:
+		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+	except ResourceConflictError as exc:
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 	except ValueError as exc:
 		raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))

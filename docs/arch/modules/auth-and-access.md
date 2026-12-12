@@ -1,10 +1,11 @@
 # Module 1 — Auth, RBAC, Project Isolation & Storage Access
-<!-- [26-11-27] Created. [26-11-28] Renamed; English rewrite. [26-11-29] Project lifecycle & RBAC archive permissions (ISS-065). [26-12-03] Fixed /api/v1/ path, removed resolved ISS-052 open gap, deduplicated archive rules to 02 §4 & INV-011. -->
+<!-- [26-11-27] Created. [26-11-28] Renamed; English rewrite. [26-11-29] Project lifecycle & RBAC archive permissions (ISS-065). [26-12-03] Fixed /api/v1/ path, removed resolved ISS-052 open gap, deduplicated archive rules to 02 §4 & INV-011. [26-12-10] Custom role CRUD, read-only built-in roles, last active system_admin guard, and project member-candidates lookup (ISS-073). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
   - Authenticates users (`required`: JWT bearer + rotating refresh sessions; `local_auto`: bootstrap admin on desktop).
-  - Authorizes with **3-scope RBAC (`OWN < PROJECT < SYSTEM`)**, isolates data by `project_id`, prevents privilege escalation, protects the last `project_admin`.
+  - Authorizes with **3-scope RBAC (`OWN < PROJECT < SYSTEM`)**, isolates data by `project_id`, prevents privilege escalation, protects the last active `system_admin` and the last `project_admin`.
+  - Manages custom roles (`is_system=False`) with full CRUD (`POST`/`PATCH`/`PUT permissions`/`DELETE` blocked `409` while assigned) while keeping built-in roles (`is_system=True`) read-only (`403`), and exposes `GET /api/v1/projects/{project_id}/member-candidates` (`project_member:manage`, max 20 `ACTIVE` non-members) so project managers can attach existing users without holding `user:read`. <!-- [26-12-10] -->
   - Manages `Project` lifecycle (create, archive/unarchive, lock/reset `ProjectRawSchema`).
   - Signs and authorizes `presigned-upload` / `presigned-download` for `IFileStorage`.
 - **Does not:** handle dataset, model, rule, or case content. Supplies `ActorContext`, `BaseQueryFilter`, and authorization helpers to other routers and services.
@@ -43,6 +44,6 @@ flowchart LR
 - **`ProjectStatus`:** `ACTIVE ↔ ARCHIVED` via `POST /api/v1/projects/{id}/{archive,unarchive}` (`project:archive`); archive/child-status/blocking rules live in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#4-state-machines) and `INV-011`.
 
 ## 5. Known traps & code / spec map
-- `SYSTEM_ONLY_PERMISSIONS` (e.g. `user:*`, `role:*`, `model_builtin:manage`, `project:create`) are never attached to `RoleScope.PROJECT`.
-- **Code:** `usfds-core/src/usfds_core/services/{auth,project_management}/`, `usfds-server/src/usfds_server/routers/{auth,user,rbac,project,storage}_router.py`, `usfds-server/src/usfds_server/providers/auth.py`, `usfds-web/src/lib/feature-policy.ts`.
+- `SYSTEM_ONLY_PERMISSIONS` (e.g. `user:*`, `role:*`, `system_metadata:manage`, `model_builtin:manage`, `project:create`) are never attached to `RoleScope.PROJECT`. <!-- [26-12-10] -->
+- **Code:** `usfds-core/src/usfds_core/services/{auth,project_management}/`, `usfds-server/src/usfds_server/routers/{auth,user,rbac,project,storage}_router.py`, `usfds-server/src/usfds_server/providers/auth.py`, `usfds-web/src/lib/{feature-policy,rbacCatalog}.ts`, `usfds-web/src/hooks/useAdminRbac.ts`. <!-- [26-12-10] -->
 - **Spec:** [`project_management/suc-spec.md`](../../features/project_management/suc-spec.md), [`project_management/design.md`](../../features/project_management/design.md).

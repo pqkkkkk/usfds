@@ -16,6 +16,7 @@ from usfds_server.providers.auth import get_user_repo
 from usfds_server.schemas.auth_schemas import (
     AddProjectMemberRequest,
     AssignProjectMemberRoleRequest,
+    ProjectMemberCandidateDto,
     ProjectMemberDto,
     ProjectRoleSummaryDto,
     SetProjectMemberRolesRequest,
@@ -364,6 +365,33 @@ def list_project_members(
     return ApiResponse.ok(
         data=[_to_member_actor_dto(m) for m in members],
         message="Project members retrieved",
+    )
+
+
+@router.get(
+    "/{project_id}/member-candidates",
+    response_model=ApiResponse[List[ProjectMemberCandidateDto]],
+    summary="Search active users not yet in the project (project_member:manage)",
+)
+def search_project_member_candidates(
+    project_id: UUID,
+    q: Optional[str] = Query(None, description="Search query for username, full_name, or email"),
+    limit: int = Query(20, ge=1, le=20),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+) -> ApiResponse[List[ProjectMemberCandidateDto]]:
+    users = authz.search_project_member_candidates(actor, project_id, query=q, limit=limit)
+    return ApiResponse.ok(
+        data=[
+            ProjectMemberCandidateDto(
+                user_id=u.user_id,
+                username=u.username,
+                full_name=u.full_name,
+                email=u.email,
+            )
+            for u in users
+        ],
+        message="Candidate users retrieved",
     )
 
 
