@@ -291,5 +291,19 @@ class Settings(BaseModel):
         description="Allow SQLite file data sources (development and tests only)",
     )
 
+    # System Maintenance Mode & Runtime Storage Engine Switching (ISS-074)
+    maintenance_poller_enabled: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_MAINTENANCE_POLLER_ENABLED", "true").lower() == "true",
+        description="Enable background StorageMigrationPoller coordinating maintenance drain and backfill",
+    )
+    maintenance_poll_interval_seconds: float = Field(
+        default_factory=lambda: float(os.getenv("USFDS_MAINTENANCE_POLL_INTERVAL_SECONDS", "3.0")),
+        description="Polling interval in seconds for StorageMigrationPoller",
+    )
+    storage_engine_allow_loopback: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_STORAGE_ENGINE_ALLOW_LOOPBACK", "false").lower() == "true",
+        description="Allow loopback addresses when configuring external OLAP/Graph storage engines",
+    )
+
 
 settings = Settings()

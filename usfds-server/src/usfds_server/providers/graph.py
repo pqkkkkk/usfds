@@ -23,6 +23,11 @@ from usfds_server.config import settings
 from usfds_server.dependencies import get_job_queue, get_storage
 from usfds_server.providers.repos import get_graph_sync_repo
 
+from usfds_server.providers.storage_engines import (
+	build_storage_engine_runtime_resolver,
+	load_server_graph_settings,
+)
+
 logger = logging.getLogger(__name__)
 
 _REGISTRY_LOCK = threading.Lock()
@@ -30,19 +35,23 @@ _CACHED_KEY: tuple[Any, ...] | None = None
 _CACHED_PAIR: tuple[GraphEngineRegistry, DuckDBGraphFactSource] | None = None
 
 
-def _registry_cache_key(storage: IFileStorage) -> tuple[Any, ...]:
+def _registry_cache_key(
+	storage: IFileStorage,
+	eff_settings: Any,
+	resolved_age_db_url: Optional[str],
+) -> tuple[Any, ...]:
 	storage_loc = str(getattr(storage, "base_dir", getattr(storage, "bucket", id(storage))))
 	return (
 		type(storage).__name__,
 		storage_loc,
-		settings.age_db_url,
+		resolved_age_db_url,
 		settings.db_url,
-		settings.age_graph_name,
-		settings.graph_sync_batch_size,
-		settings.graph_cache_max_entries,
-		settings.graph_cache_ttl_seconds,
-		settings.graph_buffer_pool_mb,
-		settings.graph_super_node_degree,
+		eff_settings.apache_age.graph_name,
+		eff_settings.sync_batch_size,
+		eff_settings.cache_max_entries,
+		eff_settings.cache_ttl_seconds,
+		eff_settings.buffer_pool_mb,
+		eff_settings.super_node_degree,
 	)
 
 
@@ -50,19 +59,22 @@ def _get_registry_and_fact_source(
 	storage: IFileStorage,
 ) -> tuple[GraphEngineRegistry, DuckDBGraphFactSource]:
 	global _CACHED_KEY, _CACHED_PAIR
-	key = _registry_cache_key(storage)
+	eff = load_server_graph_settings(storage)
+	resolver = build_storage_engine_runtime_resolver(storage)
+	effective_age_url = resolver.resolve_age_db_url(eff)
+	key = _registry_cache_key(storage, eff, effective_age_url)
 	with _REGISTRY_LOCK:
 		if _CACHED_PAIR is None or _CACHED_KEY != key:
 			_CACHED_PAIR = build_graph_engine_registry(
 				file_storage=storage,
-				age_db_url=settings.age_db_url,
+				age_db_url=effective_age_url,
 				fallback_db_url=settings.db_url,
-				age_graph_name=settings.age_graph_name,
-				graph_sync_batch_size=settings.graph_sync_batch_size,
-				cache_max_entries=settings.graph_cache_max_entries,
-				cache_ttl_seconds=settings.graph_cache_ttl_seconds,
-				buffer_pool_mb=settings.graph_buffer_pool_mb,
-				super_node_degree_threshold=settings.graph_super_node_degree,
+				age_graph_name=eff.apache_age.graph_name,
+				graph_sync_batch_size=eff.sync_batch_size,
+				cache_max_entries=eff.cache_max_entries,
+				cache_ttl_seconds=eff.cache_ttl_seconds,
+				buffer_pool_mb=eff.buffer_pool_mb,
+				super_node_degree_threshold=eff.super_node_degree,
 			)
 			_CACHED_KEY = key
 		return _CACHED_PAIR
@@ -85,7 +97,8 @@ def get_graph_fact_source(
 def get_active_graph_engine(
 	registry: GraphEngineRegistry = Depends(get_graph_engine_registry),
 ) -> IGraphEngineProvider:
-	engine_id = (settings.graph_engine or "ladybug").strip().lower()
+	eff = load_server_graph_settings(None)
+	engine_id = (eff.active_engine_id or "ladybug").strip().lower()
 	try:
 		return registry.resolve(engine_id)
 	except ValueError as exc:
@@ -96,10 +109,11 @@ def get_network_graph_service(
 	engine: IGraphEngineProvider = Depends(get_active_graph_engine),
 	fact_source: IGraphFactSource = Depends(get_graph_fact_source),
 ) -> NetworkGraphService:
+	eff = load_server_graph_settings(None)
 	return NetworkGraphService(
 		engine=engine,
 		fact_source=fact_source,
-		super_node_degree_threshold=settings.graph_super_node_degree,
+		super_node_degree_threshold=eff.super_node_degree,
 	)
 
 
@@ -123,10 +137,11 @@ def build_graph_sync_trigger(
 ) -> Callable[[DetectionJob], None]:
 	"""Build a non-blocking post-inference callback that triggers graph sync when active engine requires_sync."""
 	def _trigger(job: DetectionJob) -> None:
-		if not settings.graph_sync_auto:
+		eff = load_server_graph_settings(storage)
+		if not eff.sync_auto:
 			return
 		registry, fact_source = _get_registry_and_fact_source(storage)
-		engine = engine_override or registry.get((settings.graph_engine or "ladybug").strip().lower())
+		engine = engine_override or registry.get((eff.active_engine_id or "ladybug").strip().lower())
 		if engine is None or not engine.requires_sync:
 			return
 

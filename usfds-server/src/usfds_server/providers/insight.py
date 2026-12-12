@@ -46,31 +46,31 @@ from usfds_server.providers.repos import (
 	get_rule_version_repo,
 )
 
+from usfds_server.providers.storage_engines import (
+	build_storage_engine_runtime_resolver,
+	load_server_olap_settings,
+)
+
 logger = logging.getLogger(__name__)
 
 
 def get_analytic_engine_registry(
 	storage: IFileStorage = Depends(get_storage),
 ) -> AnalyticEngineRegistry:
-	"""Build the pluggable OLAP analytic engine registry from deployment settings (P-02, ISS-067)."""
-	ch_config = ClickHouseConfig(
-		host=settings.clickhouse_host,
-		port=settings.clickhouse_port,
-		username=settings.clickhouse_user,
-		password=settings.clickhouse_password,
-		database=settings.clickhouse_database,
-		secure=settings.clickhouse_secure,
-		batch_size=settings.olap_sync_batch_size,
-	)
-	return build_analytic_engine_registry(file_storage=storage, clickhouse_config=ch_config)
+	"""Build the pluggable OLAP analytic engine registry from runtime settings with env fallback (P-02, ISS-067, ISS-074)."""
+	eff = load_server_olap_settings(storage)
+	resolver = build_storage_engine_runtime_resolver(storage)
+	return resolver.build_olap_registry(eff)
 
 
 def get_active_analytic_engine(
 	storage: IFileStorage = Depends(get_storage),
 ) -> IAnalyticEngineProvider:
-	"""Resolve the active OLAP engine configured via USFDS_OLAP_ENGINE."""
-	registry = get_analytic_engine_registry(storage=storage)
-	return registry.resolve(settings.olap_engine)
+	"""Resolve the active OLAP engine configured in system_settings (fallback USFDS_OLAP_ENGINE)."""
+	eff = load_server_olap_settings(storage)
+	resolver = build_storage_engine_runtime_resolver(storage)
+	registry = resolver.build_olap_registry(eff)
+	return registry.resolve(eff.active_engine_id)
 
 
 def get_insight_report_service(
@@ -124,7 +124,10 @@ def build_olap_sync_trigger(
 	storage: Optional[IFileStorage],
 ) -> Optional[Callable[[DetectionJob], None]]:
 	"""Build a non-blocking post-inference OLAP sync callback when active engine requires_sync."""
-	if not settings.olap_sync_auto or storage is None:
+	if storage is None:
+		return None
+	eff = load_server_olap_settings(storage)
+	if not eff.sync_auto:
 		return None
 	engine = get_active_analytic_engine(storage=storage)
 	if not engine.requires_sync:
@@ -149,6 +152,7 @@ def build_olap_sync_trigger(
 					"project_id": str(job.project_id),
 					"mode": "incremental",
 					"job_id": str(job.job_id),
+					"engine_id": engine.engine_id,
 					"raise_on_failure": True,
 				},
 				job_id=f"olap-sync-{job.job_id}",

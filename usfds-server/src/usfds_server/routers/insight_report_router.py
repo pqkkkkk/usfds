@@ -139,24 +139,38 @@ def sync_olap_engine(
 	try:
 		sync_service.validate_sync_preconditions(payload.project_id, mode=payload.mode)
 		if settings.dispatch_backend == "queue":
-			data = get_job_queue().enqueue_and_wait(
+			job_id_str = f"olap-sync-{uuid4()}"
+			get_job_queue().enqueue(
 				QUEUE_ANALYTICS,
 				JOB_OLAP_SYNC,
 				{
 					"project_id": str(payload.project_id),
 					"mode": payload.mode,
 					"job_id": str(payload.job_id) if payload.job_id else None,
+					"engine_id": sync_service.analytic_engine.engine_id,
 				},
-				job_id=f"olap-sync-{uuid4()}",
-				timeout_seconds=settings.analytics_wait_timeout_seconds,
+				job_id=job_id_str,
 				attempts=3,
 			)
-		else:
-			data = sync_service.sync_project(
-				project_id=payload.project_id,
-				mode=payload.mode,
-				job_id=payload.job_id,
-			).to_dict()
+			data = {
+				"project_id": str(payload.project_id),
+				"engine_id": sync_service.analytic_engine.engine_id,
+				"mode": payload.mode,
+				"requires_sync": sync_service.analytic_engine.requires_sync,
+				"queued": True,
+				"job_id": job_id_str,
+				"jobs_targeted": 0,
+				"jobs_synced": 0,
+				"jobs_failed": 0,
+				"records_synced": 0,
+				"errors": [],
+			}
+			return ApiResponse.ok(data=data, message="Đã đưa tác vụ đồng bộ OLAP vào hàng đợi")
+		data = sync_service.sync_project(
+			project_id=payload.project_id,
+			mode=payload.mode,
+			job_id=payload.job_id,
+		).to_dict()
 		return ApiResponse.ok(data=data, message="OLAP engine sync completed")
 	except (AnalyticEngineUnavailableError, ResourceConflictError, LookupError, ValueError) as err:
 		_handle_service_error(err)

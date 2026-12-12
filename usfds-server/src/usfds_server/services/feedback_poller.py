@@ -22,6 +22,7 @@ from usfds_core.domain.entities.enums import (
 )
 from usfds_core.domain.entities.feedback import LabelFeedbackJob
 from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.domain.schemas.storage_engine_config import MaintenanceStatus
 from usfds_core.services.feedback import LabelFeedbackConfigService, LabelFeedbackSyncService
 from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.database import (
@@ -39,6 +40,7 @@ from usfds_infra.database import (
 from usfds_infra.database.case_repositories import SqliteAuditRepository, SqliteCaseRepository
 from usfds_infra.feedback import DuckDBLabelFeedbackMaterializer
 from usfds_infra.job_queue import JOB_LABEL_FEEDBACK_SYNC, QUEUE_DATA_PIPELINE
+from usfds_infra.storage_engines import read_maintenance_state
 
 logger = logging.getLogger("usfds_server.feedback_poller")
 
@@ -100,10 +102,15 @@ class LabelFeedbackPoller:
 
 		# Phase 1: short read/claim session to compute watermarks & create active PENDING jobs
 		with session_scope(session_factory) as session:
+			settings_repo = SqlSystemSettingsRepository(session)
+			m_state = read_maintenance_state(settings_repo)
+			if m_state.status != MaintenanceStatus.IDLE:
+				logger.debug("Skipping LabelFeedbackPoller tick during Maintenance Mode (%s)", m_state.status.value)
+				return 0
 			ds_repo = SqliteDatasetRepository(session)
 			proj_repo = SqliteProjectRepository(session)
 			fb_repo = SqlLabelFeedbackJobRepository(session)
-			cfg_svc = LabelFeedbackConfigService(SqlSystemSettingsRepository(session))
+			cfg_svc = LabelFeedbackConfigService(settings_repo)
 			policy_cfg, policy_updated_at, _ = cfg_svc.get_config_record()
 
 			inf_datasets = ds_repo.list_all(
