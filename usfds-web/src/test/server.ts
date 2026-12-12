@@ -127,6 +127,45 @@ export const defaultHandlers = [
 			},
 		})
 	),
+	http.get(`${API}/v1/system-metadata/maintenance-status`, () =>
+		HttpResponse.json({
+			success: true,
+			data: {
+				status: 'IDLE',
+				is_maintenance_active: false,
+				migration_id: null,
+				domain: null,
+				source_engine_id: null,
+				target_engine_id: null,
+				sync_mode: 'incremental',
+				include_archived: true,
+				reason: null,
+				error_message: null,
+				started_by: null,
+				started_at: null,
+				drain_completed_at: null,
+				completed_at: null,
+				updated_at: null,
+				active_workloads: {
+					training_runs: 0,
+					detection_jobs: 0,
+					ingestion_runs: 0,
+					label_feedback_jobs: 0,
+					total: 0,
+				},
+				progress: {
+					total_projects: 0,
+					total_jobs: 0,
+					synced_jobs: 0,
+					pending_jobs: 0,
+					syncing_jobs: 0,
+					failed_jobs: 0,
+				},
+				active_olap_engine_id: 'duckdb',
+				active_graph_engine_id: 'ladybug',
+			},
+		})
+	),
 ];
 
 export const server = setupServer(...defaultHandlers);

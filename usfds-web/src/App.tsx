@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { Topbar, Sidebar, OmnisearchModal } from '@/components';
+import { Topbar, Sidebar, OmnisearchModal, MaintenanceBanner } from '@/components';
 import { FeatureRouteGuard } from '@/components/layout/FeatureRouteGuard';
 import {
 	DataManagementPage,
@@ -100,7 +100,7 @@ function WorkspaceShell() {
 	const pid = currentProject.project_id;
 
 	return (
-		<div className="h-screen w-screen overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
+		<div className="flex-1 min-h-0 w-full overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
 			{/* 1. Workspace Topbar */}
 			<Topbar
 				projects={projects}
@@ -213,32 +213,37 @@ function AppRoutes() {
 		return <Navigate to="/login" replace />;
 	}
 
+	const showMaintenanceBanner = location.pathname !== '/login';
+
 	return (
-		<>
-			<Routes>
-				<Route path="/login" element={<LoginPage />} />
-				<Route
-					path="/admin"
-					element={
-						<FeatureRouteGuard feature="adminUsers" fallbackPath="/projects">
-							<AdminUsersPage />
-						</FeatureRouteGuard>
-					}
-				/>
-				<Route path="/admin/users" element={<Navigate to="/admin" replace />} />
-				{/* Interactive Docs & Plan Review Dashboard */}
-				<Route path="/__docs/*" element={<DocsDashboardPage />} />
-				<Route path="/docs/*" element={<DocsDashboardPage />} />
+		<div className="h-screen w-screen overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
+			{showMaintenanceBanner && <MaintenanceBanner />}
+			<div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+				<Routes>
+					<Route path="/login" element={<LoginPage />} />
+					<Route
+						path="/admin"
+						element={
+							<FeatureRouteGuard feature="adminUsers" fallbackPath="/projects">
+								<AdminUsersPage />
+							</FeatureRouteGuard>
+						}
+					/>
+					<Route path="/admin/users" element={<Navigate to="/admin" replace />} />
+					{/* Interactive Docs & Plan Review Dashboard */}
+					<Route path="/__docs/*" element={<DocsDashboardPage />} />
+					<Route path="/docs/*" element={<DocsDashboardPage />} />
 
-				{/* Standalone Project Management Portal (No Left Navigation Sidebar) */}
-				<Route path="/projects/*" element={<ProjectManagementPage />} />
+					{/* Standalone Project Management Portal (No Left Navigation Sidebar) */}
+					<Route path="/projects/*" element={<ProjectManagementPage />} />
 
-				{/* Default entry point goes to Project Selection / Management */}
-				<Route path="/" element={<Navigate to="/projects" replace />} />
+					{/* Default entry point goes to Project Selection / Management */}
+					<Route path="/" element={<Navigate to="/projects" replace />} />
 
-				{/* Project-scoped Workspace with Left Navigation Sidebar */}
-				<Route path="/*" element={<WorkspaceShell />} />
-			</Routes>
+					{/* Project-scoped Workspace with Left Navigation Sidebar */}
+					<Route path="/*" element={<WorkspaceShell />} />
+				</Routes>
+			</div>
 
 			{/* Global Create Project Modal */}
 			<ProjectFormModal
@@ -246,7 +251,7 @@ function AppRoutes() {
 				onClose={closeCreateModal}
 				onCreate={createProject}
 			/>
-		</>
+		</div>
 	);
 }
 

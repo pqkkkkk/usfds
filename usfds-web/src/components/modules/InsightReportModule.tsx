@@ -112,6 +112,7 @@ export const InsightReportModule: React.FC = () => {
 		syncEngine,
 		isSyncing,
 		syncError,
+		lastSyncResult,
 	} = useInsightEngineStatus(currentProjectId);
 
 	const activeTabError =
@@ -246,6 +247,36 @@ export const InsightReportModule: React.FC = () => {
 										</button>
 									</div>
 								)}
+							</div>
+						)}
+
+						{engineStatus &&
+							engineStatus.requires_sync &&
+							engineStatus.available &&
+							engineStatus.sync_summary.total_completed_jobs > 0 &&
+							engineStatus.sync_summary.synced_jobs < engineStatus.sync_summary.total_completed_jobs && (
+								<div
+									role="status"
+									className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex items-center gap-2"
+								>
+									<AlertTriangle size={14} className="shrink-0 text-amber-300" aria-hidden="true" />
+									<span>
+										Dữ liệu báo cáo chưa đồng bộ đầy đủ (
+										{engineStatus.sync_summary.synced_jobs}/{engineStatus.sync_summary.total_completed_jobs} phiên).
+										Một số phiên mới nhất có thể chưa xuất hiện trên {engineStatus.display_name}.
+									</span>
+								</div>
+							)}
+
+						{lastSyncResult?.queued && (
+							<div
+								role="status"
+								className="rounded-xl border border-brand-500/35 bg-brand-500/10 px-4 py-2.5 text-xs text-brand-200 flex items-center gap-2"
+							>
+								<RefreshCw size={14} className="shrink-0 text-brand-300" aria-hidden="true" />
+								<span>
+									Đã đưa yêu cầu đồng bộ OLAP vào hàng đợi xử lý nền ({lastSyncResult.jobs_targeted} phiên).
+								</span>
 							</div>
 						)}
 

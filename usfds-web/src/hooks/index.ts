@@ -26,3 +26,5 @@ export * from './useIngestionSchedules';
 export * from './useIngestionApiKeys';
 export * from './useLabelFeedbackPolicy';
 export * from './useAdminRbac';
+export * from './useMaintenanceStatus';
+export * from './useStorageEnginesAdmin';
