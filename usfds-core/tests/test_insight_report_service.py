@@ -1174,6 +1174,18 @@ def test_olap_sync_service_incremental_and_full_rebuild_updates_state():
 				if r.project_id == project_id and (engine_id is None or r.engine_id == engine_id)
 			]
 
+		def list_by_engine(self, engine_id: str):
+			return [r for r in self._rows.values() if r.engine_id == engine_id]
+
+		def fail_stale_syncing(self, engine_id: str, older_than, error_message: str) -> int:
+			cnt = 0
+			for r in self._rows.values():
+				if r.engine_id == engine_id and r.status == OlapSyncStatus.SYNCING and r.updated_at < older_than:
+					r.status = OlapSyncStatus.FAILED
+					r.error_message = error_message
+					cnt += 1
+			return cnt
+
 		def delete_by_project(self, project_id, engine_id=None) -> int:
 			keys = [
 				k for k in self._rows

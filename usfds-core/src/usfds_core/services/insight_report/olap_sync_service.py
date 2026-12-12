@@ -1,6 +1,6 @@
 """OLAP Engine Synchronization & Status Domain Service (ISS-067)."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Optional
 from uuid import UUID
@@ -69,13 +69,30 @@ class OlapSyncService:
 				reason or f"OLAP analytic engine '{self.analytic_engine.engine_id}' is not available."
 			)
 
-	def validate_sync_preconditions(self, project_id: UUID, mode: str = "incremental") -> None:
+	def validate_sync_preconditions(
+		self,
+		project_id: UUID,
+		mode: str = "incremental",
+		*,
+		allow_archived: bool = False,
+	) -> None:
 		"""Public precondition check for manual or queued sync: active project, valid mode, available engine."""
-		self._validate_project(project_id, allow_archived=False)
+		self._validate_project(project_id, allow_archived=allow_archived)
 		norm_mode = (mode or "incremental").strip().lower()
 		if norm_mode not in ("incremental", "full_rebuild"):
 			raise ValueError(f"Unsupported OLAP sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
 		self._require_available()
+
+	def recover_stale_syncing(self, timeout_minutes: int = 30) -> int:
+		"""Transition stale SYNCING records older than `timeout_minutes` back to FAILED."""
+		if self.olap_sync_repo is None or not self.analytic_engine.requires_sync:
+			return 0
+		cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(1, int(timeout_minutes)))
+		return self.olap_sync_repo.fail_stale_syncing(
+			self.analytic_engine.engine_id,
+			cutoff,
+			f"Tác vụ đồng bộ OLAP bị quá thời gian chờ ({timeout_minutes} phút).",
+		)
 
 	def get_engine_status(self, project_id: UUID) -> OlapEngineStatus:
 		"""Return safe engine readiness and per-project sync counters (never includes secrets)."""
@@ -241,9 +258,12 @@ class OlapSyncService:
 		project_id: UUID,
 		mode: str = "incremental",
 		job_id: Optional[UUID] = None,
+		*,
+		allow_archived: bool = False,
+		skip_purge: bool = False,
 	) -> OlapSyncResult:
-		"""Run incremental or full_rebuild sync for a project (blocks ARCHIVED projects with 409)."""
-		self._validate_project(project_id, allow_archived=False)
+		"""Run incremental or full_rebuild sync for a project (blocks ARCHIVED projects with 409 unless allow_archived=True)."""
+		self._validate_project(project_id, allow_archived=allow_archived)
 		norm_mode = (mode or "incremental").strip().lower()
 		if norm_mode not in ("incremental", "full_rebuild"):
 			raise ValueError(f"Unsupported OLAP sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
@@ -267,10 +287,11 @@ class OlapSyncService:
 				raise LookupError(f"Completed DetectionJob '{job_id}' not found in project '{project_id}'.")
 			target_jobs = matched
 		elif norm_mode == "full_rebuild":
-			self.analytic_engine.ensure_schema()
-			self.analytic_engine.purge_project(project_id)
-			if self.olap_sync_repo:
-				self.olap_sync_repo.delete_by_project(project_id, engine_id=self.analytic_engine.engine_id)
+			if not skip_purge:
+				self.analytic_engine.ensure_schema()
+				self.analytic_engine.purge_project(project_id)
+				if self.olap_sync_repo:
+					self.olap_sync_repo.delete_by_project(project_id, engine_id=self.analytic_engine.engine_id)
 			target_jobs = completed_jobs
 		else:
 			existing_records = (

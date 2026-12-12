@@ -1,5 +1,5 @@
 """Coordinator service for Graph Engine status and incremental/full_rebuild synchronization (ISS-066)."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 from uuid import UUID
 
@@ -36,6 +36,17 @@ class GraphSyncService:
 		self.engine = engine
 		self.fact_source = fact_source
 		self.sync_repo = sync_repo
+
+	def recover_stale_syncing(self, timeout_minutes: int = 30) -> int:
+		"""Transition stale SYNCING records older than `timeout_minutes` back to FAILED."""
+		if not self.engine.requires_sync:
+			return 0
+		cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(1, int(timeout_minutes)))
+		return self.sync_repo.fail_stale_syncing(
+			self.engine.engine_id,
+			cutoff,
+			f"Tác vụ đồng bộ đồ thị bị quá thời gian chờ ({timeout_minutes} phút).",
+		)
 
 	def get_engine_status(
 		self,
@@ -147,13 +158,13 @@ class GraphSyncService:
 	) -> list[DetectionJob]:
 		if mode not in ("incremental", "full_rebuild"):
 			raise ValueError(f"Unsupported sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
-		if mode == "full_rebuild":
-			return list(completed_jobs)
 		if job_id is not None:
 			matched = [j for j in completed_jobs if j.job_id == job_id]
 			if not matched:
 				raise LookupError(f"Completed DetectionJob '{job_id}' not found in project '{project_id}'.")
 			return matched
+		if mode == "full_rebuild":
+			return list(completed_jobs)
 		records = self.sync_repo.list_by_project(project_id, engine_id=self.engine.engine_id)
 		synced_ids = {rec.detection_job_id for rec in records if rec.status == GraphSyncStatus.SYNCED}
 		return [job for job in completed_jobs if job.job_id not in synced_ids]
@@ -245,8 +256,10 @@ class GraphSyncService:
 		completed_jobs: Sequence[DetectionJob],
 		mode: str,
 		target_jobs: Sequence[DetectionJob],
+		*,
+		skip_purge: bool = False,
 	) -> tuple[list[tuple[DetectionJob, GraphSyncStats, str]], int, int]:
-		"""Pure Phase-2 I/O helper (no DB session): sync warehouse facts + push batches to external graph engine."""
+		"""Pure Phase-2 I/O helper (no DB session): sync warehouse facts + push per-job batches to external graph engine."""
 		ok, reason = engine.is_available()
 		if not ok:
 			raise GraphEngineUnavailableError(
@@ -257,19 +270,17 @@ class GraphSyncService:
 		if completed_jobs:
 			fact_source.sync_missing_jobs(completed_jobs)
 
-		if mode == "full_rebuild":
+		if mode == "full_rebuild" and not skip_purge:
 			engine.purge_project(project_id)
-			if not completed_jobs:
-				return [], 0, 0
-			batch = fact_source.extract_sync_batch(project_id, completed_jobs, target_job_id=None)
-			stats = engine.sync_batch(batch)
-			results = [(job, stats, batch.source_fingerprint) for job in completed_jobs]
-			return results, stats.nodes_synced, stats.edges_synced
 
+		if not completed_jobs:
+			return [], 0, 0
+
+		jobs_to_sync = list(target_jobs) if target_jobs else list(completed_jobs)
 		results: list[tuple[DetectionJob, GraphSyncStats, str]] = []
 		total_nodes = 0
 		total_edges = 0
-		for target in target_jobs:
+		for target in jobs_to_sync:
 			batch = fact_source.extract_sync_batch(project_id, completed_jobs, target_job_id=target.job_id)
 			stats = engine.sync_batch(batch)
 			results.append((target, stats, batch.source_fingerprint))
