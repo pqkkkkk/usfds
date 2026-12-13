@@ -86,7 +86,8 @@ def _validate_storage_host(
 	if not allow_loopback and name == "localhost":
 		raise ValueError("Host 'localhost' bị chặn khi USFDS_STORAGE_ENGINE_ALLOW_LOOPBACK=false.")
 
-	base_cidrs = parse_blocked_cidrs(blocked_cidrs_csv) if blocked_cidrs_csv else DEFAULT_BLOCKED_CIDRS
+	extra_cidrs = parse_blocked_cidrs(blocked_cidrs_csv) if blocked_cidrs_csv else ()
+	base_cidrs = tuple(dict.fromkeys(DEFAULT_BLOCKED_CIDRS + extra_cidrs))
 	if allow_loopback:
 		effective_cidrs = tuple(c for c in base_cidrs if c not in _LOOPBACK_CIDRS)
 	else:
@@ -326,7 +327,7 @@ class StorageEngineRuntimeResolver(IStorageEngineRuntimeResolver):
 		olap_settings: OlapStorageSettings,
 		plain_password_override: Optional[str] = None,
 	) -> ClickHouseConfig:
-		password = self._clickhouse_password
+		password = self._clickhouse_password if olap_settings.clickhouse.host == self._clickhouse_host else ""
 		if plain_password_override is not None:
 			password = plain_password_override
 		elif olap_settings.clickhouse.encrypted_secret and self._secret_cipher is not None:

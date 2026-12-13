@@ -378,6 +378,18 @@ function StorageEnginesAdminLoaded({ admin, config }: StorageEnginesAdminLoadedP
 		}
 	};
 
+	const handleRefresh = async (checkAvailability: boolean) => {
+		setActionError(null);
+		try {
+			const res = await refetchConfig(checkAvailability);
+			if (res && typeof res === 'object' && 'isError' in res && res.isError && res.error) {
+				setActionError(res.error instanceof Error ? res.error.message : 'Làm mới trạng thái thất bại.');
+			}
+		} catch (err) {
+			setActionError(err instanceof Error ? err.message : 'Kiểm tra kết nối thất bại.');
+		}
+	};
+
 	const handleCancel = async () => {
 		setActionError(null);
 		setActionSuccess(null);
@@ -410,7 +422,7 @@ function StorageEnginesAdminLoaded({ admin, config }: StorageEnginesAdminLoadedP
 						size="sm"
 						variant="secondary"
 						leftIcon={<RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} aria-hidden="true" />}
-						onClick={() => void refetchConfig(false)}
+						onClick={() => void handleRefresh(false)}
 					>
 						Làm mới trạng thái
 					</Button>
@@ -418,7 +430,7 @@ function StorageEnginesAdminLoaded({ admin, config }: StorageEnginesAdminLoadedP
 						type="button"
 						size="sm"
 						variant="outline"
-						onClick={() => void refetchConfig(true)}
+						onClick={() => void handleRefresh(true)}
 					>
 						Kiểm tra lại kết nối
 					</Button>
@@ -487,7 +499,9 @@ function StorageEnginesAdminLoaded({ admin, config }: StorageEnginesAdminLoadedP
 									Thử lại các phiên lỗi
 								</Button>
 							)}
-							{(maintenance.status === 'FAILED' || maintenance.status === 'DRAINING') && (
+							{(maintenance.status === 'FAILED' ||
+								maintenance.status === 'DRAINING' ||
+								maintenance.status === 'MIGRATING') && (
 								<Button
 									type="button"
 									size="sm"

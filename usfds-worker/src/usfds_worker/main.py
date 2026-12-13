@@ -5,7 +5,7 @@ from pathlib import Path
 import signal
 import sys
 from typing import Any, Callable, Dict, Set
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
 
@@ -14,15 +14,22 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 from usfds_core.domain.entities.enums import (
 	DetectionJobStatus,
 	FeedbackJobStatus,
+	GraphSyncStatus,
 	IngestionRunStatus,
+	OlapSyncStatus,
 	TrainingRunStatus,
 )
+from usfds_core.domain.entities.graph_sync import GraphSyncRecord
+from usfds_core.domain.entities.olap_sync import OlapSyncRecord
 from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.domain.schemas.storage_engine_config import sanitize_error_message
 from usfds_infra.analytics import ClickHouseConfig, build_analytic_engine_registry
 from usfds_core.storage.staging import cleanup_staged_upload
 from usfds_infra.database import (
+	SqlGraphSyncRepository,
 	SqlIngestionRunRepository,
 	SqlLabelFeedbackJobRepository,
+	SqlOlapSyncRepository,
 	SqliteDetectionJobRepository,
 	SqliteTrainingRunRepository,
 	create_postgres_engine,
@@ -148,6 +155,15 @@ _TERMINAL_SYNC_JOB_NAMES = (
 	JOB_BATCH_INFERENCE,
 	JOB_SOURCE_INGESTION,
 	JOB_LABEL_FEEDBACK_SYNC,
+	JOB_OLAP_SYNC,
+	JOB_GRAPH_SYNC,
+)
+
+_TERMINAL_FAILED_LISTENER_QUEUES = (
+	QUEUE_TRAINING,
+	QUEUE_BATCH_INFERENCE,
+	QUEUE_DATA_PIPELINE,
+	QUEUE_ANALYTICS,
 )
 
 
@@ -171,7 +187,7 @@ def _is_terminal_job_failure(job: Any, err: Any = None) -> bool:
 
 
 def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = None) -> bool:
-	"""Mark PENDING/RUNNING TrainingRun, DetectionJob, or LabelFeedbackJob as FAILED when BullMQ fails a job terminally (ISS-061, ISS-070)."""
+	"""Mark PENDING/RUNNING/SYNCING jobs FAILED when BullMQ fails a job terminally (ISS-061, ISS-070, ISS-074)."""
 	job_name = getattr(job, "name", None)
 	if job_name not in _TERMINAL_SYNC_JOB_NAMES:
 		return False
@@ -179,6 +195,81 @@ def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = Non
 		return False
 
 	data = getattr(job, "data", None) or {}
+	reason = sanitize_error_message(
+		str(
+			getattr(job, "deferredFailure", None)
+			or getattr(job, "failedReason", None)
+			or err
+			or "Worker job failed"
+		)
+	)
+
+	if job_name in (JOB_OLAP_SYNC, JOB_GRAPH_SYNC):
+		if not isinstance(data, dict):
+			return False
+		raw_proj_id = data.get("project_id")
+		raw_det_job_id = data.get("job_id")
+		engine_id = str(data.get("engine_id") or "").strip().lower()
+		if not raw_proj_id or not raw_det_job_id or not engine_id:
+			return False
+		try:
+			proj_uuid = UUID(str(raw_proj_id))
+			det_job_uuid = UUID(str(raw_det_job_id))
+		except (ValueError, TypeError):
+			logger.warning(f"Ignoring terminal failure sync for '{job_name}' with invalid project/job UUID.")
+			return False
+
+		now = datetime.now(timezone.utc)
+		with ctx.session_factory() as session:
+			if job_name == JOB_OLAP_SYNC:
+				olap_repo = SqlOlapSyncRepository(session)
+				existing_olap = olap_repo.get_by_project_engine_job(proj_uuid, engine_id, det_job_uuid)
+				if existing_olap is None or existing_olap.status in (OlapSyncStatus.PENDING, OlapSyncStatus.SYNCING):
+					olap_repo.upsert(
+						OlapSyncRecord(
+							project_id=proj_uuid,
+							engine_id=engine_id,
+							detection_job_id=det_job_uuid,
+							status=OlapSyncStatus.FAILED,
+							records_synced=existing_olap.records_synced if existing_olap else 0,
+							source_fingerprint=existing_olap.source_fingerprint if existing_olap else None,
+							error_message=reason,
+							attempt_count=(existing_olap.attempt_count if existing_olap else 0) + 1,
+							synced_at=existing_olap.synced_at if existing_olap else None,
+							created_at=existing_olap.created_at if existing_olap else now,
+							updated_at=now,
+						)
+					)
+					session.commit()
+					logger.warning(f"Marked OLAP sync {proj_uuid}/{engine_id}/{det_job_uuid} FAILED after terminal BullMQ failure.")
+					return True
+				return False
+
+			graph_repo = SqlGraphSyncRepository(session)
+			existing_graph = graph_repo.get_by_key(proj_uuid, engine_id, det_job_uuid)
+			if existing_graph is None or existing_graph.status in (GraphSyncStatus.PENDING, GraphSyncStatus.SYNCING):
+				graph_repo.upsert(
+					GraphSyncRecord(
+						sync_id=existing_graph.sync_id if existing_graph else uuid4(),
+						project_id=proj_uuid,
+						engine_id=engine_id,
+						detection_job_id=det_job_uuid,
+						status=GraphSyncStatus.FAILED,
+						nodes_synced=existing_graph.nodes_synced if existing_graph else 0,
+						edges_synced=existing_graph.edges_synced if existing_graph else 0,
+						source_fingerprint=existing_graph.source_fingerprint if existing_graph else None,
+						error_message=reason,
+						attempt_count=(existing_graph.attempt_count if existing_graph else 0) + 1,
+						synced_at=existing_graph.synced_at if existing_graph else None,
+						created_at=existing_graph.created_at if existing_graph else now,
+						updated_at=now,
+					)
+				)
+				session.commit()
+				logger.warning(f"Marked Graph sync {proj_uuid}/{engine_id}/{det_job_uuid} FAILED after terminal BullMQ failure.")
+				return True
+			return False
+
 	raw_id = (
 		(data.get("run_id") if isinstance(data, dict) else None)
 		if job_name in (JOB_TRAINING_RUN, JOB_SOURCE_INGESTION)
@@ -189,13 +280,6 @@ def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = Non
 	except (ValueError, TypeError):
 		logger.warning(f"Ignoring terminal failure sync for '{job_name}' with non-UUID id '{raw_id}'")
 		return False
-
-	reason = str(
-		getattr(job, "deferredFailure", None)
-		or getattr(job, "failedReason", None)
-		or err
-		or "Worker job failed"
-	)
 
 	with ctx.session_factory() as session:
 		if job_name == JOB_TRAINING_RUN:
@@ -358,7 +442,7 @@ async def _serve(settings: WorkerSettings) -> None:
 	workers = []
 	for name in queue_names:
 		worker = Worker(name, processors[name], opts)
-		if name in (QUEUE_TRAINING, QUEUE_BATCH_INFERENCE, QUEUE_DATA_PIPELINE):
+		if name in _TERMINAL_FAILED_LISTENER_QUEUES:
 			worker.on("failed", failed_listener)
 		workers.append(worker)
 	logger.info(f"usfds-worker listening on {', '.join(queue_names)}")

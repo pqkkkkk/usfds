@@ -54,6 +54,17 @@ def mask_db_url(raw_url: Optional[str]) -> Optional[str]:
 	return f"{scheme}://{masked_user}@{hostpart}"
 
 
+_URL_CRED_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@")
+
+
+def sanitize_error_message(raw: Optional[str], max_len: int = 2000) -> str:
+	"""Scrub embedded URL userinfo/passwords from exception strings before persistence/display."""
+	text = _URL_CRED_RE.sub(r"\1***@", str(raw or ""))
+	if max_len > 0 and len(text) > max_len:
+		return text[:max_len]
+	return text
+
+
 class ClickHouseEngineConfig(BaseModel):
 	"""ClickHouse OLAP adapter configuration (password stored encrypted in `encrypted_secret`)."""
 
@@ -187,6 +198,7 @@ class MaintenanceState(BaseModel):
 	target_engine_id: Optional[str] = None
 	sync_mode: str = "incremental"
 	include_archived: bool = True
+	purge_completed: bool = False
 	staged_config: Optional[Dict[str, Any]] = None
 	target_job_refs: List[Dict[str, str]] = Field(default_factory=list)
 	reason: Optional[str] = None

@@ -480,3 +480,186 @@ def test_worker_stale_syncing_recovery_before_select(session_factory, local_stor
 		stale_graph = SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", other_job_id)
 		assert stale_olap is not None and stale_olap.status == OlapSyncStatus.FAILED
 		assert stale_graph is not None and stale_graph.status == GraphSyncStatus.FAILED
+
+
+def test_worker_phase1_and_terminal_failure_mark_sync_failed_never_pending(session_factory, local_storage):
+	"""ISS-074 / INV-008: Phase 1 decrypt failure & BullMQ terminal failure mark OLAP/Graph sync FAILED with sanitized error text."""
+	from types import SimpleNamespace
+	from usfds_infra.job_queue import JOB_GRAPH_SYNC, JOB_OLAP_SYNC
+	from usfds_worker.main import _sync_terminal_failed_job_to_db
+
+	key_a = Fernet.generate_key().decode()
+	key_b = Fernet.generate_key().decode()
+	cipher_a = build_secret_cipher(encryption_key=key_a, fallback_secret="jwt-secret", require_explicit_key=True)
+	project_id, job_id = _seed_project_and_job(session_factory, local_storage, status=ProjectStatus.ACTIVE)
+	now = datetime.now(timezone.utc)
+
+	# Seed staged migration encrypted with key_a, and PENDING target record
+	with session_factory() as s:
+		SqlSystemSettingsRepository(s).upsert(
+			SystemSetting(
+				setting_key=MAINTENANCE_SETTINGS_KEY,
+				category=MAINTENANCE_SETTINGS_CATEGORY,
+				value=MaintenanceState(
+					status=MaintenanceStatus.MIGRATING,
+					migration_id="mig-phase1",
+					domain=StorageEngineDomain.OLAP,
+					source_engine_id="duckdb",
+					target_engine_id="clickhouse",
+					staged_config=OlapStorageSettings(
+						active_engine_id="clickhouse",
+						clickhouse=ClickHouseEngineConfig(
+							host="ch.internal",
+							port=8123,
+							encrypted_secret=cipher_a.encrypt({"password": "pw"}),
+						),
+					).model_dump(mode="json"),
+				).model_dump(mode="json"),
+				created_at=now,
+				updated_at=now,
+			)
+		)
+		SqlOlapSyncRepository(s).upsert(
+			OlapSyncRecord(
+				project_id=project_id,
+				engine_id="clickhouse",
+				detection_job_id=job_id,
+				status=OlapSyncStatus.PENDING,
+				updated_at=now,
+			)
+		)
+		s.commit()
+
+	# Worker has mismatched key_b -> Phase 1 decrypt fails and must record FAILED instead of leaving PENDING
+	wrong_ctx = WorkerContext(
+		session_factory=session_factory,
+		storage=local_storage,
+		credentials_encryption_key=key_b,
+		jwt_secret="jwt-secret",
+		auth_mode="required",
+		olap_engine="duckdb",
+		graph_engine="ladybug",
+		db_url="sqlite:///local.db",
+	)
+	with pytest.raises(Exception):
+		handle_olap_sync(
+			wrong_ctx,
+			{
+				"project_id": str(project_id),
+				"mode": "full_rebuild",
+				"job_id": str(job_id),
+				"engine_id": "clickhouse",
+				"use_staged_config": True,
+				"allow_archived": True,
+				"skip_purge": True,
+			},
+		)
+
+	with session_factory() as s:
+		rec = SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_id)
+		assert rec is not None and rec.status == OlapSyncStatus.FAILED
+
+	# Also test BullMQ terminal failed listener for both JOB_OLAP_SYNC & JOB_GRAPH_SYNC from PENDING
+	job_olap_2 = uuid4()
+	job_graph_2 = uuid4()
+	with session_factory() as s:
+		proj = SqliteProjectRepository(s).get_by_id(project_id)
+		for jid, name in ((job_olap_2, "term-olap"), (job_graph_2, "term-graph")):
+			SqliteDetectionJobRepository(s).save(
+				DetectionJob(
+					job_id=jid,
+					project_id=project_id,
+					user_id=proj.user_id,
+					job_name=name,
+					output_path=f"datasets/{project_id}/{jid}.parquet",
+					status=DetectionJobStatus.COMPLETED,
+				)
+			)
+		SqlOlapSyncRepository(s).upsert(
+			OlapSyncRecord(
+				project_id=project_id,
+				engine_id="clickhouse",
+				detection_job_id=job_olap_2,
+				status=OlapSyncStatus.PENDING,
+				updated_at=now,
+			)
+		)
+		SqlGraphSyncRepository(s).upsert(
+			GraphSyncRecord(
+				project_id=project_id,
+				engine_id="apache_age",
+				detection_job_id=job_graph_2,
+				status=GraphSyncStatus.PENDING,
+				updated_at=now,
+			)
+		)
+		s.commit()
+
+	assert _sync_terminal_failed_job_to_db(
+		wrong_ctx,
+		SimpleNamespace(
+			name=JOB_OLAP_SYNC,
+			id="term-1",
+			finishedOn=1,
+			failedReason="Failed postgresql+psycopg://ch:LeakSecret@ch.internal/db",
+			data={"project_id": str(project_id), "job_id": str(job_olap_2), "engine_id": "clickhouse"},
+		),
+	) is True
+	assert _sync_terminal_failed_job_to_db(
+		wrong_ctx,
+		SimpleNamespace(
+			name=JOB_GRAPH_SYNC,
+			id="term-2",
+			finishedOn=1,
+			failedReason="Stalled postgresql+psycopg://age:LeakAge@pg.internal/db",
+			data={"project_id": str(project_id), "job_id": str(job_graph_2), "engine_id": "apache_age"},
+		),
+	) is True
+
+	with session_factory() as s:
+		o2 = SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_olap_2)
+		g2 = SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", job_graph_2)
+		assert o2 is not None and o2.status == OlapSyncStatus.FAILED
+		assert "LeakSecret" not in (o2.error_message or "")
+		assert g2 is not None and g2.status == GraphSyncStatus.FAILED
+		assert "LeakAge" not in (g2.error_message or "")
+
+
+def test_worker_skips_leftover_migration_jobs_after_cancel(session_factory, local_storage):
+	"""ISS-074 / INV-008: Queued migration jobs delivered after cancel_migration short-circuit safely without touching DB or engine."""
+	project_id, job_id = _seed_project_and_job(session_factory, local_storage, status=ProjectStatus.ACTIVE)
+	ctx = WorkerContext(
+		session_factory=session_factory,
+		storage=local_storage,
+		db_url="sqlite:///local.db",
+	)
+
+	# Maintenance state is IDLE (cancelled / completed), yet payload carries a stale migration_id
+	olap_res = handle_olap_sync(
+		ctx,
+		{
+			"project_id": str(project_id),
+			"mode": "full_rebuild",
+			"job_id": str(job_id),
+			"engine_id": "clickhouse",
+			"use_staged_config": True,
+			"migration_id": "cancelled-mig-1",
+		},
+	)
+	graph_res = handle_graph_sync(
+		ctx,
+		{
+			"project_id": str(project_id),
+			"mode": "full_rebuild",
+			"job_id": str(job_id),
+			"engine_id": "apache_age",
+			"use_staged_config": True,
+			"migration_id": "cancelled-mig-1",
+		},
+	)
+	assert olap_res["requires_sync"] is False
+	assert graph_res["skipped"] is True
+
+	with session_factory() as s:
+		assert SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_id) is None
+		assert SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", job_id) is None

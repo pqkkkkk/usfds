@@ -14,6 +14,7 @@ from usfds_core.domain.schemas.storage_engine_config import (
 	MaintenanceStatus,
 	OlapStorageSettings,
 	StorageEngineDomain,
+	sanitize_error_message,
 )
 from usfds_core.services.investigation.graph_sync_service import GraphSyncService, filter_completed_jobs
 from usfds_core.services.system import (
@@ -106,7 +107,7 @@ def _run_inline_olap_job_sync(
 		engine.ensure_schema()
 		rows_synced = int(engine.sync_job_facts(job, storage))
 	except Exception as exc:
-		err_msg = str(exc)
+		err_msg = sanitize_error_message(str(exc))
 
 	with session_factory() as s:
 		done_at = datetime.now(timezone.utc)
@@ -167,7 +168,7 @@ def _run_inline_graph_job_sync(
 				engine=engine,
 				fact_source=fact_source,
 				sync_repo=SqlGraphSyncRepository(s),
-			).mark_jobs_failed(project_id, targets, str(exc))
+			).mark_jobs_failed(project_id, targets, sanitize_error_message(str(exc)))
 			s.commit()
 		return
 
@@ -224,8 +225,14 @@ def dispatch_migration_jobs(
 			target_graph_engine = reg.resolve(target_engine_id)
 			target_fact_source = fact_source
 
-		if state.sync_mode == "full_rebuild" and not is_retry:
-			unique_projects = list(dict.fromkeys(pid for pid, _jid in plan.jobs))
+		if state.sync_mode == "full_rebuild" and not state.purge_completed:
+			unique_projects = list(
+				dict.fromkeys(
+					(UUID(ref["project_id"]) for ref in state.target_job_refs)
+					if state.target_job_refs
+					else (pid for pid, _jid in plan.jobs)
+				)
+			)
 			if is_olap and target_olap_engine is not None:
 				target_olap_engine.ensure_schema()
 				for pid in unique_projects:
@@ -234,11 +241,14 @@ def dispatch_migration_jobs(
 				target_graph_engine.ensure_schema()
 				for pid in unique_projects:
 					target_graph_engine.purge_project(pid)
+			with session_scope(session_factory) as s:
+				_cfg, mig_svc = build_migration_services(s, storage)
+				mig_svc.mark_purge_completed()
 	except Exception as exc:
 		logger.error("Storage migration Phase 2 setup/purge failed: %s", exc, exc_info=True)
 		with session_scope(session_factory) as s:
 			_cfg, mig_svc = build_migration_services(s, storage)
-			mig_svc.fail_migration(str(exc))
+			mig_svc.fail_migration(sanitize_error_message(str(exc)))
 		return 0
 
 	dispatched = 0
@@ -278,7 +288,7 @@ def dispatch_migration_jobs(
 			logger.error("Failed to dispatch migration job %s/%s: %s", pid, jid, exc, exc_info=True)
 			with session_scope(session_factory) as s:
 				_cfg, mig_svc = build_migration_services(s, storage)
-				mig_svc.fail_migration(f"Không thể điều phối tác vụ đồng bộ {jid}: {exc}")
+				mig_svc.fail_migration(sanitize_error_message(f"Không thể điều phối tác vụ đồng bộ {jid}: {exc}"))
 			return dispatched
 	return dispatched
 

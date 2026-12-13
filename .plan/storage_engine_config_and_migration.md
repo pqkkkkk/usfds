@@ -1,7 +1,7 @@
 # Plan: System Maintenance Mode & Admin-Configurable OLAP/Graph Engine Switching
 
 > **Task ID:** `storage_engine_config_and_migration` (= this file name) · **Issues:** ISS-074 · **Spec:** `docs/arch/01-context-and-runtime.md`, `docs/arch/modules/insight-and-warehouse.md`, `docs/arch/modules/investigation-and-graph.md`, `docs/issues/12-12-2026.md`
-> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M5)
+> **Conflict verdict:** PARALLEL-SAFE · **Status:** Review ready
 
 ## 1. Context (facts)
 - Trong chế độ Client–Server, các adapter OLAP (`duckdb`, `clickhouse`) và Graph (`ladybug`, `apache_age`) đã được đăng ký đồng thời qua Registry Pattern tại `usfds-infra/src/usfds_infra/analytics/factory.py:11-25` và `usfds-infra/src/usfds_infra/graph/factory.py:11-43`, và driver đã được cài sẵn trong `deploy/Dockerfile.server:21` & `deploy/Dockerfile.worker:21`. Dữ liệu nguồn chuẩn (`C5`) nằm trên Object Storage (`predictions.parquet` & `warehouse/{project_id}/fact_transactions/`), còn bảng `olap_sync_state` và `graph_sync_state` đã tách trạng thái theo khóa `(project_id, engine_id, detection_job_id)`.
@@ -192,18 +192,29 @@ sequenceDiagram
   - [x] [tests] Viết `StorageEnginesAdminTab.test.tsx` (loaded, error, test-connection, migrate/retry/cancel, banner & read-only sync warning)
   - [x] [web] Tạo `types/storageEngines.ts`, `api/storageEnginesApi.ts`, `hooks/{useStorageEnginesAdmin,useMaintenanceStatus}.ts`, `components/modules/admin/StorageEnginesAdminTab.tsx`, `components/layout/MaintenanceBanner.tsx`; cập nhật `AdminUsersPage.tsx`, `App.tsx`, `InsightReportModule.tsx`, `NetworkGraphExplorer.tsx`, barrels & MSW `src/test/server.ts`
   - [x] [verify] `./scripts/test.sh web` và `cd usfds-web && npm run build && npm run lint`
-- [ ] **M5 — Policy & Architecture Doc-Sync & Full Suite Verification** (`docs`, `AGENTS.md`)
-  - [ ] [docs] Cập nhật `AGENTS.md` Directive #1 và `docs/arch/{03-system-invariants,01-context-and-runtime,02-data-and-lifecycle-flows,modules/insight-and-warehouse,modules/investigation-and-graph}.md` kèm comment `[26-12-12]`
-  - [ ] [verify] `./scripts/test.sh` toàn bộ suite xanh + thực hiện `usfds-review` độc lập trước Final Report
+- [x] **M5 — Policy & Architecture Doc-Sync & Full Suite Verification** (`docs`, `AGENTS.md`)
+  - [x] [docs] Cập nhật `AGENTS.md` Directive #1 và `docs/arch/{03-system-invariants,01-context-and-runtime,02-data-and-lifecycle-flows,04-data-model-erd,modules/insight-and-warehouse,modules/investigation-and-graph}.md` kèm comment `[26-12-12]`
+  - [x] [verify] `./scripts/test.sh` toàn bộ suite xanh + thực hiện `usfds-review` độc lập trước Final Report
 
 Checkpoint log (the agent appends one line per finished milestone):
 - **M1 (done):** Core & infra storage engine schemas/services, Fernet cipher & SSRF guard, per-job `GraphSyncService.full_rebuild`, `allow_archived`, stale `SYNCING` recovery — `./scripts/test.sh core` (`320 passed, 15 skipped`) & `infra` (`112 passed`) green.
 - **M2 (done):** Worker dynamic OLAP/Graph config & Fernet staged decryption (`WorkerContext`, `handlers.py`, `config.py`, `main.py`), `allow_archived`, `skip_purge`, 3-phase `is_available()`, stale `SYNCING` recovery — `./scripts/test.sh core infra worker` (`320` / `112` / `20` passed) green.
 - **M3 (done):** Server maintenance middleware (`503` + `Retry-After: 30`), `StorageMigrationPoller` (drain/fan-out/cutover/retry/cancel), paused ingestion/feedback pollers, dynamic OLAP/Graph providers, async queue-mode `/v1/reports/sync`, and RBAC admin endpoints — `./scripts/test.sh server` (`117 passed`) green.
 - **M4 (done):** Web Admin storage engine UI (`StorageEnginesAdminTab`), `?tab=storage-engines`, global `<MaintenanceBanner />`, and read-only sync-gap warnings in `InsightReportModule` & `NetworkGraphExplorer` — `./scripts/test.sh web` (`41 files / 147 passed`), `npm run build`, and `npm run lint` (`0` errors, `0` warnings on M4 files) green.
+- **M5 (done):** Review hardening (2 BLOCKERs & 5 RISKs fixed across core/infra/worker/server/web), policy/architecture doc-sync (`AGENTS.md`, `01..04`, `insight-and-warehouse.md`, `investigation-and-graph.md`), final re-verification (`core`: `321 passed, 15 skipped`; `infra`: `112 passed`; `worker`: `23 passed`; `server` targeted: `22 passed` after full `server` `117 passed`; `web`: `41 files / 147 passed` + `npm run build` & `npm run lint` `0` errors), and independent `usfds-review` verdict `PASS WITH NOTES` (zero BLOCKERs).
 
 ## 7. Review hotspots (filled in after implementation)
-- *(sẽ điền sau khi hoàn tất triển khai)*
+- **Bảo mật credential & SSRF (`INV-004`, `P-01`):**
+  - `usfds-infra/src/usfds_infra/storage_engines/runtime.py:73-127,209-355` (`_validate_storage_host` hợp nhất `DEFAULT_BLOCKED_CIDRS` với env CSV, `resolve_clickhouse_config` chỉ dùng mật khẩu `.env` fallback khi host trùng `.env`), `usfds-infra/src/usfds_infra/security/secret_cipher.py:30` (`FernetSecretCipher`), và `usfds-core/src/usfds_core/domain/schemas/storage_engine_config.py:57-65` (`sanitize_error_message` lọc DSN credential trước khi ghi DB/hiển thị trên `GET /maintenance-status`).
+- **State machine Maintenance Mode, Drain, Purge & Cutover (`INV-008`):**
+  - `usfds-core/src/usfds_core/services/system/storage_engine_service.py:76-1070` (`StorageEngineConfigService` & `StorageMigrationService` khóa `get_for_update` trên PostgreSQL, theo dõi `purge_completed` khi `full_rebuild`, từ chối `retry_migration` khi còn job `SYNCING`, cho phép `cancel_migration` từ `DRAINING | MIGRATING | FAILED`), và `usfds-server/src/usfds_server/services/migration_poller.py:184-378` (`dispatch_migration_jobs` 3-phase purge + fan-out & `StorageMigrationPoller`).
+- **Worker `QUEUE_ANALYTICS` failure & hủy ngang khi `MIGRATING` (`INV-008`, `usfds-review` RISK):**
+  - `usfds-worker/src/usfds_worker/main.py:162-270,368-456` (`_TERMINAL_FAILED_LISTENER_QUEUES` gắn listener `"failed"` lên cả `QUEUE_ANALYTICS` cho `JOB_OLAP_SYNC` / `JOB_GRAPH_SYNC`) và `usfds-worker/src/usfds_worker/handlers.py:667-1062` (`handle_graph_sync` & `handle_olap_sync` ghi `FAILED` nếu Phase 1 lỗi và kiểm tra `migration_id` ở Phase 1).
+  - **RISK đã ghi nhận từ `usfds-review` (`PASS WITH NOTES`):** Phase 3 và `_sync_terminal_failed_job_to_db` chưa tái kiểm tra `system.maintenance.migration_id` trước khi upsert (nếu admin bấm Cancel đúng lúc worker đang chạy Phase 2 sang cùng `target_engine_id` rồi mở lại migration thứ 2 ngay lập tức, worker cũ có thể ghi đè trạng thái job của lần 2).
+- **Maintenance `503` Middleware & Async `/reports/sync` Contract (`C4`, `INV-001`, `INV-002`, `INV-007`):**
+  - `usfds-server/src/usfds_server/api.py:68-108` (`MaintenanceModeMiddleware` đặt trước `CORSMiddleware`, chỉ mở `/api/v1/auth/*` và `/api/v1/system-metadata/{maintenance-status,storage-engines*,maintenance*}`), `usfds-server/src/usfds_server/routers/insight_report_router.py:134-210` + `usfds-core/src/usfds_core/services/insight_report/olap_sync_service.py:258-380` (`prepare_queue_sync` kiểm tra `404` `job_id`, đánh dấu `PENDING`, trả `jobs_targeted` thật), và `usfds-core/src/usfds_core/services/investigation/graph_sync_service.py:224-365` (`execute_sync_io` chạy per-job khi `full_rebuild`, `mark_jobs_failed` làm sạch DSN).
+- **Frontend Maintenance Banner & Admin Controls:**
+  - `usfds-web/src/components/layout/MaintenanceBanner.tsx`, `usfds-web/src/components/modules/admin/StorageEnginesAdminTab.tsx`, `usfds-web/src/pages/AdminUsersPage.tsx` (deep-link `?tab=storage-engines`, xử lý lỗi refetch & nút Hủy ở `MIGRATING`), và banner cảnh báo sync-gap read-only trong `InsightReportModule.tsx` & `NetworkGraphExplorer.tsx`.
 
 ## 8. Open questions
 - — (toàn bộ 3 quyết định phạm vi & chính sách `P-01` đã được người dùng chốt trước khi lập plan)

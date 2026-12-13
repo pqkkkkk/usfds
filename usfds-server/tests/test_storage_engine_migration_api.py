@@ -42,6 +42,7 @@ class _FakeClickHouseState:
 		self.commands: list[str] = []
 		self.inserts: list[tuple[str, int]] = []
 		self.fail_on_sync = False
+		self.fail_on_purge = False
 
 
 class _FakeClickHouseClient:
@@ -49,6 +50,8 @@ class _FakeClickHouseClient:
 		self.state = state
 
 	def command(self, sql: str, parameters: dict | None = None) -> None:
+		if self.state.fail_on_purge and "DELETE" in sql.upper():
+			raise ConnectionError("ClickHouse purge outage https://ch:PurgeSecret@ch.internal:8123/usfds")
 		self.state.commands.append(sql)
 
 	def insert(self, table: str, data: list, column_names: list[str] | None = None) -> None:
@@ -418,7 +421,8 @@ def test_migration_failure_keeps_old_engine_and_supports_retry_and_cancel(
 		dispatch_backend_getter=lambda: server_settings.dispatch_backend,
 	)
 
-	# Scenario A: OLAP migrate fails on insert -> stays on duckdb -> heal & retry -> cutover to clickhouse
+	# Scenario A0: full_rebuild fails during purge_project -> DSN scrubbed, then retry re-runs purge_project before syncing
+	ch_state.fail_on_purge = True
 	assert (
 		client_queue_mode.post(
 			"/api/v1/system-metadata/storage-engines/migrate",
@@ -426,22 +430,37 @@ def test_migration_failure_keeps_old_engine_and_supports_retry_and_cancel(
 				"domain": "olap",
 				"target_engine_id": "clickhouse",
 				"config": {"clickhouse": {"host": "ch.internal", "port": 8123}},
+				"sync_mode": "full_rebuild",
 			},
 		).status_code
 		== 200
 	)
-	ch_state.fail_on_sync = True
 	mig_poller.poll_once()
+
+	purge_failed = client_queue_mode.get("/api/v1/system-metadata/maintenance-status").json()["data"]
+	assert purge_failed["status"] == "FAILED"
+	assert "PurgeSecret" not in (purge_failed["error_message"] or "")
+	assert "https://***@ch.internal:8123/usfds" in (purge_failed["error_message"] or "")
+
+	# Heal purge & simulate insert outage on first sync attempt to cover Scenario A too
+	ch_state.fail_on_purge = False
+	ch_state.fail_on_sync = True
+	ch_state.commands.clear()
+	retry_after_purge = client_queue_mode.post("/api/v1/system-metadata/storage-engines/maintenance/retry")
+	assert retry_after_purge.status_code == 200, retry_after_purge.text
+	assert any("DELETE" in sql.upper() for sql in ch_state.commands)
 
 	failed_stat = client_queue_mode.get("/api/v1/system-metadata/maintenance-status").json()["data"]
 	assert failed_stat["status"] == "FAILED"
 	assert failed_stat["active_olap_engine_id"] == "duckdb"
 	assert "ClickHouse insert outage" in (failed_stat["error_message"] or "")
 
-	# Heal engine and call /maintenance/retry
+	# Heal engine and call /maintenance/retry -> purge already completed, completes cutover to clickhouse
 	ch_state.fail_on_sync = False
+	ch_state.commands.clear()
 	retry_resp = client_queue_mode.post("/api/v1/system-metadata/storage-engines/maintenance/retry")
 	assert retry_resp.status_code == 200, retry_resp.text
+	assert not any("DELETE" in sql.upper() for sql in ch_state.commands)
 	retry_data = retry_resp.json()["data"]
 	assert retry_data["status"] == "IDLE"
 	assert retry_data["active_olap_engine_id"] == "clickhouse"
@@ -484,7 +503,7 @@ def test_migration_failure_keeps_old_engine_and_supports_retry_and_cancel(
 def test_olap_manual_sync_in_queue_mode_returns_queued_without_blocking(
 	client_queue_mode, server_settings, monkeypatch
 ):
-	"""ISS-074 / INV-008: Queue-mode POST /api/v1/reports/sync dispatches via enqueue() and returns queued=True immediately."""
+	"""ISS-074 / INV-008 / INV-002: Queue-mode POST /api/v1/reports/sync enforces job_id 404 parity, marks PENDING, counts jobs_targeted, and short-circuits requires_sync=False."""
 	ch_state = _FakeClickHouseState()
 	_patch_fake_clickhouse(monkeypatch, ch_state)
 	monkeypatch.setattr(server_settings, "olap_engine", "clickhouse")
@@ -493,12 +512,17 @@ def test_olap_manual_sync_in_queue_mode_returns_queued_without_blocking(
 	from usfds_server import dependencies
 
 	project_id = uuid4()
+	other_project_id = uuid4()
 	job_id = uuid4()
+	other_job_id = uuid4()
 	with session_scope(dependencies._session_factory) as s:
 		admin = SqlUserRepository(s).get_by_username("admin")
 		assert admin is not None
 		SqliteProjectRepository(s).save(
 			Project(project_id=project_id, user_id=admin.user_id, project_name="Async OLAP Sync Proj")
+		)
+		SqliteProjectRepository(s).save(
+			Project(project_id=other_project_id, user_id=admin.user_id, project_name="Other OLAP Sync Proj")
 		)
 		rel = f"datasets/{project_id}/inferences/{job_id}/predictions.parquet"
 		_write_predictions_parquet(dependencies.get_storage(), rel)
@@ -514,11 +538,31 @@ def test_olap_manual_sync_in_queue_mode_returns_queued_without_blocking(
 				total_records=2,
 			)
 		)
+		SqliteDetectionJobRepository(s).save(
+			DetectionJob(
+				job_id=other_job_id,
+				project_id=other_project_id,
+				user_id=admin.user_id,
+				job_name="job-other",
+				output_path=f"datasets/{other_project_id}/inferences/{other_job_id}/predictions.parquet",
+				score_threshold=0.5,
+				status=DetectionJobStatus.COMPLETED,
+				total_records=2,
+			)
+		)
 
 	def _forbid_blocking(*_args, **_kwargs):
 		raise AssertionError("POST /api/v1/reports/sync in queue mode must not call enqueue_and_wait")
 
 	monkeypatch.setattr(client_queue_mode.job_queue, "enqueue_and_wait", _forbid_blocking)
+
+	# Cross-project or missing job_id returns 404 without enqueueing
+	r_missing = client_queue_mode.post(
+		"/api/v1/reports/sync",
+		json={"project_id": str(project_id), "mode": "incremental", "job_id": str(other_job_id)},
+	)
+	assert r_missing.status_code == 404
+	assert [j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_OLAP_SYNC] == []
 
 	resp = client_queue_mode.post(
 		"/api/v1/reports/sync",
@@ -527,9 +571,22 @@ def test_olap_manual_sync_in_queue_mode_returns_queued_without_blocking(
 	assert resp.status_code == 200, resp.text
 	data = resp.json()["data"]
 	assert data["queued"] is True
+	assert data["jobs_targeted"] == 1
 	assert data["engine_id"] == "clickhouse"
 	assert data.get("job_id")
 	olap_jobs = [j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_OLAP_SYNC]
 	assert len(olap_jobs) == 1
 	assert olap_jobs[0]["queue"] == QUEUE_ANALYTICS
 	assert olap_jobs[0]["state"] == "completed"
+
+	# requires_sync=False (duckdb) returns immediately with queued=False and does not enqueue
+	monkeypatch.setattr(server_settings, "olap_engine", "duckdb")
+	r_duck = client_queue_mode.post(
+		"/api/v1/reports/sync",
+		json={"project_id": str(project_id), "mode": "incremental"},
+	)
+	assert r_duck.status_code == 200, r_duck.text
+	duck_data = r_duck.json()["data"]
+	assert duck_data["requires_sync"] is False
+	assert duck_data["queued"] is False
+	assert len([j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_OLAP_SYNC]) == 1

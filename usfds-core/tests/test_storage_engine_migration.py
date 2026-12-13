@@ -472,3 +472,82 @@ def test_storage_engine_service_rejects_direct_active_engine_switch_and_enforces
 	assert cancelled.status == MaintenanceStatus.IDLE
 	assert cancelled.staged_config is None
 	assert config_svc.get_olap_settings().active_engine_id == "clickhouse"
+
+
+def test_storage_migration_cancel_from_migrating_rejects_syncing_retry_and_scrubs_dsn():
+	"""ISS-074 / INV-004 / INV-008: Cancel works from MIGRATING, retry rejects active SYNCING, and DSN secrets are scrubbed."""
+	from usfds_core.domain.schemas.storage_engine_config import sanitize_error_message
+
+	assert "SecretPW" not in sanitize_error_message("FATAL postgresql+psycopg://admin:SecretPW@pg:5432/db down")
+	assert "postgresql+psycopg://***@pg:5432/db" in sanitize_error_message(
+		"FATAL postgresql+psycopg://admin:SecretPW@pg:5432/db down"
+	)
+	assert "onlypw" not in sanitize_error_message("postgresql://:onlypw@pg:5432/db")
+
+	settings_repo = _MemSettingsRepo()
+	olap_repo = _MemOlapSyncRepo()
+	graph_repo = _MemGraphSyncRepo()
+	resolver = _StubRuntimeResolver()
+	cipher = _StubSecretCipher()
+	inspector = _StubWorkloadInspector()
+
+	proj = Project(project_id=uuid4(), user_id=uuid4(), project_name="Mig Guard", status=ProjectStatus.ACTIVE)
+	job = DetectionJob(
+		job_id=uuid4(),
+		project_id=proj.project_id,
+		job_name="j-mig",
+		output_path="datasets/p/j.parquet",
+		status=DetectionJobStatus.COMPLETED,
+	)
+	config_svc = StorageEngineConfigService(settings_repo=settings_repo, runtime_resolver=resolver, secret_cipher=cipher)
+	mig_svc = StorageMigrationService(
+		config_service=config_svc,
+		settings_repo=settings_repo,
+		runtime_resolver=resolver,
+		secret_cipher=cipher,
+		olap_sync_repo=olap_repo,
+		graph_sync_repo=graph_repo,
+		project_repo=_StubProjectRepo([proj]),
+		detection_job_repo=_StubDetectionJobRepo([job]),
+		workload_inspector=inspector,
+	)
+
+	mig_svc.start_migration(domain=StorageEngineDomain.OLAP, target_engine_id="clickhouse")
+	plan = mig_svc.evaluate_drain_and_plan()
+	assert plan.state.status == MaintenanceStatus.MIGRATING
+
+	# Simulate FAILED maintenance while another job is still SYNCING -> retry raises 409 conflict
+	mig_svc.fail_migration("partial failure postgresql://u:TopSecret@ch.internal/db")
+	st_failed = config_svc.get_maintenance_state()
+	assert "TopSecret" not in (st_failed.error_message or "")
+	olap_repo.upsert(
+		OlapSyncRecord(
+			project_id=proj.project_id,
+			engine_id="clickhouse",
+			detection_job_id=job.job_id,
+			status=OlapSyncStatus.SYNCING,
+		)
+	)
+	with pytest.raises(ResourceConflictError, match="SYNCING"):
+		mig_svc.retry_migration()
+
+	# Cancel from MIGRATING clears staged config and restores IDLE on old engine
+	olap_repo.upsert(
+		OlapSyncRecord(
+			project_id=proj.project_id,
+			engine_id="clickhouse",
+			detection_job_id=job.job_id,
+			status=OlapSyncStatus.PENDING,
+		)
+	)
+	settings_repo.upsert(
+		SystemSetting(
+			setting_key="system.maintenance",
+			category="system",
+			value=st_failed.model_copy(update={"status": MaintenanceStatus.MIGRATING}).model_dump(mode="json"),
+		)
+	)
+	recovered = mig_svc.cancel_migration()
+	assert recovered.status == MaintenanceStatus.IDLE
+	assert recovered.staged_config is None
+	assert config_svc.get_olap_settings().active_engine_id == "duckdb"

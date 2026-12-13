@@ -117,11 +117,26 @@ def test_storage_engine_config_rejects_secret_without_key_in_required_mode(db_se
 
 
 def test_storage_engine_ssrf_blocks_cloud_metadata_host(db_session):
-	"""ISS-074 / INV-004: Cloud metadata & loopback SSRF targets are rejected before opening network connections."""
+	"""ISS-074 / INV-004: Cloud metadata, CGNAT, and loopback SSRF targets are rejected even with partial blocked_cidrs_csv; env password fallback respects host changes."""
 	key = Fernet.generate_key().decode()
-	_settings_repo, resolver, config_svc = _make_services(db_session, encryption_key=key, allow_loopback=False)
+	cipher = build_secret_cipher(encryption_key=key, fallback_secret="test-jwt-secret", require_explicit_key=True)
+	resolver = StorageEngineRuntimeResolver(
+		secret_cipher=cipher,
+		file_storage=None,
+		auth_mode="required",
+		has_encryption_key=True,
+		allow_loopback=False,
+		blocked_cidrs_csv="169.254.0.0/16,fe80::/10,127.0.0.0/8",
+		clickhouse_host="env-ch.internal",
+		clickhouse_password="env-ch-password",
+	)
+	config_svc = StorageEngineConfigService(
+		settings_repo=SqlSystemSettingsRepository(db_session),
+		runtime_resolver=resolver,
+		secret_cipher=cipher,
+	)
 
-	for bad_host in ("169.254.169.254", "metadata.google.internal"):
+	for bad_host in ("169.254.169.254", "metadata.google.internal", "127.0.0.1", "localhost", "100.64.0.1", "fd00:ec2::254"):
 		with pytest.raises(ValueError):
 			config_svc.update_config(
 				StorageEngineDomain.OLAP,
@@ -140,6 +155,15 @@ def test_storage_engine_ssrf_blocks_cloud_metadata_host(db_session):
 			{"apache_age": {"use_primary_db": False}},
 			secret_updates={"db_url": "postgresql://u:p@169.254.169.254:5432/db"},
 		)
+
+	# Changing ClickHouse host via UI without new secret does not reuse .env password for the new host
+	config_svc.update_config(
+		StorageEngineDomain.OLAP,
+		{"clickhouse": {"host": "new-ch.internal", "port": 8123}},
+	)
+	resolved_ch = resolver.resolve_clickhouse_config(config_svc.get_olap_settings())
+	assert resolved_ch.password == ""
+	assert config_svc.get_admin_config_view()["olap"]["clickhouse"]["has_secret"] is False
 
 
 def test_stale_syncing_records_are_recovered_to_failed(db_session):

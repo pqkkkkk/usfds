@@ -6,6 +6,7 @@ from uuid import UUID
 from usfds_core.domain.entities.detection import DetectionJob
 from usfds_core.domain.entities.enums import GraphSyncStatus
 from usfds_core.domain.entities.graph_sync import GraphSyncRecord
+from usfds_core.domain.schemas.storage_engine_config import sanitize_error_message
 from usfds_core.repositories.base_graph_sync_repo import IGraphSyncRepository
 from usfds_core.services.investigation.graph_ports import (
 	GraphEngineUnavailableError,
@@ -238,7 +239,7 @@ class GraphSyncService:
 				nodes_synced=existing.nodes_synced if existing else 0,
 				edges_synced=existing.edges_synced if existing else 0,
 				source_fingerprint=existing.source_fingerprint if existing else None,
-				error_message=error_message[:2000],
+				error_message=sanitize_error_message(error_message),
 				attempt_count=existing.attempt_count if existing else 1,
 				synced_at=existing.synced_at if existing else None,
 				created_at=existing.created_at if existing else now,

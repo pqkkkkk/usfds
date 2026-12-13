@@ -30,6 +30,7 @@ from usfds_core.domain.schemas.storage_engine_config import (
 	OlapStorageSettings,
 	StorageEngineDomain,
 	mask_db_url,
+	sanitize_error_message,
 )
 from usfds_core.repositories.base_detection_job_repo import IDetectionJobRepository
 from usfds_core.repositories.base_graph_sync_repo import IGraphSyncRepository
@@ -101,8 +102,12 @@ class StorageEngineConfigService:
 		merged = _deep_merge(env_defaults.model_dump(), row.value)
 		return GraphStorageSettings.model_validate(merged)
 
-	def get_maintenance_state(self) -> MaintenanceState:
-		row = self.settings_repo.get(MAINTENANCE_SETTINGS_KEY)
+	def get_maintenance_state(self, *, for_update: bool = False) -> MaintenanceState:
+		row = (
+			self.settings_repo.get_for_update(MAINTENANCE_SETTINGS_KEY)
+			if for_update
+			else self.settings_repo.get(MAINTENANCE_SETTINGS_KEY)
+		)
 		if row is None or not isinstance(row.value, dict):
 			return MaintenanceState()
 		return MaintenanceState.model_validate(row.value)
@@ -496,7 +501,7 @@ class StorageEngineConfigService:
 			elif check_availability or not eng.requires_sync:
 				avail, reason = eng.is_available()
 			else:
-				avail, reason = (True, None) if (eng.engine_id == "clickhouse" and bool(olap.clickhouse.host)) else (False, "Chưa kiểm tra kết nối")
+				avail, reason = (False, "Chưa kiểm tra kết nối")
 			olap_engine_list.append(
 				{
 					"engine_id": eng.engine_id,
@@ -514,7 +519,7 @@ class StorageEngineConfigService:
 			elif check_availability or not eng.requires_sync:
 				avail, reason = eng.is_available()
 			else:
-				avail, reason = (True, None) if (eng.engine_id == "apache_age" and (graph.apache_age.use_primary_db or bool(graph.apache_age.encrypted_secret))) else (False, "Chưa kiểm tra kết nối")
+				avail, reason = (False, "Chưa kiểm tra kết nối")
 			graph_engine_list.append(
 				{
 					"engine_id": eng.engine_id,
@@ -531,6 +536,11 @@ class StorageEngineConfigService:
 		age_masked_url = graph.apache_age.masked_db_url or (
 			None if graph.apache_age.use_primary_db else self.runtime_resolver.get_masked_env_age_url()
 		)
+		env_olap_defaults = self.runtime_resolver.get_olap_env_defaults()
+		ch_has_secret = bool(olap.clickhouse.encrypted_secret) or (
+			olap.clickhouse.host == env_olap_defaults.clickhouse.host
+			and self.runtime_resolver.has_env_clickhouse_secret()
+		)
 
 		return {
 			"olap": {
@@ -544,7 +554,7 @@ class StorageEngineConfigService:
 					"username": olap.clickhouse.username,
 					"database": olap.clickhouse.database,
 					"secure": olap.clickhouse.secure,
-					"has_secret": bool(olap.clickhouse.encrypted_secret) or self.runtime_resolver.has_env_clickhouse_secret(),
+					"has_secret": ch_has_secret,
 				},
 				"engines": olap_engine_list,
 				"sync_overview": self._build_olap_sync_overview(olap_engines, project_repo, detection_job_repo, olap_sync_repo),
@@ -688,7 +698,7 @@ class StorageMigrationService:
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MaintenanceState:
-		current_state = self.config_service.get_maintenance_state()
+		current_state = self.config_service.get_maintenance_state(for_update=True)
 		if current_state.status != MaintenanceStatus.IDLE:
 			raise ResourceConflictError(
 				f"Hệ thống đang ở trạng thái bảo trì '{current_state.status.value}', không thể bắt đầu chuyển đổi mới."
@@ -721,6 +731,7 @@ class StorageMigrationService:
 			target_engine_id=clean_target,
 			sync_mode=norm_mode,
 			include_archived=bool(include_archived),
+			purge_completed=(norm_mode != "full_rebuild"),
 			staged_config=staged_dict,
 			target_job_refs=[],
 			reason=reason or f"Chuyển đổi {domain.value} từ {source_id} sang {clean_target}",
@@ -744,7 +755,7 @@ class StorageMigrationService:
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MigrationDispatchPlan:
-		state = self.config_service.get_maintenance_state()
+		state = self.config_service.get_maintenance_state(for_update=True)
 		if state.status != MaintenanceStatus.DRAINING:
 			return MigrationDispatchPlan(action="NOOP", state=state)
 
@@ -764,6 +775,7 @@ class StorageMigrationService:
 		if not target_engine.requires_sync:
 			self._promote_staged_config(state, updated_by_user_id=updated_by_user_id, actor_username=actor_username)
 			state.status = MaintenanceStatus.IDLE
+			state.purge_completed = False
 			state.staged_config = None
 			state.target_job_refs = []
 			state.drain_completed_at = now
@@ -811,6 +823,7 @@ class StorageMigrationService:
 		if not target_jobs:
 			self._promote_staged_config(state, updated_by_user_id=updated_by_user_id, actor_username=actor_username)
 			state.status = MaintenanceStatus.IDLE
+			state.purge_completed = False
 			state.staged_config = None
 			state.target_job_refs = []
 			state.drain_completed_at = now
@@ -829,6 +842,7 @@ class StorageMigrationService:
 
 		self._mark_target_jobs_pending(state.domain, state.target_engine_id, target_jobs)
 		state.status = MaintenanceStatus.MIGRATING
+		state.purge_completed = (state.sync_mode != "full_rebuild")
 		state.drain_completed_at = now
 		state.target_job_refs = [{"project_id": str(pid), "job_id": str(jid)} for pid, jid, _ in target_jobs]
 		state.progress = MigrationProgressSummary(
@@ -844,6 +858,21 @@ class StorageMigrationService:
 			action="DISPATCH",
 			state=saved,
 			jobs=[(pid, jid) for pid, jid, _ in target_jobs],
+		)
+
+	def mark_purge_completed(
+		self,
+		*,
+		updated_by_user_id: Optional[UUID] = None,
+		actor_username: Optional[str] = None,
+	) -> MaintenanceState:
+		"""Record that target project purge finished cleanly during full_rebuild."""
+		state = self.config_service.get_maintenance_state(for_update=True)
+		state.purge_completed = True
+		return self.config_service.save_maintenance_state(
+			state,
+			updated_by_user_id=updated_by_user_id,
+			actor_username=actor_username,
 		)
 
 	def reset_target_jobs_pending(self, project_ids: Optional[List[UUID]] = None) -> None:
@@ -867,7 +896,7 @@ class StorageMigrationService:
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MaintenanceState:
-		state = self.config_service.get_maintenance_state()
+		state = self.config_service.get_maintenance_state(for_update=True)
 		if state.status != MaintenanceStatus.MIGRATING or state.domain is None or not state.target_engine_id:
 			return state
 
@@ -915,7 +944,7 @@ class StorageMigrationService:
 			elif st == failed_val:
 				failed += 1
 				if first_error is None and getattr(rec, "error_message", None):
-					first_error = str(rec.error_message)
+					first_error = sanitize_error_message(str(rec.error_message))
 			else:
 				pending += 1
 
@@ -932,6 +961,7 @@ class StorageMigrationService:
 			if failed == 0:
 				self._promote_staged_config(state, updated_by_user_id=updated_by_user_id, actor_username=actor_username)
 				state.status = MaintenanceStatus.IDLE
+				state.purge_completed = False
 				state.staged_config = None
 				state.completed_at = now
 				state.error_message = None
@@ -951,7 +981,7 @@ class StorageMigrationService:
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MigrationDispatchPlan:
-		state = self.config_service.get_maintenance_state()
+		state = self.config_service.get_maintenance_state(for_update=True)
 		if state.status != MaintenanceStatus.FAILED:
 			raise ResourceConflictError(
 				f"Chỉ có thể thử lại khi quá trình chuyển đổi đang ở trạng thái FAILED (hiện tại: {state.status.value})."
@@ -963,24 +993,36 @@ class StorageMigrationService:
 			recs = self.olap_sync_repo.list_by_engine(state.target_engine_id)
 			by_key = {(str(r.project_id), str(r.detection_job_id)): r for r in recs}
 			synced_val = OlapSyncStatus.SYNCED.value
+			syncing_val = OlapSyncStatus.SYNCING.value
 		else:
 			grecs = self.graph_sync_repo.list_by_engine(state.target_engine_id)
 			by_key = {(str(r.project_id), str(r.detection_job_id)): r for r in grecs}
 			synced_val = GraphSyncStatus.SYNCED.value
+			syncing_val = GraphSyncStatus.SYNCING.value
 
+		syncing_count = 0
 		failed_pairs: List[Tuple[UUID, UUID, str]] = []
 		for ref in state.target_job_refs:
 			pid_s, jid_s = ref["project_id"], ref["job_id"]
 			rec = by_key.get((pid_s, jid_s))
-			if rec is None or _safe_str(rec.status) != synced_val:
+			st = _safe_str(rec.status) if rec is not None else None
+			if st == syncing_val:
+				syncing_count += 1
+			elif st != synced_val:
 				job = self.detection_job_repo.get_by_id(UUID(jid_s))
 				fp = str(job.output_path or "") if job else ""
 				failed_pairs.append((UUID(pid_s), UUID(jid_s), fp))
+
+		if syncing_count > 0:
+			raise ResourceConflictError(
+				f"Còn {syncing_count} tác vụ đang đồng bộ (SYNCING), vui lòng đợi hoàn tất hoặc quá hạn trước khi thử lại."
+			)
 
 		if not failed_pairs:
 			self._promote_staged_config(state, updated_by_user_id=updated_by_user_id, actor_username=actor_username)
 			now = datetime.now(timezone.utc)
 			state.status = MaintenanceStatus.IDLE
+			state.purge_completed = False
 			state.staged_config = None
 			state.completed_at = now
 			state.error_message = None
@@ -1005,13 +1047,18 @@ class StorageMigrationService:
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MaintenanceState:
-		state = self.config_service.get_maintenance_state()
-		if state.status not in (MaintenanceStatus.DRAINING, MaintenanceStatus.FAILED):
+		state = self.config_service.get_maintenance_state(for_update=True)
+		if state.status not in (
+			MaintenanceStatus.DRAINING,
+			MaintenanceStatus.MIGRATING,
+			MaintenanceStatus.FAILED,
+		):
 			raise ResourceConflictError(
-				f"Chỉ có thể hủy bảo trì khi đang ở trạng thái DRAINING hoặc FAILED (hiện tại: {state.status.value})."
+				f"Chỉ có thể hủy bảo trì khi đang ở trạng thái DRAINING, MIGRATING hoặc FAILED (hiện tại: {state.status.value})."
 			)
 		now = datetime.now(timezone.utc)
 		state.status = MaintenanceStatus.IDLE
+		state.purge_completed = False
 		state.staged_config = None
 		state.target_job_refs = []
 		state.error_message = None
@@ -1029,11 +1076,11 @@ class StorageMigrationService:
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MaintenanceState:
-		state = self.config_service.get_maintenance_state()
+		state = self.config_service.get_maintenance_state(for_update=True)
 		if state.status == MaintenanceStatus.IDLE:
 			return state
 		state.status = MaintenanceStatus.FAILED
-		state.error_message = str(error_message or "Chuyển đổi động cơ lưu trữ thất bại.")[:2000]
+		state.error_message = sanitize_error_message(error_message or "Chuyển đổi động cơ lưu trữ thất bại.")
 		return self.config_service.save_maintenance_state(
 			state,
 			updated_by_user_id=updated_by_user_id,

@@ -4,13 +4,14 @@ from typing import Any, Literal, Optional
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy.orm import Session
 
 from usfds_core.domain.entities.auth import ActorContext
 from usfds_core.domain.entities.custom_report import CustomReport
 from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.services.auth.authz_service import AuthzService
 from usfds_core.services.insight_report.custom_report.spec import validate_spec
-from usfds_core.services.insight_report.olap_ports import AnalyticEngineUnavailableError
+from usfds_core.services.insight_report.olap_ports import AnalyticEngineUnavailableError, OlapSyncResult
 from usfds_core.services.insight_report.olap_sync_service import OlapSyncService
 from usfds_core.services.insight_report.service import InsightReportService
 from usfds_core.storage.base_storage import IFileStorage
@@ -19,6 +20,7 @@ from usfds_server.config import settings
 from usfds_server.dependencies import (
 	get_actor_context,
 	get_authz_service,
+	get_db,
 	get_insight_report_service,
 	get_job_queue,
 	get_olap_sync_service,
@@ -134,11 +136,44 @@ def sync_olap_engine(
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 	sync_service: OlapSyncService = Depends(get_olap_sync_service),
+	db: Session = Depends(get_db),
 ) -> ApiResponse[dict[str, Any]]:
 	authz.require_project_permission(actor, "report:create", payload.project_id, action="create")
 	try:
-		sync_service.validate_sync_preconditions(payload.project_id, mode=payload.mode)
 		if settings.dispatch_backend == "queue":
+			requires_sync, target_jobs = sync_service.prepare_queue_sync(
+				payload.project_id,
+				mode=payload.mode,
+				job_id=payload.job_id,
+			)
+			if not requires_sync:
+				return ApiResponse.ok(
+					data=OlapSyncResult(
+						project_id=str(payload.project_id),
+						engine_id=sync_service.analytic_engine.engine_id,
+						mode=payload.mode,
+						requires_sync=False,
+					).to_dict(),
+					message="Động cơ OLAP hiện tại không cần đồng bộ thủ công",
+				)
+			if payload.mode == "incremental" and not target_jobs:
+				return ApiResponse.ok(
+					data={
+						"project_id": str(payload.project_id),
+						"engine_id": sync_service.analytic_engine.engine_id,
+						"mode": payload.mode,
+						"requires_sync": True,
+						"queued": False,
+						"job_id": None,
+						"jobs_targeted": 0,
+						"jobs_synced": 0,
+						"jobs_failed": 0,
+						"records_synced": 0,
+						"errors": [],
+					},
+					message="Tất cả phiên phát hiện đã được đồng bộ OLAP",
+				)
+			db.commit()
 			job_id_str = f"olap-sync-{uuid4()}"
 			get_job_queue().enqueue(
 				QUEUE_ANALYTICS,
@@ -156,10 +191,10 @@ def sync_olap_engine(
 				"project_id": str(payload.project_id),
 				"engine_id": sync_service.analytic_engine.engine_id,
 				"mode": payload.mode,
-				"requires_sync": sync_service.analytic_engine.requires_sync,
+				"requires_sync": True,
 				"queued": True,
 				"job_id": job_id_str,
-				"jobs_targeted": 0,
+				"jobs_targeted": len(target_jobs),
 				"jobs_synced": 0,
 				"jobs_failed": 0,
 				"records_synced": 0,
