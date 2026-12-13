@@ -10,6 +10,7 @@ import pandas as pd
 
 from usfds_core.domain.entities.feature import Feature
 from usfds_core.services.features.code_validator import validate_feature_code
+from usfds_core.services.sandbox_env import build_sanitized_subprocess_env
 
 
 class FeatureExecutionError(RuntimeError):
@@ -190,6 +191,7 @@ class BatchedFeatureScriptRunner:
 					capture_output=True,
 					text=True,
 					timeout=self.timeout_seconds,
+					env=build_sanitized_subprocess_env(),
 					check=False,
 				)
 			except subprocess.TimeoutExpired as exc:

@@ -28,9 +28,11 @@ from usfds_core.domain.schemas.system_metadata import (
 from usfds_core.services.inference.scoring_service import ModelScorer
 from usfds_core.services.inference.workspace import InferenceWorkspace
 from usfds_core.services.rule_engine.executor import JsonLogicEvaluator, RuleExecutor, _to_json_primitive
+from usfds_core.services.sandbox_env import build_sanitized_subprocess_env
 from usfds_core.services.training.models.deep.frame_models import FRAME_MODEL_ARTIFACT_FORMAT, validate_probabilities
 from usfds_core.services.training.plugins.register import extract_zip_bytes_to_directory
 from usfds_core.services.training.plugins.runner_template import write_runner_script
+from usfds_core.services.warehouse.project_warehouse import ProjectWarehouse
 from usfds_core.storage.base_storage import IFileStorage
 
 logger = logging.getLogger(__name__)
@@ -333,7 +335,14 @@ def execute_plugin_bundle_inference(
     ]
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_seconds, check=False)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            env=build_sanitized_subprocess_env(),
+            check=False,
+        )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"Plugin inference timed out after {timeout_seconds}s.") from exc
     if proc.returncode != 0:
@@ -840,6 +849,45 @@ class BatchInferenceExecutor:
                 output_bytes = pf.read()
             self.file_storage.save_bytes(payload.output_storage_path, output_bytes)
 
+            warehouse_facts_written = False
+            warehouse_fact_path = payload.warehouse_fact_path
+            if warehouse_fact_path:
+                try:
+                    from datetime import datetime, timezone
+                    from usfds_core.domain.entities.detection import DetectionJob
+                    from usfds_core.domain.entities.enums import DetectionJobStatus
+
+                    created_dt = (
+                        datetime.fromisoformat(payload.job_created_at)
+                        if payload.job_created_at
+                        else datetime.now(timezone.utc)
+                    )
+                    merged_summary = dict(summary_metrics)
+                    if payload.label_value_mapping:
+                        merged_summary["label_value_mapping"] = dict(payload.label_value_mapping)
+                    wh_job = DetectionJob(
+                        job_id=payload.job_id,
+                        project_id=payload.project_id,
+                        deployment_id=payload.deployment_id,
+                        model_version_id=payload.model_version_id,
+                        job_name=payload.job_name,
+                        input_path=payload.input_path,
+                        output_path=payload.output_storage_path,
+                        score_threshold=threshold,
+                        status=DetectionJobStatus.COMPLETED,
+                        summary_metrics=merged_summary,
+                        created_at=created_dt,
+                    )
+                    written_key = ProjectWarehouse(self.file_storage).write_job_facts_from_local_path(
+                        workspace.output_predictions_path,
+                        warehouse_fact_path,
+                        wh_job,
+                    )
+                    warehouse_facts_written = bool(written_key)
+                except Exception as wh_err:
+                    logger.warning(f"Warehouse facts write failed in Phase 2 for job {payload.job_id}: {wh_err}")
+                    warehouse_facts_written = False
+
             total_records = len(result_df)
             fraud_records = int(summary_metrics["flagged_count"])
             fraud_rate = float(fraud_records / total_records) if total_records > 0 else 0.0
@@ -854,6 +902,8 @@ class BatchInferenceExecutor:
                 fraud_rate=round(fraud_rate, 4),
                 duration_seconds=duration,
                 summary_metrics=summary_metrics,
+                warehouse_facts_written=warehouse_facts_written,
+                warehouse_fact_path=warehouse_fact_path if warehouse_facts_written else None,
             )
 
         except Exception as ex:

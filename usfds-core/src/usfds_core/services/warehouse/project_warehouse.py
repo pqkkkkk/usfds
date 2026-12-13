@@ -127,29 +127,42 @@ class ProjectWarehouse:
 	def fact_key(job: DetectionJob) -> str:
 		return f"warehouse/{job.project_id}/fact_transactions/job_{job.job_id}.parquet"
 
-	def write_job_facts(self, job: DetectionJob) -> Optional[str]:
-		"""Normalize the job's `predictions.parquet` into its fact file. Returns the key, or None if unreadable."""
-		if not _is_completed(job) or not self.file_storage.exists(job.output_path):
-			return None
-		key = self.fact_key(job)
+	def write_job_facts_from_local_path(
+		self,
+		local_predictions_path: Path,
+		fact_key: str,
+		job: DetectionJob,
+	) -> Optional[str]:
+		"""Normalize a local `predictions.parquet` into `fact_key` via bounded DuckDB and upload it."""
 		conn = create_bounded_duckdb_connection()
 		try:
 			conn.execute(f"CREATE TABLE facts_out ({FACT_COLUMNS_DDL})")
-			with self.file_storage.open_local_path(job.output_path) as source_path:
-				reader = conn.cursor()  # streams the source while `conn` receives the inserts
-				result = reader.execute("SELECT * FROM read_parquet(?)", [str(source_path)])
-				columns = [d[0] for d in result.description]
-				self._copy_normalized(conn, result, columns, job)
+			reader = conn.cursor()  # streams the source while `conn` receives the inserts
+			result = reader.execute("SELECT * FROM read_parquet(?)", [str(local_predictions_path)])
+			columns = [d[0] for d in result.description]
+			self._copy_normalized(conn, result, columns, job)
 			with tempfile.TemporaryDirectory() as tmp_dir:
 				tmp_file = Path(tmp_dir) / "fact.parquet"
 				conn.execute(f"COPY facts_out TO '{tmp_file.as_posix()}' (FORMAT PARQUET)")
-				self.file_storage.upload_file(tmp_file, key)
-			return key
+				self.file_storage.upload_file(tmp_file, fact_key)
+			return fact_key
 		except Exception as exc:
 			logger.warning(f"Could not write warehouse facts for job {job.job_id}: {exc}")
 			return None
 		finally:
 			conn.close()
+
+	def write_job_facts(self, job: DetectionJob) -> Optional[str]:
+		"""Normalize the job's `predictions.parquet` into its fact file. Returns the key, or None if unreadable."""
+		if not _is_completed(job) or not self.file_storage.exists(job.output_path):
+			return None
+		key = self.fact_key(job)
+		try:
+			with self.file_storage.open_local_path(job.output_path) as source_path:
+				return self.write_job_facts_from_local_path(source_path, key, job)
+		except Exception as exc:
+			logger.warning(f"Could not write warehouse facts for job {job.job_id}: {exc}")
+			return None
 
 	def sync_missing_jobs(self, jobs: Sequence[DetectionJob]) -> int:
 		"""Write the fact file of every COMPLETED job that has none (legacy jobs, or a failed write). Returns count written."""

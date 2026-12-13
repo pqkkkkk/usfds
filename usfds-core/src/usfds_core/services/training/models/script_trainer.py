@@ -8,6 +8,7 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
+from usfds_core.services.sandbox_env import build_sanitized_subprocess_env
 from usfds_core.services.training.models.base_trainer import BaseTrainer
 from usfds_core.services.training.plugins.register import extract_zip_bytes_to_directory
 from usfds_core.services.training.plugins.runner_template import write_runner_script
@@ -184,6 +185,7 @@ class ScriptPluginTrainer(BaseTrainer):
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
+                env=build_sanitized_subprocess_env(),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:

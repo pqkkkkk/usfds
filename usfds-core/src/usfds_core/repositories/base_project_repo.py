@@ -19,6 +19,10 @@ class IProjectRepository(ABC):
         """Retrieve a Project entity by its ID."""
         pass
 
+    def get_by_id_for_update(self, project_id: UUID) -> Optional[Project]:
+        """Retrieve a Project entity with a row-level lock when supported by the backend."""
+        return self.get_by_id(project_id)
+
     @abstractmethod
     def get_by_name(self, user_id: UUID, project_name: str) -> Optional[Project]:
         """Retrieve a Project entity by its name within a user's scope."""

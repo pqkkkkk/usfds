@@ -1,8 +1,9 @@
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import io
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
-from uuid import UUID
+from uuid import UUID, uuid4
 import pandas as pd
 
 from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
@@ -15,9 +16,17 @@ from usfds_core.domain.entities.enums import (
     PipelineStage,
     ProjectStatus,
     TrainingReadiness,
+    ValidationStatus,
 )
 from usfds_core.domain.entities.feature import DatasetArtifactFeatureLink, Feature
 from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.domain.schemas.compute_payloads import (
+    DataIngestionResult,
+    FeatureEngineeringPayload,
+    FeatureEngineeringResult,
+    SchemaMappingPayload,
+    SchemaMappingResult,
+)
 from usfds_core.domain.schemas.preprocessing_config import (
     DataMappingConfig,
     FeatureEngineeringConfig,
@@ -31,16 +40,29 @@ from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_system_metadata_repo import ISystemColumnMetadataRepository
 from usfds_core.repositories.base_training_run_repo import ITrainingRunRepository
 from usfds_core.services.data_management.export import DatasetExportService
-from usfds_core.services.data_management.ingestion import DatasetIngestionService
+from usfds_core.services.data_management.ingestion import (
+    DatasetIngestionService,
+    PreparedDatasetImport,
+)
 from usfds_core.services.data_management.lineage import DataLineageService, LineageGraph
 from usfds_core.services.data_management.mapping import DataMappingService
 from usfds_core.services.data_management.profiling import DataProfilingService
 from usfds_core.services.data_management.validation import DataQualityValidationService
+from usfds_core.services.preprocessing.executor import FeatureEngineeringExecutor
 from usfds_core.services.preprocessing.feature_engineering_service import (
     FeatureEngineeringExecutionService,
 )
 from usfds_core.services.project_management.project_service import ProjectManagementService
 from usfds_core.storage.base_storage import IFileStorage
+
+
+@dataclass
+class PreparedFeatureEngineeringPlan:
+    """Phase 1 plan produced inside a short OLTP session for FeatureEngineeringExecutor."""
+
+    dataset_id: UUID
+    payload: FeatureEngineeringPayload
+    resolved_set_ids: List[UUID]
 
 
 class DatasetInUseError(ResourceConflictError):
@@ -248,6 +270,45 @@ class DataManagementService:
         return self.dataset_repo.save(dataset)
 
 
+    def prepare_import_dataset(
+        self,
+        file_path: Union[str, Path],
+        dataset_name: Optional[str] = None,
+        display_name: Optional[str] = None,
+        description: Optional[str] = None,
+        project_id: Optional[UUID] = None,
+        user_id: Optional[UUID] = None,
+        contains_pii: bool = False,
+        data_classification: Optional[DataClassification] = None,
+        user_name: str = "system",
+    ) -> PreparedDatasetImport:
+        """Phase 1 of RAW dataset import (short OLTP validation & pre-planned IDs/paths)."""
+        return self.ingestion_service.prepare_import(
+            file_path=file_path,
+            dataset_name=dataset_name,
+            display_name=display_name,
+            description=description,
+            project_id=project_id,
+            user_id=user_id,
+            contains_pii=contains_pii,
+            data_classification=data_classification,
+            user_name=user_name,
+        )
+
+    def finalize_import_dataset(
+        self,
+        prepared: PreparedDatasetImport,
+        result: DataIngestionResult,
+        *,
+        cleanup_staging: bool = True,
+    ) -> Tuple[Dataset, DatasetArtifact]:
+        """Phase 3 of RAW dataset import (lock-safe schema commit & Dataset/Artifact persistence)."""
+        return self.ingestion_service.finalize_import(
+            prepared=prepared,
+            result=result,
+            cleanup_staging=cleanup_staging,
+        )
+
     def import_dataset(
         self,
         file_path: Union[str, Path],
@@ -276,6 +337,41 @@ class DataManagementService:
             user_name=user_name,
         )
 
+    def prepare_map_schema(
+        self,
+        dataset_id: UUID,
+        mapping_config: DataMappingConfig,
+        user_name: str = "system",
+    ) -> SchemaMappingPayload:
+        """Phase 1 of schema mapping (short OLTP validation & pre-planned MAPPED artifact ID/path)."""
+        dataset = self.dataset_repo.get_by_id(dataset_id)
+        if not dataset:
+            raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
+        self._require_writable_project(dataset.project_id)
+        self._require_active_dataset(dataset)
+        ds_purpose = (
+            dataset.dataset_purpose.value
+            if hasattr(dataset.dataset_purpose, "value")
+            else str(dataset.dataset_purpose or DatasetPurpose.TRAINING.value)
+        )
+        if ds_purpose == DatasetPurpose.INFERENCE.value:
+            self._require_training_ready(dataset)
+
+        artifacts = self.artifact_repo.list_by_dataset(dataset_id)
+        raw_art = next((a for a in artifacts if a.pipeline_stage == PipelineStage.RAW), None)
+        if not raw_art:
+            raise ValueError(f"Không tìm thấy bản ghi RAW artifact cho dataset '{dataset_id}'. Vui lòng import trước.")
+
+        return self.mapping_service.prepare_mapping(
+            dataset_id=dataset_id,
+            parent_artifact=raw_art,
+            mapping_config=mapping_config,
+            user_name=user_name,
+        )
+
+    def finalize_map_schema(self, result: SchemaMappingResult) -> DatasetArtifact:
+        """Phase 3 of schema mapping (short OLTP persistence of MAPPED artifact)."""
+        return self.mapping_service.finalize_mapping(result)
 
     def map_schema(
         self,
@@ -302,21 +398,20 @@ class DataManagementService:
         if not raw_art:
             raise ValueError(f"Không tìm thấy bản ghi RAW artifact cho dataset '{dataset_id}'. Vui lòng import trước.")
 
-        mapped_art = self.mapping_service.map_dataset(
+        return self.mapping_service.map_dataset(
             dataset_id=dataset_id,
             parent_artifact=raw_art,
             mapping_config=mapping_config,
             user_name=user_name,
         )
-        return mapped_art
 
-    def execute_feature_engineering(
+    def prepare_feature_engineering(
         self,
         dataset_id: UUID,
         config: FeatureEngineeringConfig,
         user_name: str = "system",
-    ) -> DatasetArtifact:
-        """Executes feature engineering on a MAPPED dataset."""
+    ) -> PreparedFeatureEngineeringPlan:
+        """Phase 1 of feature engineering (validate dataset, resolve feature DAG, pre-plan artifact ID)."""
         dataset = self.dataset_repo.get_by_id(dataset_id)
         if not dataset:
             raise ValueError(f"Dataset '{dataset_id}' không tồn tại.")
@@ -324,7 +419,8 @@ class DataManagementService:
         self._require_active_dataset(dataset)
         self._require_training_ready(dataset)
 
-        requested_mapped_id = config.mapped_artifact_id or config.parent_artifact_id
+        effective_config = config.model_copy(deep=True)
+        requested_mapped_id = effective_config.mapped_artifact_id or effective_config.parent_artifact_id
         mapped_art: Optional[DatasetArtifact] = None
         if requested_mapped_id:
             try:
@@ -360,12 +456,14 @@ class DataManagementService:
             raise ValueError("Kỹ thuật đặc trưng yêu cầu dataset đã hoàn tất bước Ánh xạ (MAPPED).")
 
         resolved_set_ids: List[UUID] = []
-        if not config.feature_definitions and (config.feature_set_ids or config.feature_ids):
+        if not effective_config.feature_definitions and (
+            effective_config.feature_set_ids or effective_config.feature_ids
+        ):
             if self.feature_repo is None or self.feature_set_repo is None:
                 raise RuntimeError("Thiếu FeatureRepository hoặc FeatureSetRepository để giải mã Kho đặc trưng.")
             from usfds_core.services.features.compiler import DAGResolver
 
-            for raw_sid in (config.feature_set_ids or []):
+            for raw_sid in (effective_config.feature_set_ids or []):
                 sid = UUID(str(raw_sid))
                 if sid not in resolved_set_ids:
                     resolved_set_ids.append(sid)
@@ -386,7 +484,7 @@ class DataManagementService:
                             origin_by_fid[fid] = fs.feature_set_id
                             selected_fids.append(fid)
 
-            for raw_fid in (config.feature_ids or []):
+            for raw_fid in (effective_config.feature_ids or []):
                 fid = UUID(str(raw_fid))
                 if fid not in origin_by_fid:
                     origin_by_fid[fid] = None
@@ -421,18 +519,62 @@ class DataManagementService:
                     if src_sid is not None:
                         d["source_feature_set_id"] = str(src_sid)
                     def_dicts.append(d)
-                config.feature_definitions = def_dicts
+                effective_config.feature_definitions = def_dicts
 
-        fe_artifact = self.fe_service.execute(
-            parent_artifact=mapped_art,
-            config=config,
+        parent_val_status = (
+            mapped_art.validation_status.value
+            if hasattr(mapped_art.validation_status, "value")
+            else str(mapped_art.validation_status)
+        )
+        planned_artifact_id = uuid4()
+        payload = FeatureEngineeringPayload(
+            dataset_id=dataset_id,
+            parent_artifact_id=mapped_art.artifact_id,
+            artifact_id=planned_artifact_id,
+            parent_storage_path=mapped_art.storage_path,
+            parent_output_paths=dict(mapped_art.output_paths or {}),
+            parent_validation_status=parent_val_status,
+            parent_validation_report=dict(mapped_art.validation_report or {}),
+            config=effective_config,
             user_name=user_name,
         )
-        fe_artifact.created_by = user_name
+        return PreparedFeatureEngineeringPlan(
+            dataset_id=dataset_id,
+            payload=payload,
+            resolved_set_ids=resolved_set_ids,
+        )
+
+    def finalize_feature_engineering(
+        self,
+        plan: PreparedFeatureEngineeringPlan,
+        result: FeatureEngineeringResult,
+    ) -> DatasetArtifact:
+        """Phase 3 of feature engineering (persist FEATURE_ENGINEERED artifact & feature lineage links)."""
+        try:
+            validation_status = ValidationStatus(result.validation_status)
+        except ValueError:
+            validation_status = ValidationStatus.PASSED
+
+        fe_artifact = DatasetArtifact(
+            artifact_id=result.artifact_id,
+            dataset_id=result.dataset_id,
+            parent_artifact_id=result.parent_artifact_id,
+            pipeline_stage=PipelineStage.FEATURE_ENGINEERED,
+            change_type="FEATURE_ENGINEERING",
+            storage_path=result.storage_path,
+            output_paths=dict(result.output_paths),
+            checksum_sha256=result.checksum_sha256,
+            schema_snapshot=dict(result.schema_snapshot),
+            row_count=result.row_count,
+            column_count=result.column_count,
+            validation_status=validation_status,
+            validation_report=dict(result.validation_report),
+            created_by=result.created_by,
+        )
         self.artifact_repo.save(fe_artifact)
 
-        if self.feature_set_repo is not None and resolved_set_ids:
-            self.feature_set_repo.record_artifact_feature_sets(fe_artifact.artifact_id, resolved_set_ids)
+        if self.feature_set_repo is not None and plan.resolved_set_ids:
+            self.feature_set_repo.record_artifact_feature_sets(fe_artifact.artifact_id, plan.resolved_set_ids)
 
         if self.feature_repo is not None and isinstance(fe_artifact.validation_report, dict):
             mat = fe_artifact.validation_report.get("materialized_features") or []
@@ -457,6 +599,21 @@ class DataManagementService:
                 self.feature_repo.record_artifact_features(fe_artifact.artifact_id, links)
 
         return fe_artifact
+
+    def execute_feature_engineering(
+        self,
+        dataset_id: UUID,
+        config: FeatureEngineeringConfig,
+        user_name: str = "system",
+    ) -> DatasetArtifact:
+        """Executes feature engineering on a MAPPED dataset."""
+        plan = self.prepare_feature_engineering(
+            dataset_id=dataset_id,
+            config=config,
+            user_name=user_name,
+        )
+        result = FeatureEngineeringExecutor(file_storage=self.file_storage).execute(plan.payload)
+        return self.finalize_feature_engineering(plan, result)
 
 
     def get_lineage(self, dataset_id: UUID) -> LineageGraph:
@@ -526,4 +683,4 @@ class DataManagementService:
         )
 
 
-__all__ = ["DataManagementService"]
+__all__ = ["DataManagementService", "PreparedFeatureEngineeringPlan"]

@@ -2,6 +2,14 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-12-13 — ISS-076: Worker Compute–OLTP Isolation, 9 Pure Compute Executors & 3-Phase DB Hygiene
+Plan: `.plan/worker_compute_oltp_isolation.md` · Board: `.plan/BOARD.md`
+
+- Core (`usfds-core/{domain/schemas/compute_payloads,domain/schemas/inference_payload,services/sandbox_env,services/data_management/{executor,ingestion,mapping,service,source_ingestion_service},services/preprocessing/executor,services/training/{plugins/executor,plugins/register,training_service},services/rule_engine/executor,services/inference/{executor,inference_service},services/warehouse/project_warehouse,services/insight_report/service,services/project_management/schema_validator,repositories/base_project_repo}.py`): extracted pure DB-free compute executors (`DataIngestionExecutor`, `SchemaMappingExecutor`, `FeatureEngineeringExecutor`, `PluginDryRunExecutor`, `RuleExecutor.backtest_from_storage`) with pre-planned IDs/output paths and `PresignedUrlStorage` compatibility (`P-03`, `INV-005`); moved `ProjectWarehouse.write_job_facts_from_local_path` into Phase 2 of `BatchInferenceExecutor` (`C5`); separated `InsightReportService.prepare_query_context` / `prepare_sar_context` from `execute_prepared_report`; added `get_by_id_for_update` to lock `Project.raw_schema` races at `finalize_import`; added allowlist-only `build_sanitized_subprocess_env()` (`sandbox_env.py`, stripping `USFDS_*` / DB / S3 / cloud secrets) across `plugins/validator.py`, `models/script_trainer.py`, and `features/script_runner.py` (`INV-004`).
+- Infra (`usfds-infra/{database/repos/project,ingestion/runner}.py`): implemented PostgreSQL/SQLite `get_by_id_for_update` (`INV-006`) and strict 3-phase 0-session DuckDB ingestion for both `PULL` and `PUSH_API` in `execute_ingestion_run` (`INV-008`).
+- Worker (`usfds-worker/handlers.py`): refactored all remaining 8 handlers (`training_run`, `batch_inference`, `dataset_ingestion`, `schema_mapping`, `feature_engineering`, `plugin_dry_run`, `rule_backtest`, `insight_report`) to strict 2/3-phase DB hygiene (0 OLTP sessions in Phase 2 across 13/13 handlers, post-commit staging cleanup, Phase 3 orphan cleanup) and removed `import pandas` (`INV-016`).
+- Guards & Docs: extended Tier-1 `INV-005` AST guard to all 9 pure compute executors, removed `handlers.py` from `PANDAS_IMPORT_ALLOWLIST`, added 13/13 handler Phase 2 zero-session spy guard (`test_worker_guards.py`), and synced `docs/arch/01..03.md` (`INV-015`).
+
 ## 2026-12-13 — ISS-074: System Maintenance Mode & Admin-Configurable OLAP/Graph Engine Switching with Historical Data Migration
 Plan: `.plan/storage_engine_config_and_migration.md` · Board: `.plan/BOARD.md`
 

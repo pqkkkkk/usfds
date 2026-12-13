@@ -2,7 +2,7 @@ import hashlib
 import io
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
-from uuid import uuid4
+from uuid import UUID, uuid4
 import joblib
 import numpy as np
 import pandas as pd
@@ -58,6 +58,7 @@ class FeatureEngineeringExecutionService:
         parent_artifact: DatasetArtifact,
         config: FeatureEngineeringConfig,
         user_name: str = "system",
+        planned_artifact_id: Optional[UUID] = None,
     ) -> DatasetArtifact:
         """Executes the Feature Engineering pipeline stage.
 
@@ -101,7 +102,7 @@ class FeatureEngineeringExecutionService:
                 f"(output_paths={parent_artifact.output_paths})."
             )
 
-        new_artifact_id = uuid4()
+        new_artifact_id = planned_artifact_id or uuid4()
         workspace = FeatureEngineeringWorkspace(dataset_artifact_id=new_artifact_id)
         workspace.initialize()
 
@@ -115,6 +116,7 @@ class FeatureEngineeringExecutionService:
             df = self._load_dataframe_from_bytes(input_file_path, raw_bytes)
             if df.empty:
                 return DatasetArtifact(
+                    artifact_id=new_artifact_id,
                     dataset_id=parent_artifact.dataset_id,
                     parent_artifact_id=parent_artifact.artifact_id,
                     pipeline_stage=PipelineStage.FEATURE_ENGINEERED,
@@ -132,6 +134,7 @@ class FeatureEngineeringExecutionService:
 
             if len(train_df) == 0:
                 return DatasetArtifact(
+                    artifact_id=new_artifact_id,
                     dataset_id=parent_artifact.dataset_id,
                     parent_artifact_id=parent_artifact.artifact_id,
                     pipeline_stage=PipelineStage.FEATURE_ENGINEERED,
@@ -159,6 +162,7 @@ class FeatureEngineeringExecutionService:
                     else "All training records were dropped during data cleansing."
                 )
                 return DatasetArtifact(
+                    artifact_id=new_artifact_id,
                     dataset_id=parent_artifact.dataset_id,
                     parent_artifact_id=parent_artifact.artifact_id,
                     pipeline_stage=PipelineStage.FEATURE_ENGINEERED,

@@ -221,7 +221,6 @@ PANDAS_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-server/src/usfds_server/routers/detection_router.py",
 	"usfds-server/src/usfds_server/routers/investigation_router.py",
 	"usfds-server/src/usfds_server/routers/rule_router.py",
-	"usfds-worker/src/usfds_worker/handlers.py",
 })
 # DataFrame producers that bring pandas in without importing it (e.g. DuckDB `.df()`, Arrow `.to_pandas()`).
 PANDAS_PRODUCER_METHODS: frozenset[str] = frozenset({"df", "fetchdf", "fetch_df", "to_pandas"})
@@ -345,4 +344,28 @@ def test_claude_and_agents_skills_stay_identical():
 		f"  missing_in_claude={missing_in_claude}\n"
 		f"  content_mismatch={drifted}"
 	)
+
+
+def test_all_9_compute_executors_have_zero_repository_or_sqlalchemy_imports():
+	"""ISS-076 / INV-005 / INV-016: All 9 pure compute executors have zero repo/SQLAlchemy/DB imports and handlers.py uses zero pandas."""
+	executor_files = [
+		CORE_SRC_ROOT / "services" / "training" / "executor.py",
+		CORE_SRC_ROOT / "services" / "inference" / "executor.py",
+		CORE_SRC_ROOT / "services" / "rule_engine" / "executor.py",
+		CORE_SRC_ROOT / "services" / "data_management" / "executor.py",
+		CORE_SRC_ROOT / "services" / "preprocessing" / "executor.py",
+		CORE_SRC_ROOT / "services" / "training" / "plugins" / "executor.py",
+		REPO_ROOT / "usfds-infra" / "src" / "usfds_infra" / "feedback" / "duckdb_materializer.py",
+	]
+	forbidden_prefixes = ("usfds_core.repositories", "sqlalchemy", "usfds_infra.database")
+	violations: list[str] = []
+	for py_file in executor_files:
+		assert py_file.exists(), f"Expected compute executor file missing: {py_file}"
+		rel = py_file.relative_to(REPO_ROOT).as_posix()
+		for lineno, module in _extract_imported_modules(py_file):
+			if any(module == prefix or module.startswith(f"{prefix}.") for prefix in forbidden_prefixes):
+				violations.append(f"{rel}:{lineno} imports forbidden DB/repo module '{module}'")
+	assert not violations, "Pure compute executor must not import repositories/SQLAlchemy/DB:\n" + "\n".join(violations)
+	assert "usfds-worker/src/usfds_worker/handlers.py" not in PANDAS_IMPORT_ALLOWLIST
+	assert "usfds-worker/src/usfds_worker/handlers.py" not in _files_using_pandas()
 

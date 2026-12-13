@@ -284,7 +284,7 @@ class StorageEngineConfigService:
 		actor_username: Optional[str] = None,
 	) -> Dict[str, Any]:
 		"""Update non-switching engine config; blocks active_engine_id changes & active maintenance edits."""
-		if self.is_maintenance_active():
+		if self.get_maintenance_state(for_update=True).status != MaintenanceStatus.IDLE:
 			raise ResourceConflictError(
 				"Hệ thống đang trong chế độ bảo trì chuyển đổi động cơ, không thể sửa cấu hình."
 			)
@@ -1050,6 +1050,7 @@ class StorageMigrationService:
 			return MigrationDispatchPlan(action="COMPLETED", state=saved)
 
 		self._mark_target_jobs_pending(state.domain, state.target_engine_id, failed_pairs)
+		state.migration_id = str(uuid4())
 		state.status = MaintenanceStatus.MIGRATING
 		state.error_message = None
 		state.progress.failed_jobs = 0

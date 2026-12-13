@@ -1,5 +1,5 @@
 # 02 — Data Flows, Shared Contracts & State Machines
-<!-- [26-11-27] Created. [26-11-28] English rewrite; ISS references. [26-11-29] Archive-only lineage (ISS-065). [26-11-30] Pluggable Graph & OLAP engines (ISS-066, ISS-067). [26-12-03] Fixed /api/v1/ archive endpoints, removed INV-012/013 tags, trimmed inline date comments. [26-12-06] Added closed-loop label feedback sync (watermark-driven), DatasetPurpose/TrainingReadiness, and LabelFeedbackJob state machine. [26-12-12] Added System Maintenance & Storage Engine Migration state machine (ISS-074). -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; ISS references. [26-11-29] Archive-only lineage (ISS-065). [26-11-30] Pluggable Graph & OLAP engines (ISS-066, ISS-067). [26-12-03] Fixed /api/v1/ archive endpoints, removed INV-012/013 tags, trimmed inline date comments. [26-12-06] Added closed-loop label feedback sync (watermark-driven), DatasetPurpose/TrainingReadiness, and LabelFeedbackJob state machine. [26-12-12] Added System Maintenance & Storage Engine Migration state machine (ISS-074). [26-12-13] ISS-076: Documented 9 pure DB-free executors, raw_schema FOR UPDATE lock, and Phase 2 ProjectWarehouse write (C5). -->
 
 Maps the functional process and data process designs onto the flows that run in code, and names the **5 cross-module contracts** where a local change most easily breaks another module silently.
 
@@ -20,9 +20,9 @@ flowchart LR
 ```
 
 Guard points:
-1. **Schema lock at ingestion (`BR-PM-01..03`):** the first RAW dataset locks `Project.raw_schema` (version 1). Later uploads may miss at most one column (the label, for inference) and extra columns are dropped.
+1. **Schema lock at ingestion (`BR-PM-01..03`):** the first RAW dataset locks `Project.raw_schema` (version 1); `DatasetIngestionService.finalize_import` acquires `get_by_id_for_update` on `Project` before locking `raw_schema` to eliminate concurrent first-import races (`ISS-076`) <!-- [26-12-13] -->. Later uploads may miss at most one column (the label, for inference) and extra columns are dropped.
 2. **Temporal split before fit (anti-leakage, `INV-009`):** train/test is split by event time **before** fitting `StandardDataCleanser`, `TARGET_RATE` encoders and `CompiledFeaturePipeline`. `train_history_tail` (≤ 200k rows) is stored in `fitted_feature_engineers.joblib` for causal rolling features at test / inference time.
-3. **Executors never touch the DB (`INV-005`, `P-03`):** `TrainingRunExecutor` receives only `TrainingRunPayload` + `IFileStorage` (or `PresignedUrlStorage` on Modal) and returns `TrainingRunResult`; the server / handler updates `training_runs` and allocates `ModelVersion` (`v1, v2, ...`) idempotently.
+3. **Executors never touch the DB (`INV-005`, `P-03`):** all 9 pure compute executors (`DataIngestionExecutor`, `SchemaMappingExecutor`, `FeatureEngineeringExecutor`, `PluginDryRunExecutor`, `RuleExecutor.backtest_from_storage`, `TrainingRunExecutor`, `BatchInferenceExecutor`, and `DuckDBLabelFeedbackMaterializer` for feedback sync & dataset combine) accept only serializable DTOs + `IFileStorage` (or `PresignedUrlStorage` on remote compute) with zero repository or session dependencies; Phase 3 services finalize DB state idempotently (`ISS-076`) <!-- [26-12-13] -->.
 
 ## 2. Flow B — Inference → Investigation → Insight
 
@@ -32,7 +32,7 @@ flowchart LR
     MV["APPROVED ModelVersion\n+ companion FE/mapping"] --> INF
     RL["ACTIVE RuleVersions\n(JsonLogic snapshot)"] --> INF
     INF -->|"hybrid decision\nBR-DT-07"| PRED["predictions.parquet"]
-    PRED -->|"post-completion\nstreamed DuckDB write"| WH["ProjectWarehouse\nfact_transactions/job_{jid}.parquet"]
+    PRED -->|"Phase 2 streamed DuckDB write<br/>(post-commit fallback)"| WH["ProjectWarehouse\nfact_transactions/job_{jid}.parquet"]
     PRED -->|"case intake\n(REVIEW/REJECT)"| CASE["CaseService\n(fraud_cases, blacklist,\naudit_logs)"]
     WH -->|"dedup latest event_id\n(or ClickHouse sync)"| IR["SqlInsightEngine\nvia IAnalyticEngineProvider\n(DuckDB / ClickHouse)"]
     CASE -->|"v_cases\nVERIFIED_CASE"| IR
@@ -57,7 +57,7 @@ When a change touches one of these, check **every** producer and consumer listed
 | **C2** | `DatasetArtifact.output_paths` & lineage | Ingestion, mapping, feature engineering, preprocessing | Training orchestration, inference, dataset export | Fixed keys per stage: `RAW={raw}`, `MAPPED={mapped}`, `FEATURE_ENGINEERED={train, fitted_engineers, [test]}`, `PRE_PROCESSED={train, test, pipeline}`. `parent_artifact_id` forms the lineage chain. |
 | **C3** | Model artifact & companion bundle | `TrainingRunExecutor`, `RoutingTrainingDispatcher` | Training orchestration, inference, batch inference, Modal provider | Trainers/plugins declare `framework`, `artifact_format`, `primary_artifact_filename`, and optional `export_artifacts` (`BUILTIN` tabular → `model.joblib` + `preprocessor.joblib`, plus `model.json` for XGBoost; `BUILTIN` deep (`ffnn`, `cnn`, `lstm`, `gnn_*`) → `model.joblib` with `artifact_format=frame_model_joblib`, self-preprocessing frame model scored on the full `FEATURE_ENGINEERED` batch with identifiers kept and label dropped; `SCRIPT` → `model_bundle.zip`). Run folder persists immutable `artifact_manifest.json`, sibling `fitted_feature_engineers.joblib`, optional `fitted_pipeline.joblib` (copied from `PRE_PROCESSED`), `column_mapping.json`, and dynamic `non_ml_columns`; inference dispatches loader by manifest (with legacy extension fallback). |
 | **C4** | Binary label normalization (`0` / `1`) | `domain/schemas/label_normalization.py`, `DataMappingService` | Training, rule backtest, warehouse (`dataset_label`), insight engine | One shared normalizer: auto-detect (`0/1`, `true/false`, `yes/no`, `fraud/legit`) + explicit `positive_label_values` / `negative_label_values`; unmappable values fail fast, never silently become `0` (`INV-010`). |
-| **C5** | Project fact warehouse schema | `ProjectWarehouse.write_job_facts` (from `predictions.parquet`) | Insight engine, network graph, behavior profile | Append-only `warehouse/{pid}/fact_transactions/job_{jid}.parquet`: core columns + optional entity columns (`device_id`, `ip_address`, `card_id`, `merchant_id`, `merchant_category`). Schema changes must stay backward compatible (`union_by_name=true`). |
+| **C5** | Project fact warehouse schema | `BatchInferenceExecutor` (Phase 2 primary) / `ProjectWarehouse` (post-commit fallback & Insight bootstrap) <!-- [26-12-13] --> | Insight engine, network graph, behavior profile | Append-only `warehouse/{pid}/fact_transactions/job_{jid}.parquet` written non-blocking during Phase 2 (`warehouse_facts_written`; post-commit worker fallback / first-read bootstrap if skipped): core columns + optional entity columns (`device_id`, `ip_address`, `card_id`, `merchant_id`, `merchant_category`). Schema changes must stay backward compatible (`union_by_name=true`). |
 
 ## 4. State machines
 

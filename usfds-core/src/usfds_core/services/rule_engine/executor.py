@@ -1,6 +1,7 @@
 import base64
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+import io
 import math
 import time
 import re
@@ -10,6 +11,7 @@ import numpy as np
 import pandas as pd
 from usfds_core.domain.entities.enums import RuleAction
 from usfds_core.domain.entities.rule import Rule, RuleVersion
+from usfds_core.domain.schemas.compute_payloads import RuleBacktestPayload
 from usfds_core.domain.schemas.label_normalization import (
     apply_label_mapping,
     validate_label_value_mapping,
@@ -22,6 +24,7 @@ from usfds_core.domain.schemas.rule_schemas import (
     RuleExecutionContext,
     RuleExecutionResult,
 )
+from usfds_core.storage.base_storage import IFileStorage
 
 
 def _to_json_primitive(v: Any) -> Any:
@@ -544,3 +547,47 @@ class RuleExecutor:
             sample_hits=sample_hits,
             feature_warnings=feature_warnings,
         )
+
+    def backtest_from_storage(
+        self,
+        payload: RuleBacktestPayload,
+        file_storage: IFileStorage,
+    ) -> RuleBacktestResult:
+        """Load dataset artifact files from IFileStorage and evaluate a rule condition (0 DB)."""
+        if not payload.artifact_paths:
+            raise ValueError("RuleBacktestPayload.artifact_paths cannot be empty.")
+
+        dfs: List[pd.DataFrame] = []
+        for path in payload.artifact_paths:
+            if not file_storage.exists(path):
+                raise FileNotFoundError(f"Dataset artifact file not found at '{path}'")
+            raw_bytes = file_storage.read_bytes(path)
+            lower = path.lower()
+            if lower.endswith(".csv"):
+                dfs.append(pd.read_csv(io.BytesIO(raw_bytes)))
+            elif lower.endswith(".json"):
+                dfs.append(pd.read_json(io.BytesIO(raw_bytes)))
+            else:
+                dfs.append(pd.read_parquet(io.BytesIO(raw_bytes)))
+
+        df = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
+        raw_action = payload.action or RuleAction.REVIEW.value
+        action = RuleAction(raw_action) if not isinstance(raw_action, RuleAction) else raw_action
+
+        return self.backtest_dataframe(
+            df=df,
+            condition=payload.condition,
+            action=action,
+            dataset_artifact_id=payload.dataset_artifact_id,
+            rule_id=payload.rule_id,
+            rule_version_id=payload.rule_version_id,
+            version_number=payload.version_number,
+            rule_code=payload.rule_code,
+            rule_name=payload.rule_name,
+            target_column=payload.target_column,
+            amount_column=payload.amount_column,
+            max_samples=payload.max_samples,
+            feature_definitions=payload.feature_definitions,
+            label_value_mapping=payload.label_value_mapping,
+        )
+

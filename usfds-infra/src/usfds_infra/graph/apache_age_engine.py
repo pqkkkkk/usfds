@@ -80,6 +80,22 @@ def _chunked(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
 		yield items[idx : idx + step]
 
 
+def _sql_text(alias: str, key: str) -> str:
+	return f"ag_catalog.agtype_object_field_text({alias}.properties, '{key}')"
+
+
+def _sql_int(alias: str, key: str) -> str:
+	return f"COALESCE(NULLIF({_sql_text(alias, key)}, '')::bigint, 0)"
+
+
+def _sql_float(alias: str, key: str) -> str:
+	return f"COALESCE(NULLIF({_sql_text(alias, key)}, '')::double precision, 0.0)"
+
+
+def _sql_day_filter(alias: str) -> str:
+	return f"(%s = '' OR COALESCE({_sql_text(alias, 'day_bucket')}, '') = '' OR {_sql_text(alias, 'day_bucket')} >= %s)"
+
+
 class ApacheAgeGraphEngine(IGraphEngineProvider):
 	"""Persistent PostgreSQL + Apache AGE graph engine with strict project_id isolation & daily edge buckets."""
 
@@ -204,205 +220,306 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 		)
 
 	def ensure_schema(self) -> None:
+		vlabels = ("User", "UserDay", *(label for _col, label, _rel in SECONDARY_ENTITY_SPECS.values()))
+		elabels = tuple(rel for _col, _label, rel in SECONDARY_ENTITY_SPECS.values())
 		with self._open_age_connection() as conn:
 			with conn.cursor() as cur:
 				cur.execute("SELECT 1 FROM ag_catalog.ag_graph WHERE name = %s", (self._graph_name,))
 				if cur.fetchone() is None:
 					cur.execute("SELECT create_graph(%s)", (self._graph_name,))
+				cur.execute(
+					"SELECT l.name FROM ag_catalog.ag_label l "
+					"JOIN ag_catalog.ag_graph g ON l.graph = g.graphid "
+					"WHERE g.name = %s",
+					(self._graph_name,),
+				)
+				existing_labels = {str(row[0]) for row in cur.fetchall() if row and row[0]}
+				for vlabel in vlabels:
+					if vlabel not in existing_labels:
+						cur.execute("SELECT create_vlabel(%s, %s)", (self._graph_name, vlabel))
+					if vlabel == "UserDay":
+						cur.execute(
+							f'CREATE UNIQUE INDEX IF NOT EXISTS "uq_userday_pid_uid_day" '
+							f'ON "{self._graph_name}"."UserDay" ('
+							f"ag_catalog.agtype_object_field_text(properties, 'project_id'), "
+							f"ag_catalog.agtype_object_field_text(properties, 'user_id'), "
+							f"ag_catalog.agtype_object_field_text(properties, 'day_bucket'))"
+						)
+					else:
+						cur.execute(
+							f'CREATE UNIQUE INDEX IF NOT EXISTS "uq_{vlabel.lower()}_pid_id" '
+							f'ON "{self._graph_name}"."{vlabel}" ('
+							f"ag_catalog.agtype_object_field_text(properties, 'project_id'), "
+							f"ag_catalog.agtype_object_field_text(properties, 'id'))"
+						)
+					idx_name = f"idx_{vlabel.lower()}_props_gin"
+					cur.execute(
+						f'CREATE INDEX IF NOT EXISTS "{idx_name}" '
+						f'ON "{self._graph_name}"."{vlabel}" USING gin (properties) WITH (fastupdate = on, gin_pending_list_limit = 512)'
+					)
+					cur.execute(
+						f'ALTER INDEX "{self._graph_name}"."{idx_name}" SET (fastupdate = on, gin_pending_list_limit = 512)'
+					)
+				for elabel in elabels:
+					if elabel not in existing_labels:
+						cur.execute("SELECT create_elabel(%s, %s)", (self._graph_name, elabel))
+					cur.execute(
+						f'CREATE UNIQUE INDEX IF NOT EXISTS "uq_{elabel.lower()}_start_end_day" '
+						f'ON "{self._graph_name}"."{elabel}" ('
+						f"start_id, end_id, ag_catalog.agtype_object_field_text(properties, 'day_bucket'))"
+					)
+					cur.execute(
+						f'CREATE INDEX IF NOT EXISTS "idx_{elabel.lower()}_pid" '
+						f'ON "{self._graph_name}"."{elabel}" ('
+						f"ag_catalog.agtype_object_field_text(properties, 'project_id'))"
+					)
+					cur.execute(
+						f'CREATE INDEX IF NOT EXISTS "idx_{elabel.lower()}_pid_day" '
+						f'ON "{self._graph_name}"."{elabel}" ('
+						f"ag_catalog.agtype_object_field_text(properties, 'project_id'), "
+						f"ag_catalog.agtype_object_field_text(properties, 'day_bucket'))"
+					)
+					idx_name = f"idx_{elabel.lower()}_props_gin"
+					cur.execute(
+						f'CREATE INDEX IF NOT EXISTS "{idx_name}" '
+						f'ON "{self._graph_name}"."{elabel}" USING gin (properties) WITH (fastupdate = on, gin_pending_list_limit = 512)'
+					)
+					cur.execute(
+						f'ALTER INDEX "{self._graph_name}"."{idx_name}" SET (fastupdate = on, gin_pending_list_limit = 512)'
+					)
 
 	def purge_project(self, project_id: UUID) -> None:
+		project_id_str = str(project_id)
+		elabel_set = {rel for _col, _label, rel in SECONDARY_ENTITY_SPECS.values()}
 		with self._open_age_connection() as conn:
-			self._exec_cypher(
-				conn,
-				"""
-				MATCH (n {project_id: $project_id})
-				DETACH DELETE n
-				RETURN count(n)
-				""",
-				{"project_id": str(project_id)},
-				columns=("deleted_count",),
-			)
+			with conn.cursor() as cur:
+				cur.execute(
+					"SELECT l.name FROM ag_catalog.ag_label l "
+					"JOIN ag_catalog.ag_graph g ON l.graph = g.graphid "
+					"WHERE g.name = %s",
+					(self._graph_name,),
+				)
+				existing = [str(row[0]) for row in cur.fetchall() if row and row[0] and not str(row[0]).startswith("_ag_label_")]
+				if not existing:
+					return
+				# Delete edges before vertices so endpoint references are cleared cleanly.
+				edge_labels = [lbl for lbl in existing if lbl in elabel_set]
+				vertex_labels = [lbl for lbl in existing if lbl not in elabel_set]
+				for lbl in (*edge_labels, *vertex_labels):
+					cur.execute(
+						f'DELETE FROM "{self._graph_name}"."{lbl}" '
+						f"WHERE ag_catalog.agtype_object_field_text(properties, 'project_id') = %s",
+						(project_id_str,),
+					)
 
 	def sync_batch(self, batch: GraphSyncBatch) -> GraphSyncStats:
 		project_id_str = str(batch.project_id)
 		nodes_synced = 0
 		edges_synced = 0
+		touched_labels: list[str] = []
+
+		dedup_users = list({u.id: u for u in batch.users}.values())
+		dedup_user_days = list({(ud.user_id, ud.day_bucket): ud for ud in batch.user_days}.values())
+
+		def _touch(lbl: str) -> None:
+			if lbl not in touched_labels:
+				touched_labels.append(lbl)
 
 		with self._open_age_connection() as conn:
-			for chunk in _chunked(batch.users, self._batch_size):
-				rows_param = [
-					{
-						"id": u.id,
-						"tx_count": int(u.tx_count),
-						"flagged_tx_count": int(u.flagged_tx_count),
-						"total_amount": float(u.total_amount),
-						"max_model_score": float(u.max_model_score),
-						"first_tx_at": u.first_tx_at,
-						"last_tx_at": u.last_tx_at,
-					}
-					for u in chunk
-				]
-				self._exec_cypher(
-					conn,
-					"""
-					UNWIND $rows AS row
-					MERGE (u:User {project_id: $project_id, id: row.id})
-					SET u.tx_count = row.tx_count,
-					    u.flagged_tx_count = row.flagged_tx_count,
-					    u.total_amount = row.total_amount,
-					    u.max_model_score = row.max_model_score,
-					    u.first_tx_at = row.first_tx_at,
-					    u.last_tx_at = row.last_tx_at
-					RETURN count(u)
-					""",
-					{"project_id": project_id_str, "rows": rows_param},
-					columns=("cnt",),
-				)
-				nodes_synced += len(chunk)
-
-			for chunk in _chunked(batch.user_days, self._batch_size):
-				rows_param = [
-					{
-						"user_id": ud.user_id,
-						"day_bucket": ud.day_bucket,
-						"tx_count": int(ud.tx_count),
-						"flagged_tx_count": int(ud.flagged_tx_count),
-						"total_amount": float(ud.total_amount),
-						"max_model_score": float(ud.max_model_score),
-						"first_tx_at": ud.first_tx_at,
-						"last_tx_at": ud.last_tx_at,
-					}
-					for ud in chunk
-				]
-				self._exec_cypher(
-					conn,
-					"""
-					UNWIND $rows AS row
-					MERGE (ud:UserDay {project_id: $project_id, user_id: row.user_id, day_bucket: row.day_bucket})
-					SET ud.tx_count = row.tx_count,
-					    ud.flagged_tx_count = row.flagged_tx_count,
-					    ud.total_amount = row.total_amount,
-					    ud.max_model_score = row.max_model_score,
-					    ud.first_tx_at = row.first_tx_at,
-					    ud.last_tx_at = row.last_tx_at
-					RETURN count(ud)
-					""",
-					{"project_id": project_id_str, "rows": rows_param},
-					columns=("cnt",),
-				)
-
-			for etype, (_col, label, _rel) in SECONDARY_ENTITY_SPECS.items():
-				items = batch.secondary_nodes.get(etype, [])
-				for chunk in _chunked(items, self._batch_size):
-					if etype == "MERCHANT_ID":
-						rows_param = [
-							{
-								"id": s.id,
-								"merchant_category": s.merchant_category or "",
-								"tx_count": int(s.tx_count),
-								"flagged_tx_count": int(s.flagged_tx_count),
-								"distinct_users": int(s.distinct_users),
-								"max_model_score": float(s.max_model_score),
-							}
-							for s in chunk
-						]
-						cypher = f"""
-						UNWIND $rows AS row
-						MERGE (e:{label} {{project_id: $project_id, id: row.id}})
-						SET e.merchant_category = row.merchant_category,
-						    e.tx_count = row.tx_count,
-						    e.flagged_tx_count = row.flagged_tx_count,
-						    e.distinct_users = row.distinct_users,
-						    e.max_model_score = row.max_model_score
-						RETURN count(e)
-						"""
-					else:
-						rows_param = [
-							{
-								"id": s.id,
-								"tx_count": int(s.tx_count),
-								"flagged_tx_count": int(s.flagged_tx_count),
-								"distinct_users": int(s.distinct_users),
-								"max_model_score": float(s.max_model_score),
-							}
-							for s in chunk
-						]
-						cypher = f"""
-						UNWIND $rows AS row
-						MERGE (e:{label} {{project_id: $project_id, id: row.id}})
-						SET e.tx_count = row.tx_count,
-						    e.flagged_tx_count = row.flagged_tx_count,
-						    e.distinct_users = row.distinct_users,
-						    e.max_model_score = row.max_model_score
-						RETURN count(e)
-						"""
-					self._exec_cypher(
-						conn,
-						cypher,
-						{"project_id": project_id_str, "rows": rows_param},
-						columns=("cnt",),
-					)
-					nodes_synced += len(chunk)
-
-			edges_by_type: dict[str, list[GraphEdgeRecord]] = {}
-			for edge in batch.edges:
-				edges_by_type.setdefault(edge.entity_type, []).append(edge)
-
-			for etype, (_col, label, rel) in SECONDARY_ENTITY_SPECS.items():
-				type_edges = edges_by_type.get(etype, [])
-				for chunk in _chunked(type_edges, self._batch_size):
+			with conn.cursor() as cur:
+				user_gid_map: dict[str, str] = {}
+				for chunk in _chunked(dedup_users, self._batch_size):
 					rows_param = [
 						{
-							"user_id": e.user_id,
-							"entity_value": e.entity_value,
-							"day_bucket": e.day_bucket,
-							"tx_count": int(e.tx_count),
-							"flagged_tx_count": int(e.flagged_tx_count),
-							"total_amount": float(e.total_amount),
-							"max_model_score": float(e.max_model_score),
-							"first_tx_at": e.first_tx_at,
-							"last_tx_at": e.last_tx_at,
+							"project_id": project_id_str,
+							"id": u.id,
+							"tx_count": int(u.tx_count),
+							"flagged_tx_count": int(u.flagged_tx_count),
+							"total_amount": float(u.total_amount),
+							"max_model_score": float(u.max_model_score),
+							"first_tx_at": u.first_tx_at,
+							"last_tx_at": u.last_tx_at,
 						}
-						for e in chunk
+						for u in chunk
 					]
-					self._exec_cypher(
-						conn,
-						f"""
-						UNWIND $rows AS row
-						MATCH (u:User {{project_id: $project_id, id: row.user_id}})
-						MATCH (e:{label} {{project_id: $project_id, id: row.entity_value}})
-						MERGE (u)-[r:{rel} {{project_id: $project_id, day_bucket: row.day_bucket}}]->(e)
-						SET r.tx_count = row.tx_count,
-						    r.flagged_tx_count = row.flagged_tx_count,
-						    r.total_amount = row.total_amount,
-						    r.max_model_score = row.max_model_score,
-						    r.first_tx_at = row.first_tx_at,
-						    r.last_tx_at = row.last_tx_at
-						RETURN count(r)
-						""",
-						{"project_id": project_id_str, "rows": rows_param},
-						columns=("cnt",),
+					cur.execute(
+						f'INSERT INTO "{self._graph_name}"."User" (properties) '
+						f"SELECT p FROM ag_catalog.age_unnest(%s::ag_catalog.agtype) AS p "
+						f"ON CONFLICT ("
+						f"ag_catalog.agtype_object_field_text(properties, 'project_id'), "
+						f"ag_catalog.agtype_object_field_text(properties, 'id')"
+						f") DO UPDATE SET properties = EXCLUDED.properties "
+						f"RETURNING ag_catalog.agtype_object_field_text(properties, 'id'), id::text",
+						(json.dumps(rows_param, ensure_ascii=False),),
 					)
-					edges_synced += len(chunk)
+					for uid, gid in cur.fetchall():
+						user_gid_map[str(uid)] = str(gid)
+					_touch("User")
+					nodes_synced += len(chunk)
+
+				for chunk in _chunked(dedup_user_days, self._batch_size):
+					rows_param = [
+						{
+							"project_id": project_id_str,
+							"user_id": ud.user_id,
+							"day_bucket": ud.day_bucket,
+							"tx_count": int(ud.tx_count),
+							"flagged_tx_count": int(ud.flagged_tx_count),
+							"total_amount": float(ud.total_amount),
+							"max_model_score": float(ud.max_model_score),
+							"first_tx_at": ud.first_tx_at,
+							"last_tx_at": ud.last_tx_at,
+						}
+						for ud in chunk
+					]
+					cur.execute(
+						f'INSERT INTO "{self._graph_name}"."UserDay" (properties) '
+						f"SELECT p FROM ag_catalog.age_unnest(%s::ag_catalog.agtype) AS p "
+						f"ON CONFLICT ("
+						f"ag_catalog.agtype_object_field_text(properties, 'project_id'), "
+						f"ag_catalog.agtype_object_field_text(properties, 'user_id'), "
+						f"ag_catalog.agtype_object_field_text(properties, 'day_bucket')"
+						f") DO UPDATE SET properties = EXCLUDED.properties",
+						(json.dumps(rows_param, ensure_ascii=False),),
+					)
+					_touch("UserDay")
+
+				sec_gid_map: dict[str, dict[str, str]] = {}
+				for etype, (_col, label, _rel) in SECONDARY_ENTITY_SPECS.items():
+					sec_gid_map[etype] = {}
+					items = list({s.id: s for s in batch.secondary_nodes.get(etype, [])}.values())
+					for chunk in _chunked(items, self._batch_size):
+						if etype == "MERCHANT_ID":
+							rows_param = [
+								{
+									"project_id": project_id_str,
+									"id": s.id,
+									"merchant_category": s.merchant_category or "",
+									"tx_count": int(s.tx_count),
+									"flagged_tx_count": int(s.flagged_tx_count),
+									"distinct_users": int(s.distinct_users),
+									"max_model_score": float(s.max_model_score),
+								}
+								for s in chunk
+							]
+						else:
+							rows_param = [
+								{
+									"project_id": project_id_str,
+									"id": s.id,
+									"tx_count": int(s.tx_count),
+									"flagged_tx_count": int(s.flagged_tx_count),
+									"distinct_users": int(s.distinct_users),
+									"max_model_score": float(s.max_model_score),
+								}
+								for s in chunk
+							]
+						cur.execute(
+							f'INSERT INTO "{self._graph_name}"."{label}" (properties) '
+							f"SELECT p FROM ag_catalog.age_unnest(%s::ag_catalog.agtype) AS p "
+							f"ON CONFLICT ("
+							f"ag_catalog.agtype_object_field_text(properties, 'project_id'), "
+							f"ag_catalog.agtype_object_field_text(properties, 'id')"
+							f") DO UPDATE SET properties = EXCLUDED.properties "
+							f"RETURNING ag_catalog.agtype_object_field_text(properties, 'id'), id::text",
+							(json.dumps(rows_param, ensure_ascii=False),),
+						)
+						for sid, gid in cur.fetchall():
+							sec_gid_map[etype][str(sid)] = str(gid)
+						_touch(label)
+						nodes_synced += len(chunk)
+
+				edges_by_type: dict[str, list[GraphEdgeRecord]] = {}
+				for edge in batch.edges:
+					edges_by_type.setdefault(edge.entity_type, []).append(edge)
+
+				for etype, (_col, label, rel) in SECONDARY_ENTITY_SPECS.items():
+					raw_edges = edges_by_type.get(etype, [])
+					if not raw_edges:
+						continue
+					type_edges = list({(e.user_id, e.entity_value, e.day_bucket): e for e in raw_edges}.values())
+
+					missing_users = list(dict.fromkeys(e.user_id for e in type_edges if e.user_id not in user_gid_map))
+					if missing_users:
+						cur.execute(
+							f"SELECT ag_catalog.agtype_object_field_text(properties, 'id'), id::text "
+							f'FROM "{self._graph_name}"."User" '
+							f"WHERE ag_catalog.agtype_object_field_text(properties, 'project_id') = %s "
+							f"AND ag_catalog.agtype_object_field_text(properties, 'id') = ANY(%s::text[])",
+							(project_id_str, missing_users),
+						)
+						for uid, gid in cur.fetchall():
+							user_gid_map[str(uid)] = str(gid)
+
+					sec_map = sec_gid_map.setdefault(etype, {})
+					missing_secs = list(dict.fromkeys(e.entity_value for e in type_edges if e.entity_value not in sec_map))
+					if missing_secs:
+						cur.execute(
+							f"SELECT ag_catalog.agtype_object_field_text(properties, 'id'), id::text "
+							f'FROM "{self._graph_name}"."{label}" '
+							f"WHERE ag_catalog.agtype_object_field_text(properties, 'project_id') = %s "
+							f"AND ag_catalog.agtype_object_field_text(properties, 'id') = ANY(%s::text[])",
+							(project_id_str, missing_secs),
+						)
+						for sid, gid in cur.fetchall():
+							sec_map[str(sid)] = str(gid)
+
+					resolved_edges = [e for e in type_edges if e.user_id in user_gid_map and e.entity_value in sec_map]
+					for chunk in _chunked(resolved_edges, self._batch_size):
+						start_ids = [user_gid_map[e.user_id] for e in chunk]
+						end_ids = [sec_map[e.entity_value] for e in chunk]
+						rows_param = [
+							{
+								"project_id": project_id_str,
+								"day_bucket": e.day_bucket,
+								"tx_count": int(e.tx_count),
+								"flagged_tx_count": int(e.flagged_tx_count),
+								"total_amount": float(e.total_amount),
+								"max_model_score": float(e.max_model_score),
+								"first_tx_at": e.first_tx_at,
+								"last_tx_at": e.last_tx_at,
+							}
+							for e in chunk
+						]
+						cur.execute(
+							f'INSERT INTO "{self._graph_name}"."{rel}" (start_id, end_id, properties) '
+							f"SELECT s, e, p FROM unnest("
+							f"%s::ag_catalog.graphid[], "
+							f"%s::ag_catalog.graphid[], "
+							f"ARRAY(SELECT ag_catalog.age_unnest(%s::ag_catalog.agtype))"
+							f") AS t(s, e, p) "
+							f"ON CONFLICT ("
+							f"start_id, end_id, ag_catalog.agtype_object_field_text(properties, 'day_bucket')"
+							f") DO UPDATE SET properties = EXCLUDED.properties",
+							(start_ids, end_ids, json.dumps(rows_param, ensure_ascii=False)),
+						)
+						_touch(rel)
+						edges_synced += len(chunk)
+
+				for lbl in touched_labels:
+					cur.execute(f'ANALYZE "{self._graph_name}"."{lbl}"')
 
 		return GraphSyncStats(nodes_synced=nodes_synced, edges_synced=edges_synced)
 
 	def _resolve_cutoff_day(self, conn: Any, project_id_str: str, days: int) -> str:
 		if days <= 0:
 			return ""
-		rows = self._exec_cypher(
-			conn,
-			"""
-			MATCH (:User {project_id: $project_id})-[r {project_id: $project_id}]->()
-			WHERE r.day_bucket IS NOT NULL AND r.day_bucket <> ''
-			RETURN max(r.day_bucket)
-			""",
-			{"project_id": project_id_str},
-			columns=("max_day",),
-		)
-		if not rows or rows[0][0] is None:
+		elabels = tuple(rel for _col, _label, rel in SECONDARY_ENTITY_SPECS.values())
+		subqueries = [
+			f'(SELECT ag_catalog.agtype_object_field_text(properties, \'day_bucket\') AS day_bucket '
+			f'FROM "{self._graph_name}"."{rel}" '
+			f"WHERE ag_catalog.agtype_object_field_text(properties, 'project_id') = %s "
+			f"AND ag_catalog.agtype_object_field_text(properties, 'day_bucket') <> '' "
+			f"ORDER BY 1 DESC LIMIT 1)"
+			for rel in elabels
+		]
+		sql = f"SELECT max(day_bucket) FROM ({' UNION ALL '.join(subqueries)}) AS edge_days"
+		with conn.cursor() as cur:
+			cur.execute(sql, tuple(project_id_str for _ in elabels))
+			row = cur.fetchone()
+		if not row or row[0] is None:
 			return ""
-		max_day_str = _as_str(rows[0][0]).strip()
+		max_day_str = _as_str(row[0]).strip()
 		if not max_day_str:
 			return ""
 		try:
@@ -427,19 +544,26 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 						total_edges=0,
 					)
 			cutoff_day = self._resolve_cutoff_day(conn, project_id_str, ctx.days)
-			rows = self._exec_cypher(
-				conn,
-				"""
-				MATCH (u:User {project_id: $project_id})-[r {project_id: $project_id}]->(e {project_id: $project_id})
-				WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-				WITH DISTINCT u, e
-				RETURN count(DISTINCT u) + count(DISTINCT e), count(*)
-				""",
-				{"project_id": project_id_str, "cutoff_day": cutoff_day},
-				columns=("total_nodes", "total_edges"),
+			elabels = tuple(rel for _col, _label, rel in SECONDARY_ENTITY_SPECS.values())
+			edge_selects = " UNION ALL ".join(
+				f"SELECT start_id, end_id FROM \"{self._graph_name}\".\"{rel}\" "
+				f"WHERE ag_catalog.agtype_object_field_text(properties, 'project_id') = %s "
+				f"AND (%s = '' OR ag_catalog.agtype_object_field_text(properties, 'day_bucket') = '' "
+				f"OR ag_catalog.agtype_object_field_text(properties, 'day_bucket') >= %s)"
+				for rel in elabels
 			)
-		total_nodes = _as_int(rows[0][0]) if rows else 0
-		total_edges = _as_int(rows[0][1]) if rows else 0
+			sql = (
+				f"WITH edge_pairs AS ("
+				f"SELECT DISTINCT start_id, end_id FROM ({edge_selects}) AS raw_edges"
+				f") "
+				f"SELECT COUNT(DISTINCT start_id) + COUNT(DISTINCT end_id), COUNT(*) FROM edge_pairs"
+			)
+			params = tuple(v for _ in elabels for v in (project_id_str, cutoff_day, cutoff_day))
+			with conn.cursor() as cur:
+				cur.execute(sql, params)
+				row = cur.fetchone()
+		total_nodes = int(row[0] or 0) if row else 0
+		total_edges = int(row[1] or 0) if row else 0
 		if total_edges == 0:
 			if ctx.artifact_path and not ctx.jobs:
 				msg = (
@@ -461,6 +585,7 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 
 	def query_hub_candidates(self, ctx: GraphQueryContext, limit: int) -> list[GraphSecondaryRecord]:
 		project_id_str = str(ctx.project_id)
+		cap = max(int(limit) * 3, 60)
 		candidates: list[GraphSecondaryRecord] = []
 		with self._open_age_connection() as conn:
 			cutoff_day = self._resolve_cutoff_day(conn, project_id_str, ctx.days)
@@ -474,6 +599,8 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 						WITH e, count(DISTINCT u.id) AS distinct_users, sum(r.tx_count) AS tx_count, sum(r.flagged_tx_count) AS flagged_tx_count, max(r.max_model_score) AS max_model_score
 						WHERE distinct_users >= 2 OR flagged_tx_count > 0
 						RETURN e.id, e.merchant_category, tx_count, flagged_tx_count, distinct_users, max_model_score
+						ORDER BY flagged_tx_count DESC, distinct_users DESC, max_model_score DESC
+						LIMIT {cap}
 						""",
 						{"project_id": project_id_str, "cutoff_day": cutoff_day},
 						columns=("id", "merchant_category", "tx_count", "flagged_tx_count", "distinct_users", "max_model_score"),
@@ -500,6 +627,8 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 						WITH e, count(DISTINCT u.id) AS distinct_users, sum(r.tx_count) AS tx_count, sum(r.flagged_tx_count) AS flagged_tx_count, max(r.max_model_score) AS max_model_score
 						WHERE distinct_users >= 2 OR flagged_tx_count > 0
 						RETURN e.id, tx_count, flagged_tx_count, distinct_users, max_model_score
+						ORDER BY flagged_tx_count DESC, distinct_users DESC, max_model_score DESC
+						LIMIT {cap}
 						""",
 						{"project_id": project_id_str, "cutoff_day": cutoff_day},
 						columns=("id", "tx_count", "flagged_tx_count", "distinct_users", "max_model_score"),
@@ -515,7 +644,10 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 								max_model_score=_as_float(row[4]),
 							)
 						)
-		return candidates
+		candidates.sort(
+			key=lambda c: (-c.flagged_tx_count, -c.distinct_users, -c.max_model_score, -c.tx_count, c.id)
+		)
+		return candidates[:cap]
 
 	def query_node(
 		self,
@@ -607,112 +739,114 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 		edges: list[GraphEdgeRecord] = []
 		with self._open_age_connection() as conn:
 			cutoff_day = self._resolve_cutoff_day(conn, project_id_str, ctx.days)
-			for etype in allowed_types:
-				_col, label, rel = SECONDARY_ENTITY_SPECS[etype]
-				if etype == "MERCHANT_ID":
-					rows = self._exec_cypher(
-						conn,
-						f"""
-						MATCH (u:User {{project_id: $project_id, id: $id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id}})
-						WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-						WITH e,
-						     sum(r.tx_count) AS r_tx,
-						     sum(r.flagged_tx_count) AS r_flg,
-						     sum(r.total_amount) AS r_amt,
-						     max(r.max_model_score) AS r_score,
-						     min(r.first_tx_at) AS r_first,
-						     max(r.last_tx_at) AS r_last
-						MATCH (u2:User {{project_id: $project_id}})-[r2:{rel} {{project_id: $project_id}}]->(e)
-						WHERE $cutoff_day = '' OR r2.day_bucket = '' OR r2.day_bucket >= $cutoff_day
-						RETURN e.id, e.merchant_category,
-						       sum(r2.tx_count), sum(r2.flagged_tx_count), count(DISTINCT u2.id), max(r2.max_model_score),
-						       r_tx, r_flg, r_amt, r_score, r_first, r_last
-						""",
-						{"project_id": project_id_str, "id": user_id, "cutoff_day": cutoff_day},
-						columns=(
-							"id", "merchant_category", "e_tx", "e_flg", "e_users", "e_score",
-							"r_tx", "r_flg", "r_amt", "r_score", "r_first", "r_last",
+			with conn.cursor() as cur:
+				for etype in allowed_types:
+					_col, label, rel = SECONDARY_ENTITY_SPECS[etype]
+					is_merchant = etype == "MERCHANT_ID"
+					cat_select = f", {_sql_text('e', 'merchant_category')} AS merchant_category" if is_merchant else ""
+					cat_proj = ", COALESCE(ue.merchant_category, '')" if is_merchant else ""
+					cat_group = ", ue.merchant_category" if is_merchant else ""
+					sql = f"""
+					WITH user_edges AS (
+						SELECT
+							e.id AS eid,
+							{_sql_text('e', 'id')} AS e_id
+							{cat_select},
+							SUM({_sql_int('r', 'tx_count')}) AS r_tx,
+							SUM({_sql_int('r', 'flagged_tx_count')}) AS r_flg,
+							SUM({_sql_float('r', 'total_amount')}) AS r_amt,
+							MAX({_sql_float('r', 'max_model_score')}) AS r_score,
+							COALESCE(MIN({_sql_text('r', 'first_tx_at')}), '') AS r_first,
+							COALESCE(MAX({_sql_text('r', 'last_tx_at')}), '') AS r_last
+						FROM "{self._graph_name}"."User" u
+						JOIN "{self._graph_name}"."{rel}" r
+						  ON r.start_id = u.id
+						 AND {_sql_text('r', 'project_id')} = %s
+						 AND {_sql_day_filter('r')}
+						JOIN "{self._graph_name}"."{label}" e ON e.id = r.end_id
+						WHERE {_sql_text('u', 'project_id')} = %s
+						  AND {_sql_text('u', 'id')} = %s
+						GROUP BY e.id, e.properties
+					)
+					SELECT
+						ue.e_id
+						{cat_proj},
+						COALESCE(SUM({_sql_int('r2', 'tx_count')}), 0),
+						COALESCE(SUM({_sql_int('r2', 'flagged_tx_count')}), 0),
+						COUNT(DISTINCT u2.id),
+						COALESCE(MAX({_sql_float('r2', 'max_model_score')}), 0.0),
+						ue.r_tx, ue.r_flg, ue.r_amt, ue.r_score, ue.r_first, ue.r_last
+					FROM user_edges ue
+					JOIN "{self._graph_name}"."{rel}" r2
+					  ON r2.end_id = ue.eid
+					 AND {_sql_text('r2', 'project_id')} = %s
+					 AND {_sql_day_filter('r2')}
+					JOIN "{self._graph_name}"."User" u2 ON u2.id = r2.start_id
+					GROUP BY ue.eid, ue.e_id{cat_group}, ue.r_tx, ue.r_flg, ue.r_amt, ue.r_score, ue.r_first, ue.r_last
+					"""
+					cur.execute(
+						sql,
+						(
+							project_id_str, cutoff_day, cutoff_day,
+							project_id_str, user_id,
+							project_id_str, cutoff_day, cutoff_day,
 						),
 					)
+					rows = cur.fetchall()
 					for row in rows:
 						eid = _as_str(row[0])
-						cat = _as_str(row[1])
-						nodes.append(
-							GraphSecondaryRecord(
-								entity_type=etype,
-								id=eid,
-								merchant_category=cat or None,
-								tx_count=_as_int(row[2]),
-								flagged_tx_count=_as_int(row[3]),
-								distinct_users=_as_int(row[4]),
-								max_model_score=_as_float(row[5]),
+						if is_merchant:
+							cat = _as_str(row[1])
+							nodes.append(
+								GraphSecondaryRecord(
+									entity_type=etype,
+									id=eid,
+									merchant_category=cat or None,
+									tx_count=_as_int(row[2]),
+									flagged_tx_count=_as_int(row[3]),
+									distinct_users=_as_int(row[4]),
+									max_model_score=_as_float(row[5]),
+								)
 							)
-						)
-						edges.append(
-							GraphEdgeRecord(
-								user_id=user_id,
-								entity_type=etype,
-								entity_value=eid,
-								rel_type=rel,
-								tx_count=_as_int(row[6]),
-								flagged_tx_count=_as_int(row[7]),
-								total_amount=_as_float(row[8]),
-								max_model_score=_as_float(row[9]),
-								first_tx_at=_as_str(row[10]),
-								last_tx_at=_as_str(row[11]),
+							edges.append(
+								GraphEdgeRecord(
+									user_id=user_id,
+									entity_type=etype,
+									entity_value=eid,
+									rel_type=rel,
+									tx_count=_as_int(row[6]),
+									flagged_tx_count=_as_int(row[7]),
+									total_amount=_as_float(row[8]),
+									max_model_score=_as_float(row[9]),
+									first_tx_at=_as_str(row[10]),
+									last_tx_at=_as_str(row[11]),
+								)
 							)
-						)
-				else:
-					rows = self._exec_cypher(
-						conn,
-						f"""
-						MATCH (u:User {{project_id: $project_id, id: $id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id}})
-						WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-						WITH e,
-						     sum(r.tx_count) AS r_tx,
-						     sum(r.flagged_tx_count) AS r_flg,
-						     sum(r.total_amount) AS r_amt,
-						     max(r.max_model_score) AS r_score,
-						     min(r.first_tx_at) AS r_first,
-						     max(r.last_tx_at) AS r_last
-						MATCH (u2:User {{project_id: $project_id}})-[r2:{rel} {{project_id: $project_id}}]->(e)
-						WHERE $cutoff_day = '' OR r2.day_bucket = '' OR r2.day_bucket >= $cutoff_day
-						RETURN e.id,
-						       sum(r2.tx_count), sum(r2.flagged_tx_count), count(DISTINCT u2.id), max(r2.max_model_score),
-						       r_tx, r_flg, r_amt, r_score, r_first, r_last
-						""",
-						{"project_id": project_id_str, "id": user_id, "cutoff_day": cutoff_day},
-						columns=(
-							"id", "e_tx", "e_flg", "e_users", "e_score",
-							"r_tx", "r_flg", "r_amt", "r_score", "r_first", "r_last",
-						),
-					)
-					for row in rows:
-						eid = _as_str(row[0])
-						nodes.append(
-							GraphSecondaryRecord(
-								entity_type=etype,
-								id=eid,
-								tx_count=_as_int(row[1]),
-								flagged_tx_count=_as_int(row[2]),
-								distinct_users=_as_int(row[3]),
-								max_model_score=_as_float(row[4]),
+						else:
+							nodes.append(
+								GraphSecondaryRecord(
+									entity_type=etype,
+									id=eid,
+									tx_count=_as_int(row[1]),
+									flagged_tx_count=_as_int(row[2]),
+									distinct_users=_as_int(row[3]),
+									max_model_score=_as_float(row[4]),
+								)
 							)
-						)
-						edges.append(
-							GraphEdgeRecord(
-								user_id=user_id,
-								entity_type=etype,
-								entity_value=eid,
-								rel_type=rel,
-								tx_count=_as_int(row[5]),
-								flagged_tx_count=_as_int(row[6]),
-								total_amount=_as_float(row[7]),
-								max_model_score=_as_float(row[8]),
-								first_tx_at=_as_str(row[9]),
-								last_tx_at=_as_str(row[10]),
+							edges.append(
+								GraphEdgeRecord(
+									user_id=user_id,
+									entity_type=etype,
+									entity_value=eid,
+									rel_type=rel,
+									tx_count=_as_int(row[5]),
+									flagged_tx_count=_as_int(row[6]),
+									total_amount=_as_float(row[7]),
+									max_model_score=_as_float(row[8]),
+									first_tx_at=_as_str(row[9]),
+									last_tx_at=_as_str(row[10]),
+								)
 							)
-						)
 		return nodes, edges
 
 	def query_1hop_from_secondary(
@@ -727,30 +861,50 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 		edges: list[GraphEdgeRecord] = []
 		with self._open_age_connection() as conn:
 			cutoff_day = self._resolve_cutoff_day(conn, project_id_str, ctx.days)
-			rows = self._exec_cypher(
-				conn,
-				f"""
-				MATCH (u:User {{project_id: $project_id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id, id: $id}})
-				WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-				WITH u,
-				     sum(r.tx_count) AS r_tx,
-				     sum(r.flagged_tx_count) AS r_flg,
-				     sum(r.total_amount) AS r_amt,
-				     max(r.max_model_score) AS r_score,
-				     min(r.first_tx_at) AS r_first,
-				     max(r.last_tx_at) AS r_last
-				MATCH (ud:UserDay {{project_id: $project_id, user_id: u.id}})
-				WHERE $cutoff_day = '' OR ud.day_bucket = '' OR ud.day_bucket >= $cutoff_day
-				RETURN u.id,
-				       sum(ud.tx_count), sum(ud.flagged_tx_count), sum(ud.total_amount), max(ud.max_model_score),
-				       r_tx, r_flg, r_amt, r_score, r_first, r_last
-				""",
-				{"project_id": project_id_str, "id": entity_value, "cutoff_day": cutoff_day},
-				columns=(
-					"id", "u_tx", "u_flg", "u_amt", "u_score",
-					"r_tx", "r_flg", "r_amt", "r_score", "r_first", "r_last",
-				),
+			sql = f"""
+			WITH edge_users AS (
+				SELECT
+					{_sql_text('u', 'id')} AS uid,
+					SUM({_sql_int('r', 'tx_count')}) AS r_tx,
+					SUM({_sql_int('r', 'flagged_tx_count')}) AS r_flg,
+					SUM({_sql_float('r', 'total_amount')}) AS r_amt,
+					MAX({_sql_float('r', 'max_model_score')}) AS r_score,
+					COALESCE(MIN({_sql_text('r', 'first_tx_at')}), '') AS r_first,
+					COALESCE(MAX({_sql_text('r', 'last_tx_at')}), '') AS r_last
+				FROM "{self._graph_name}"."{label}" e
+				JOIN "{self._graph_name}"."{rel}" r
+				  ON r.end_id = e.id
+				 AND {_sql_text('r', 'project_id')} = %s
+				 AND {_sql_day_filter('r')}
+				JOIN "{self._graph_name}"."User" u ON u.id = r.start_id
+				WHERE {_sql_text('e', 'project_id')} = %s
+				  AND {_sql_text('e', 'id')} = %s
+				GROUP BY 1
 			)
+			SELECT
+				eu.uid,
+				COALESCE(SUM({_sql_int('ud', 'tx_count')}), 0),
+				COALESCE(SUM({_sql_int('ud', 'flagged_tx_count')}), 0),
+				COALESCE(SUM({_sql_float('ud', 'total_amount')}), 0.0),
+				COALESCE(MAX({_sql_float('ud', 'max_model_score')}), 0.0),
+				eu.r_tx, eu.r_flg, eu.r_amt, eu.r_score, eu.r_first, eu.r_last
+			FROM edge_users eu
+			LEFT JOIN "{self._graph_name}"."UserDay" ud
+			  ON {_sql_text('ud', 'project_id')} = %s
+			 AND {_sql_text('ud', 'user_id')} = eu.uid
+			 AND {_sql_day_filter('ud')}
+			GROUP BY eu.uid, eu.r_tx, eu.r_flg, eu.r_amt, eu.r_score, eu.r_first, eu.r_last
+			"""
+			with conn.cursor() as cur:
+				cur.execute(
+					sql,
+					(
+						project_id_str, cutoff_day, cutoff_day,
+						project_id_str, entity_value,
+						project_id_str, cutoff_day, cutoff_day,
+					),
+				)
+				rows = cur.fetchall()
 			for row in rows:
 				uid = _as_str(row[0])
 				nodes.append(
@@ -788,19 +942,42 @@ class ApacheAgeGraphEngine(IGraphEngineProvider):
 		_col, label, rel = SECONDARY_ENTITY_SPECS[entity_type]
 		with self._open_age_connection() as conn:
 			cutoff_day = self._resolve_cutoff_day(conn, project_id_str, ctx.days)
-			rows = self._exec_cypher(
-				conn,
-				f"""
-				MATCH (u:User {{project_id: $project_id}})-[r:{rel} {{project_id: $project_id}}]->(e:{label} {{project_id: $project_id, id: $id}})
-				WHERE $cutoff_day = '' OR r.day_bucket = '' OR r.day_bucket >= $cutoff_day
-				WITH u, sum(r.flagged_tx_count) AS r_flg
-				MATCH (ud:UserDay {{project_id: $project_id, user_id: u.id}})
-				WHERE $cutoff_day = '' OR ud.day_bucket = '' OR ud.day_bucket >= $cutoff_day
-				RETURN u.id, sum(ud.flagged_tx_count), r_flg
-				""",
-				{"project_id": project_id_str, "id": entity_value, "cutoff_day": cutoff_day},
-				columns=("uid", "u_flg", "r_flg"),
+			sql = f"""
+			WITH edge_users AS (
+				SELECT
+					{_sql_text('u', 'id')} AS uid,
+					SUM({_sql_int('r', 'flagged_tx_count')}) AS r_flg
+				FROM "{self._graph_name}"."{label}" e
+				JOIN "{self._graph_name}"."{rel}" r
+				  ON r.end_id = e.id
+				 AND {_sql_text('r', 'project_id')} = %s
+				 AND {_sql_day_filter('r')}
+				JOIN "{self._graph_name}"."User" u ON u.id = r.start_id
+				WHERE {_sql_text('e', 'project_id')} = %s
+				  AND {_sql_text('e', 'id')} = %s
+				GROUP BY 1
 			)
+			SELECT
+				eu.uid,
+				COALESCE(SUM({_sql_int('ud', 'flagged_tx_count')}), 0) AS u_flg,
+				eu.r_flg
+			FROM edge_users eu
+			LEFT JOIN "{self._graph_name}"."UserDay" ud
+			  ON {_sql_text('ud', 'project_id')} = %s
+			 AND {_sql_text('ud', 'user_id')} = eu.uid
+			 AND {_sql_day_filter('ud')}
+			GROUP BY eu.uid, eu.r_flg
+			"""
+			with conn.cursor() as cur:
+				cur.execute(
+					sql,
+					(
+						project_id_str, cutoff_day, cutoff_day,
+						project_id_str, entity_value,
+						project_id_str, cutoff_day, cutoff_day,
+					),
+				)
+				rows = cur.fetchall()
 		return [
 			GraphUserRiskBrief(
 				user_id=_as_str(row[0]),

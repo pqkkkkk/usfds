@@ -451,9 +451,11 @@ def test_storage_engine_service_rejects_direct_active_engine_switch_and_enforces
 	assert after_fail.status == MaintenanceStatus.FAILED
 	assert config_svc.get_olap_settings().active_engine_id == "duckdb"
 
-	# Retry re-queues ONLY the failed job
+	# Retry re-queues ONLY the failed job and rotates migration_id to fence stale Phase-2 workers
+	orig_migration_id = after_fail.migration_id
 	retry_plan = mig_svc.retry_migration()
 	assert retry_plan.action == "DISPATCH"
+	assert retry_plan.state.migration_id and retry_plan.state.migration_id != orig_migration_id
 	assert [ref[1] for ref in retry_plan.jobs] == [job2.job_id]
 	assert config_svc.get_maintenance_state().status == MaintenanceStatus.MIGRATING
 

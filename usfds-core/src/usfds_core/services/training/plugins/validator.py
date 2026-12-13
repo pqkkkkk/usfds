@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest, PluginValidationResult
+from usfds_core.services.sandbox_env import build_sanitized_subprocess_env
 from usfds_core.services.training.plugins.runner_template import (
     RUNNER_SCRIPT_FILENAME,
     write_runner_script,
@@ -320,6 +321,7 @@ class ModelPluginValidator:
                     capture_output=True,
                     text=True,
                     timeout=self.dry_run_timeout_seconds,
+                    env=build_sanitized_subprocess_env(),
                     check=False,
                 )
             except subprocess.TimeoutExpired:
@@ -408,6 +410,7 @@ class ModelPluginValidator:
                     capture_output=True,
                     text=True,
                     timeout=self.dry_run_timeout_seconds,
+                    env=build_sanitized_subprocess_env(),
                     check=False,
                 )
             except subprocess.TimeoutExpired:

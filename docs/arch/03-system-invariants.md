@@ -1,5 +1,5 @@
 # 03 — Architecture Principles & System Invariants
-<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added. [26-11-29] INV-003 & INV-011 updated (ISS-065). [26-11-30] P-02, P-04, INV-016 updated (ISS-066, ISS-067). [26-12-01] INV-012 updated. [26-12-03] Removed INV-012..014 (moved FE layering to usfds-frontend-change skill; domain rules live in 02/modules), simplified INV-011, removed duplicate Guardrail matrix, fixed INV-001/003 drifts. [26-12-12] ISS-074: P-01 & INV-008 updated for runtime OLAP/Graph storage engine config and maintenance migration. -->
+<!-- [26-11-27] Created (INV-001..015). [26-11-28] English rewrite; principles P-01..P-04 and INV-016 added. [26-11-29] INV-003 & INV-011 updated (ISS-065). [26-11-30] P-02, P-04, INV-016 updated (ISS-066, ISS-067). [26-12-01] INV-012 updated. [26-12-03] Removed INV-012..014 (moved FE layering to usfds-frontend-change skill; domain rules live in 02/modules), simplified INV-011, removed duplicate Guardrail matrix, fixed INV-001/003 drifts. [26-12-12] ISS-074: P-01 & INV-008 updated for runtime OLAP/Graph storage engine config and maintenance migration. [26-12-13] ISS-076: Added INV-004 subprocess env allowlist, 9 pure executors under INV-005, 13/13 handler Phase 2 zero-session guard under INV-008, and removed handlers.py from INV-016 allowlist. -->
 
 Read this file for **every** task (plan and review).
 
@@ -24,9 +24,9 @@ Read this file for **every** task (plan and review).
 
 ### `P-03` — Compute-isolated workloads
 - **Rule:**
-  - The API runs only business logic (validate, authorize, persist, dispatch). Full-dataset computation runs as a **self-contained job** (DTO in → `IFileStorage` / presigned URLs → notifier out) with no DB session or credentials (`INV-004`, `INV-005`).
+  - The API runs only business logic (validate, authorize, persist, dispatch). Full-dataset computation runs as a **self-contained job** (DTO in → `IFileStorage` / presigned URLs → notifier/result DTO out) via 9 pure DB-free compute executors (`ISS-076`) with no DB session or credentials (`INV-004`, `INV-005`). <!-- [26-12-13] -->
   - **Exception:** bounded interactive reads (pagination, graph neighbor expansion, dataset preview) stay in the API behind a port with bounded resources (`INV-007`).
-- **Guard:** Tier 3 (`usfds-review`) + Tier 1 `INV-005` executor guard · **Gap:** `ISS-056` (non-training remote compute; some routers still run full-data compute).
+- **Guard:** Tier 3 (`usfds-review`) + Tier 1 `INV-005` 9-executor AST guard · **Gap:** `ISS-056` (offloading non-training pure executors to remote compute; sync endpoints still run in-process when queue dispatch is off).
 
 ### `P-04` — Dependency inversion
 - **Rule:** `usfds-core` depends only on ports; concrete adapters live in `usfds-infra` and are wired at composition roots (`usfds-server/providers`, `usfds-worker/main`). **Sole exception:** job executors (`executor.py`) may import compute libraries directly.
@@ -55,9 +55,9 @@ Read this file for **every** task (plan and review).
 ### `INV-004` — File I/O boundary & user-code sandbox
 - **Rule:**
   - In S3 mode the server never reads a client-supplied local path (`ISS-015`). Plugin uploads are size-capped (`USFDS_MAX_PLUGIN_UPLOAD_MB`) and non-blocking (`ISS-016`, `ISS-019`).
-  - User code (`SCRIPT` model plugins, `PYTHON_CODE` features) passes an AST import/builtin validator and runs in a timed-out subprocess (`ISS-022`).
+  - User code (`SCRIPT` model plugins, `PYTHON_CODE` features) passes an AST import/builtin validator and runs in a timed-out subprocess (`ISS-022`) under an allowlist-only sanitized environment (`sandbox_env.py`, stripping `USFDS_*`, DB, S3, and cloud secrets) <!-- [26-12-13] ISS-076 -->.
   - Remote compute receives only `PresignedUrlStorage` with bounded TTL — **never** S3 or DB credentials.
-- **Guard:** Tier 2 (`test_feature_management.py`, `test_modal_provider.py`, `test_s3_storage.py`) + Tier 3.
+- **Guard:** Tier 2 (`test_feature_management.py`, `test_modal_provider.py`, `test_s3_storage.py`, `test_compute_executors.py`) + Tier 3.
 
 ---
 
@@ -66,9 +66,9 @@ Read this file for **every** task (plan and review).
 ### `INV-005` — Clean Architecture boundary & DB-free executors
 - **Rule:**
   - `usfds-core` never imports `usfds_infra`, `usfds_server`, `usfds_worker`, `sqlalchemy`, `fastapi`, `boto3`, `bullmq`, or `modal`.
-  - `TrainingRunExecutor` and `BatchInferenceExecutor` never receive a SQLAlchemy session or repository (only DTO payloads, `IFileStorage`, and notifier/result objects).
+  - All 9 pure compute executors (`DataIngestionExecutor`, `SchemaMappingExecutor`, `FeatureEngineeringExecutor`, `PluginDryRunExecutor`, `RuleExecutor.backtest_from_storage`, `TrainingRunExecutor`, `BatchInferenceExecutor`, `DuckDBLabelFeedbackMaterializer` feedback + combine) never receive or import a SQLAlchemy session, `usfds_infra.database`, or repository (only DTO payloads, `IFileStorage`, and optional result/notifier objects) <!-- [26-12-13] ISS-076 -->.
   - FastAPI routers never import ORM tables/models from `usfds_infra.database.{models,tables,case_models}`.
-- **Guard:** Tier 1 (`usfds-core/tests/test_architecture_guards.py` + `usfds-server/tests/test_route_security_guard.py`).
+- **Guard:** Tier 1 (`test_all_9_compute_executors_have_zero_repository_or_sqlalchemy_imports` in `usfds-core/tests/test_architecture_guards.py` + `usfds-server/tests/test_route_security_guard.py`).
 
 ### `INV-006` — PostgreSQL compatibility & single migration path
 - **Rule:** All SQL / ORM / DDL is PostgreSQL-compatible even though tests run on SQLite (`ISS-018`). Schema changes go only through Alembic with **one head**, `schema_drift == []`, and offline-renderable PostgreSQL SQL (`ISS-020`).
@@ -82,14 +82,14 @@ Read this file for **every** task (plan and review).
 - **Rule:**
   - CPU-bound handlers in `usfds-worker` run via `asyncio.to_thread` to keep the BullMQ lock alive; fire-and-forget jobs (`training_run`, `batch_inference`) exit immediately if DB status is already terminal.
   - `JOB_*` / `QUEUE_*` catalogs in `usfds-infra`, `usfds-worker`, and `InlineJobQueue` stay 1:1; deterministic errors are wrapped in `UnrecoverableError` (`ISS-021`).
-  - Background pollers and async sync handlers split *read DB → network/storage I/O without a DB session → write DB*.
-  - <!-- [26-12-06] ISS-070 --> `source_ingestion` (and the Auto-Pull poller) never holds a DB session across the external extract; `ingestion_runs` terminal states are immutable and a terminal BullMQ failure syncs the run to `FAILED`, a stale RUNNING run is failed on redelivery, an enqueue failure fails the run, and Push / admin-test endpoints commit before streaming the body or calling the connector.
+  - **Model A strict 2/3-phase DB hygiene (13/13 worker handlers & background pollers):** every worker handler and poller splits *short OLTP Phase 1 read/lock → compute/network/storage Phase 2 with **zero open OLTP sessions** → short OLTP Phase 3 commit/failure sync* (`ISS-076`) <!-- [26-12-13] -->.
+  - <!-- [26-12-06] ISS-070 --> `source_ingestion` (and the Auto-Pull poller) never holds a DB session across the external extract (neither `PULL` nor `PUSH_API`); `ingestion_runs` terminal states are immutable and a terminal BullMQ failure syncs the run to `FAILED`, a stale RUNNING run is failed on redelivery, an enqueue failure fails the run, and Push / admin-test endpoints commit before streaming the body or calling the connector.
   - <!-- [26-12-12] ISS-074 --> `StorageMigrationPoller`, storage engine connection tests, `handle_olap_sync`, and `handle_graph_sync` enforce 3-phase DB hygiene, drain active `SYNCING` rows (with cross-engine stale recovery), fence Phase 1/3 and terminal failed listener writes by `migration_id`, fan out idempotent backfill jobs (`mig-{migration_id}-{job_id}`), and run `GraphSyncService.full_rebuild` per job (`INV-007`).
-- **Guard:** Tier 1 (`usfds-worker/tests/test_worker_guards.py`) + Tier 2 (`test_queue_mode_api.py`, `test_queue_timeout_api.py`, `test_remote_poller.py`, `test_ingestion_api.py`, `test_storage_engine_migration_api.py`) + Tier 3.
+- **Guard:** Tier 1 (`test_all_13_worker_handlers_hold_zero_oltp_sessions_during_phase2` in `usfds-worker/tests/test_worker_guards.py`) + Tier 2 (`test_queue_mode_api.py`, `test_queue_timeout_api.py`, `test_remote_poller.py`, `test_ingestion_api.py`, `test_ingestion_runner_hygiene.py`, `test_storage_engine_migration_api.py`) + Tier 3.
 
 ### `INV-016` — No pandas for data processing
-- **Rule:** New code never uses `pandas` in `usfds-core`, `usfds-infra`, `usfds-server`, or `usfds-worker` (neither `import pandas` nor `.df()` / `.fetchdf()` / `.to_pandas()`). Use bounded DuckDB (`INV-007`) or PyArrow; pass NumPy / Arrow at model fit/predict boundaries. Legacy files stay frozen in a shrink-only allowlist (sole approved exception: `services/training/models/deep/frame_features.py`).
-- **Guard:** Tier 1 (`test_pandas_imports_limited_to_allowlist`, `test_pandas_allowlist_has_no_stale_entries` in `test_architecture_guards.py`) · **Gap:** `ISS-055`.
+- **Rule:** New code never uses `pandas` in `usfds-core`, `usfds-infra`, `usfds-server`, or `usfds-worker` (`0` pandas in `usfds-worker` after removing `handlers.py` from allowlist <!-- [26-12-13] ISS-076 -->; neither `import pandas` nor `.df()` / `.fetchdf()` / `.to_pandas()`). Use bounded DuckDB (`INV-007`) or PyArrow; pass NumPy / Arrow at model fit/predict boundaries. Legacy files stay frozen in a shrink-only allowlist (sole approved exception: `services/training/models/deep/frame_features.py`).
+- **Guard:** Tier 1 (`test_pandas_imports_limited_to_allowlist`, `test_pandas_allowlist_has_no_stale_entries`, `test_all_9_compute_executors_have_zero_repository_or_sqlalchemy_imports` in `test_architecture_guards.py`) · **Gap:** `ISS-055`.
 
 ---
 
