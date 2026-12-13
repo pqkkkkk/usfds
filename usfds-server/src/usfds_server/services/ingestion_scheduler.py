@@ -16,9 +16,12 @@ from uuid import UUID
 from sqlalchemy.orm import Session, sessionmaker
 
 from usfds_core.domain.entities.enums import IngestionRunStatus
+from usfds_core.domain.schemas.storage_engine_config import MaintenanceStatus
 from usfds_core.storage.base_storage import IFileStorage
+from usfds_infra.database import SqlSystemSettingsRepository
 from usfds_infra.ingestion.runner import build_source_ingestion_service, execute_ingestion_run, fail_pending_run
 from usfds_infra.job_queue import JOB_SOURCE_INGESTION, QUEUE_DATA_PIPELINE
+from usfds_infra.storage_engines import read_maintenance_state
 
 logger = logging.getLogger("usfds_server.ingestion_scheduler")
 
@@ -53,6 +56,10 @@ class IngestionSchedulerPoller:
 
 		pending: List[UUID] = []
 		with session_factory() as session:  # Phase 1
+			m_state = read_maintenance_state(SqlSystemSettingsRepository(session))
+			if m_state.status != MaintenanceStatus.IDLE:
+				logger.debug("Skipping IngestionSchedulerPoller tick during Maintenance Mode (%s)", m_state.status.value)
+				return 0
 			service = build_source_ingestion_service(session, storage, cipher, registry, job_queue)
 			runs = service.dispatch_due_schedules()
 			session.commit()

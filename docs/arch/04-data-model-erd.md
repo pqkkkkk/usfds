@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). -->
+<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). [26-12-12] ISS-074: system_settings keys/category updated for storage_engine.{olap,graph} & system.maintenance. -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -286,14 +286,15 @@ erDiagram
     users ||--o{ ingestion_api_keys : "created_by (RESTRICT)"
 
     system_settings {
-        string setting_key PK "e.g. ingestion.policy, label_feedback"
-        string category "ingestion | LABEL_FEEDBACK | graph | warehouse"
+        string setting_key PK "e.g. ingestion.policy, label_feedback, storage_engine.olap, storage_engine.graph, system.maintenance"
+        string category "ingestion | LABEL_FEEDBACK | graph | warehouse | system"
         json value "JSONB on PostgreSQL"
         string updated_by "nullable"
         string updated_by_user_id FK "nullable"
         datetime created_at
         datetime updated_at
     }
+    %% [26-12-12] ISS-074: storage_engine.{olap,graph} & system.maintenance stored in system_settings (Fernet secrets inside JSON).
 
     data_source_connections {
         string connection_id PK

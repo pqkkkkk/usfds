@@ -1,21 +1,35 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Users, Shield, Database, ArrowLeft, Plug } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Users, Shield, Database, ArrowLeft, Plug, HardDrive } from 'lucide-react';
 import { SystemMetadataAdminTab } from '@/components/modules/data_management/SystemMetadataAdminTab';
 import { IngestionConfigAdminTab } from '@/components/modules/data_management/IngestionConfigAdminTab';
 import { RolesPermissionsTab } from '@/components/modules/admin/RolesPermissionsTab';
+import { StorageEnginesAdminTab } from '@/components/modules/admin/StorageEnginesAdminTab';
 import { UsersAdminTab } from '@/components/modules/admin/UsersAdminTab';
 import { useActorContext } from '@/hooks/useActorContext';
 import { useAdminRbac } from '@/hooks/useAdminRbac';
 import { useAuth } from '@/hooks/useAuth';
 
-type AdminTab = 'users' | 'roles' | 'metadata' | 'ingestion';
+type AdminTab = 'users' | 'roles' | 'metadata' | 'ingestion' | 'storage-engines';
+
+function parseAdminTab(raw: string | null): AdminTab {
+	if (raw === 'roles' || raw === 'metadata' || raw === 'ingestion' || raw === 'storage-engines') {
+		return raw;
+	}
+	return 'users';
+}
 
 export function AdminUsersPage() {
 	const navigate = useNavigate();
+	const [searchParams, setSearchParams] = useSearchParams();
 	const { hasPermission } = useAuth();
 	const { actor, loading: authLoading, features } = useActorContext();
-	const [tab, setTab] = useState<AdminTab>('users');
+	const tab = parseAdminTab(searchParams.get('tab'));
+
+	const selectTab = (next: AdminTab) => {
+		const updated = new URLSearchParams(searchParams);
+		updated.set('tab', next);
+		setSearchParams(updated, { replace: true });
+	};
 
 	const canViewUsersTab = Boolean(actor?.is_system_admin || hasPermission('user:read'));
 	const canViewRolesTab = features.viewRoles.allowed;
@@ -34,7 +48,7 @@ export function AdminUsersPage() {
 	const activeTab: AdminTab =
 		(tab === 'users' && canViewUsersTab) ||
 		(tab === 'roles' && canViewRolesTab) ||
-		((tab === 'metadata' || tab === 'ingestion') && canManageMetadataTab)
+		((tab === 'metadata' || tab === 'ingestion' || tab === 'storage-engines') && canManageMetadataTab)
 			? tab
 			: firstAllowedTab;
 
@@ -54,8 +68,8 @@ export function AdminUsersPage() {
 		isMutatingUser,
 		isMutatingRole,
 	} = useAdminRbac({
-		enabledUsers: !authLoading && canViewUsersTab,
-		enabledRoles: !authLoading && canViewRolesTab,
+		enabledUsers: !authLoading && canViewUsersTab && activeTab !== 'storage-engines',
+		enabledRoles: !authLoading && canViewRolesTab && activeTab !== 'storage-engines',
 	});
 
 	if (authLoading) {
@@ -103,7 +117,7 @@ export function AdminUsersPage() {
 						{canViewUsersTab && (
 							<button
 								type="button"
-								onClick={() => setTab('users')}
+								onClick={() => selectTab('users')}
 								className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
 									activeTab === 'users'
 										? 'bg-brand-600 text-white'
@@ -117,7 +131,7 @@ export function AdminUsersPage() {
 						{canViewRolesTab && (
 							<button
 								type="button"
-								onClick={() => setTab('roles')}
+								onClick={() => selectTab('roles')}
 								className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
 									activeTab === 'roles'
 										? 'bg-brand-600 text-white'
@@ -131,7 +145,7 @@ export function AdminUsersPage() {
 						{canManageMetadataTab && (
 							<button
 								type="button"
-								onClick={() => setTab('metadata')}
+								onClick={() => selectTab('metadata')}
 								className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
 									activeTab === 'metadata'
 										? 'bg-brand-600 text-white'
@@ -145,7 +159,7 @@ export function AdminUsersPage() {
 						{canManageMetadataTab && (
 							<button
 								type="button"
-								onClick={() => setTab('ingestion')}
+								onClick={() => selectTab('ingestion')}
 								className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
 									activeTab === 'ingestion'
 										? 'bg-brand-600 text-white'
@@ -156,10 +170,24 @@ export function AdminUsersPage() {
 								Nguồn dữ liệu & Nạp tự động
 							</button>
 						)}
+						{canManageMetadataTab && (
+							<button
+								type="button"
+								onClick={() => selectTab('storage-engines')}
+								className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${
+									activeTab === 'storage-engines'
+										? 'bg-brand-600 text-white'
+										: 'bg-dark-900 border border-dark-700 text-slate-300'
+								}`}
+							>
+								<HardDrive className="w-3.5 h-3.5" />
+								Động cơ lưu trữ & Bảo trì
+							</button>
+						)}
 					</div>
 				</div>
 
-				{loadError && (
+				{loadError && activeTab !== 'storage-engines' && (
 					<div role="alert" className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-400">
 						{loadError}
 					</div>
@@ -169,6 +197,8 @@ export function AdminUsersPage() {
 					<SystemMetadataAdminTab />
 				) : activeTab === 'ingestion' && canManageMetadataTab ? (
 					<IngestionConfigAdminTab />
+				) : activeTab === 'storage-engines' && canManageMetadataTab ? (
+					<StorageEnginesAdminTab />
 				) : isLoading ? (
 					<div className="text-xs text-slate-400">Đang tải dữ liệu...</div>
 				) : activeTab === 'users' && canViewUsersTab ? (

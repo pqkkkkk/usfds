@@ -574,6 +574,23 @@ export function NetworkGraphExplorer({
 						</span>
 					</div>
 				)}
+				{engineStatus &&
+					engineStatus.requires_sync &&
+					engineStatus.available &&
+					engineStatus.sync_summary.total_completed_jobs > 0 &&
+					engineStatus.sync_summary.synced_jobs < engineStatus.sync_summary.total_completed_jobs && (
+						<div
+							role="status"
+							className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+						>
+							<AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />
+							<span>
+								Dữ liệu đồ thị chưa đồng bộ đầy đủ (
+								{engineStatus.sync_summary.synced_jobs}/{engineStatus.sync_summary.total_completed_jobs} phiên). Một số
+								liên kết mới nhất có thể chưa hiển thị trên {engineStatus.display_name}.
+							</span>
+						</div>
+					)}
 				<form
 					onSubmit={(event) => {
 						event.preventDefault();

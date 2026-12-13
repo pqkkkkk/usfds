@@ -1,6 +1,6 @@
 """OLAP Engine Synchronization & Status Domain Service (ISS-067)."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Optional
 from uuid import UUID
@@ -69,13 +69,30 @@ class OlapSyncService:
 				reason or f"OLAP analytic engine '{self.analytic_engine.engine_id}' is not available."
 			)
 
-	def validate_sync_preconditions(self, project_id: UUID, mode: str = "incremental") -> None:
+	def validate_sync_preconditions(
+		self,
+		project_id: UUID,
+		mode: str = "incremental",
+		*,
+		allow_archived: bool = False,
+	) -> None:
 		"""Public precondition check for manual or queued sync: active project, valid mode, available engine."""
-		self._validate_project(project_id, allow_archived=False)
+		self._validate_project(project_id, allow_archived=allow_archived)
 		norm_mode = (mode or "incremental").strip().lower()
 		if norm_mode not in ("incremental", "full_rebuild"):
 			raise ValueError(f"Unsupported OLAP sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
 		self._require_available()
+
+	def recover_stale_syncing(self, timeout_minutes: int = 30) -> int:
+		"""Transition stale SYNCING records older than `timeout_minutes` back to FAILED."""
+		if self.olap_sync_repo is None or not self.analytic_engine.requires_sync:
+			return 0
+		cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(1, int(timeout_minutes)))
+		return self.olap_sync_repo.fail_stale_syncing(
+			self.analytic_engine.engine_id,
+			cutoff,
+			f"Tác vụ đồng bộ OLAP bị quá thời gian chờ ({timeout_minutes} phút).",
+		)
 
 	def get_engine_status(self, project_id: UUID) -> OlapEngineStatus:
 		"""Return safe engine readiness and per-project sync counters (never includes secrets)."""
@@ -220,6 +237,8 @@ class OlapSyncService:
 			return synced_rec
 		except Exception as exc:
 			fail_at = datetime.now(timezone.utc)
+			from usfds_core.domain.schemas.storage_engine_config import sanitize_error_message
+
 			failed_rec = OlapSyncRecord(
 				project_id=job.project_id,
 				engine_id=self.analytic_engine.engine_id,
@@ -227,7 +246,7 @@ class OlapSyncService:
 				status=OlapSyncStatus.FAILED,
 				records_synced=0,
 				source_fingerprint=_job_fingerprint(job),
-				error_message=str(exc),
+				error_message=sanitize_error_message(str(exc)),
 				attempt_count=attempts,
 				synced_at=existing.synced_at if existing else None,
 				updated_at=fail_at,
@@ -236,14 +255,63 @@ class OlapSyncService:
 				self.olap_sync_repo.upsert(failed_rec)
 			raise
 
+	def prepare_queue_sync(
+		self,
+		project_id: UUID,
+		mode: str = "incremental",
+		job_id: Optional[UUID] = None,
+		*,
+		allow_archived: bool = False,
+	) -> tuple[bool, list[DetectionJob]]:
+		"""Validate preconditions, select target jobs, and mark them PENDING before async queue enqueue."""
+		self.validate_sync_preconditions(project_id, mode=mode, allow_archived=allow_archived)
+		if not self.analytic_engine.requires_sync:
+			return False, []
+		norm_mode = (mode or "incremental").strip().lower()
+		all_jobs = self.detection_job_repo.list_by_project(project_id) if self.detection_job_repo else []
+		completed_jobs = [j for j in all_jobs if _is_completed_job(j)]
+
+		if job_id is not None:
+			matched = [j for j in completed_jobs if j.job_id == job_id]
+			if not matched:
+				raise LookupError(f"Completed DetectionJob '{job_id}' not found in project '{project_id}'.")
+			target_jobs = matched
+		elif norm_mode == "full_rebuild":
+			target_jobs = completed_jobs
+		else:
+			existing_by_job = (
+				{
+					r.detection_job_id: r
+					for r in self.olap_sync_repo.list_by_project(project_id, engine_id=self.analytic_engine.engine_id)
+				}
+				if self.olap_sync_repo
+				else {}
+			)
+			target_jobs = []
+			for job in completed_jobs:
+				rec = existing_by_job.get(job.job_id)
+				if rec is None:
+					target_jobs.append(job)
+					continue
+				st = rec.status.value if hasattr(rec.status, "value") else str(rec.status)
+				if st != OlapSyncStatus.SYNCED.value or (rec.source_fingerprint and rec.source_fingerprint != _job_fingerprint(job)):
+					target_jobs.append(job)
+
+		for job in target_jobs:
+			self.mark_job_pending(job)
+		return True, target_jobs
+
 	def sync_project(
 		self,
 		project_id: UUID,
 		mode: str = "incremental",
 		job_id: Optional[UUID] = None,
+		*,
+		allow_archived: bool = False,
+		skip_purge: bool = False,
 	) -> OlapSyncResult:
-		"""Run incremental or full_rebuild sync for a project (blocks ARCHIVED projects with 409)."""
-		self._validate_project(project_id, allow_archived=False)
+		"""Run incremental or full_rebuild sync for a project (blocks ARCHIVED projects with 409 unless allow_archived=True)."""
+		self._validate_project(project_id, allow_archived=allow_archived)
 		norm_mode = (mode or "incremental").strip().lower()
 		if norm_mode not in ("incremental", "full_rebuild"):
 			raise ValueError(f"Unsupported OLAP sync mode '{mode}'. Expected 'incremental' or 'full_rebuild'.")
@@ -267,10 +335,11 @@ class OlapSyncService:
 				raise LookupError(f"Completed DetectionJob '{job_id}' not found in project '{project_id}'.")
 			target_jobs = matched
 		elif norm_mode == "full_rebuild":
-			self.analytic_engine.ensure_schema()
-			self.analytic_engine.purge_project(project_id)
-			if self.olap_sync_repo:
-				self.olap_sync_repo.delete_by_project(project_id, engine_id=self.analytic_engine.engine_id)
+			if not skip_purge:
+				self.analytic_engine.ensure_schema()
+				self.analytic_engine.purge_project(project_id)
+				if self.olap_sync_repo:
+					self.olap_sync_repo.delete_by_project(project_id, engine_id=self.analytic_engine.engine_id)
 			target_jobs = completed_jobs
 		else:
 			existing_records = (
@@ -304,7 +373,10 @@ class OlapSyncService:
 				result.jobs_synced += 1
 				result.records_synced += int(rec.records_synced or 0)
 			except Exception as exc:
-				logger.warning("OLAP sync failed for job %s (engine=%s): %s", job.job_id, self.analytic_engine.engine_id, exc)
+				from usfds_core.domain.schemas.storage_engine_config import sanitize_error_message
+
+				safe_err = sanitize_error_message(str(exc))
+				logger.warning("OLAP sync failed for job %s (engine=%s): %s", job.job_id, self.analytic_engine.engine_id, safe_err)
 				result.jobs_failed += 1
-				result.errors.append(f"{job.job_id}: {exc}")
+				result.errors.append(f"{job.job_id}: {safe_err}")
 		return result

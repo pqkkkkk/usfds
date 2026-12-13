@@ -9,3 +9,4 @@ export * from './project';
 export * from './insightReport';
 export * from './feature';
 export * from './customReport';
+export * from './storageEngines';

@@ -12,6 +12,10 @@ class ISystemSettingsRepository(ABC):
 	def get(self, setting_key: str) -> Optional[SystemSetting]:
 		raise NotImplementedError
 
+	def get_for_update(self, setting_key: str) -> Optional[SystemSetting]:
+		"""Fetch setting row with an update lock when supported by the backend."""
+		return self.get(setting_key)
+
 	@abstractmethod
 	def list_by_category(self, category: Optional[str] = None) -> List[SystemSetting]:
 		raise NotImplementedError

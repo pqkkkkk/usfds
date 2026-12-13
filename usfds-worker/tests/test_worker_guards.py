@@ -482,3 +482,33 @@ def test_worker_guards_include_feedback_combine_and_terminal_failure_sync(
 		)
 		assert next_job.status == FeedbackJobStatus.PENDING
 		session.commit()
+
+
+def test_worker_failed_listener_queues_include_analytics_for_storage_sync():
+	"""INV-008 / ISS-074: _serve() must attach failed listener to QUEUE_ANALYTICS (JOB_OLAP_SYNC / JOB_GRAPH_SYNC) and all other terminal sync queues."""
+	from usfds_infra.job_queue import (
+		JOB_BATCH_INFERENCE,
+		JOB_GRAPH_SYNC,
+		JOB_LABEL_FEEDBACK_SYNC,
+		JOB_OLAP_SYNC,
+		JOB_SOURCE_INGESTION,
+		JOB_TRAINING_RUN,
+		QUEUE_ANALYTICS,
+		QUEUE_BATCH_INFERENCE,
+		QUEUE_DATA_PIPELINE,
+		QUEUE_TRAINING,
+	)
+	from usfds_worker.main import _TERMINAL_FAILED_LISTENER_QUEUES, _TERMINAL_SYNC_JOB_NAMES
+
+	assert JOB_OLAP_SYNC in _TERMINAL_SYNC_JOB_NAMES
+	assert JOB_GRAPH_SYNC in _TERMINAL_SYNC_JOB_NAMES
+	for expected_queue in (QUEUE_TRAINING, QUEUE_BATCH_INFERENCE, QUEUE_DATA_PIPELINE, QUEUE_ANALYTICS):
+		assert expected_queue in _TERMINAL_FAILED_LISTENER_QUEUES
+	assert {
+		JOB_TRAINING_RUN,
+		JOB_BATCH_INFERENCE,
+		JOB_SOURCE_INGESTION,
+		JOB_LABEL_FEEDBACK_SYNC,
+		JOB_OLAP_SYNC,
+		JOB_GRAPH_SYNC,
+	}.issubset(set(_TERMINAL_SYNC_JOB_NAMES))

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from usfds_core.domain.entities.enums import OlapSyncStatus
@@ -115,6 +115,38 @@ class SqlOlapSyncRepository(IOlapSyncRepository):
 		stmt = stmt.order_by(OlapSyncStateModel.updated_at.desc(), OlapSyncStateModel.sync_id.asc())
 		rows = self.session.execute(stmt).scalars().all()
 		return [self._to_entity(r) for r in rows]
+
+	def list_by_engine(self, engine_id: str) -> List[OlapSyncRecord]:
+		stmt = (
+			select(OlapSyncStateModel)
+			.where(OlapSyncStateModel.engine_id == engine_id.strip().lower())
+			.order_by(OlapSyncStateModel.updated_at.desc(), OlapSyncStateModel.sync_id.asc())
+		)
+		rows = self.session.execute(stmt).scalars().all()
+		return [self._to_entity(r) for r in rows]
+
+	def fail_stale_syncing(
+		self,
+		engine_id: Optional[str],
+		older_than: datetime,
+		error_message: str,
+	) -> int:
+		cutoff = _to_utc(older_than) or datetime.now(timezone.utc)
+		now = datetime.now(timezone.utc)
+		stmt = update(OlapSyncStateModel).where(
+			OlapSyncStateModel.status == OlapSyncStatus.SYNCING.value,
+			OlapSyncStateModel.updated_at < cutoff,
+		)
+		if engine_id is not None:
+			stmt = stmt.where(OlapSyncStateModel.engine_id == engine_id.strip().lower())
+		stmt = stmt.values(
+			status=OlapSyncStatus.FAILED.value,
+			error_message=str(error_message or "")[:2000],
+			updated_at=now,
+		)
+		res = self.session.execute(stmt)
+		self.session.flush()
+		return int(res.rowcount or 0)
 
 	def delete_by_project(
 		self,

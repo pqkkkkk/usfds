@@ -42,6 +42,18 @@ class SqlSystemSettingsRepository(ISystemSettingsRepository):
 		row = self.session.get(SystemSettingModel, setting_key)
 		return self._to_entity(row) if row is not None else None
 
+	def get_for_update(self, setting_key: str) -> Optional[SystemSetting]:
+		dialect = self.session.bind.dialect.name if self.session.bind is not None else ""
+		if dialect == "sqlite":
+			return self.get(setting_key)
+		stmt = (
+			select(SystemSettingModel)
+			.where(SystemSettingModel.setting_key == setting_key)
+			.with_for_update()
+		)
+		row = self.session.execute(stmt).scalar_one_or_none()
+		return self._to_entity(row) if row is not None else None
+
 	def list_by_category(self, category: Optional[str] = None) -> List[SystemSetting]:
 		stmt = select(SystemSettingModel).order_by(SystemSettingModel.setting_key)
 		if category is not None:

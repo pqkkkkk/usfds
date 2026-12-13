@@ -239,6 +239,18 @@ class _FakeSyncRepo(IGraphSyncRepository):
 			if rec.project_id == project_id and (engine_id is None or rec.engine_id == engine_id)
 		]
 
+	def list_by_engine(self, engine_id: str) -> list[GraphSyncRecord]:
+		return [rec for rec in self._records.values() if rec.engine_id == engine_id]
+
+	def fail_stale_syncing(self, engine_id: str, older_than: datetime, error_message: str) -> int:
+		cnt = 0
+		for rec in self._records.values():
+			if rec.engine_id == engine_id and rec.status == GraphSyncStatus.SYNCING and rec.updated_at < older_than:
+				rec.status = GraphSyncStatus.FAILED
+				rec.error_message = error_message
+				cnt += 1
+		return cnt
+
 	def upsert(self, record: GraphSyncRecord) -> GraphSyncRecord:
 		key = (record.project_id, record.engine_id, record.detection_job_id)
 		existing = self._records.get(key)
@@ -480,7 +492,7 @@ def test_graph_sync_service_incremental_and_full_rebuild_updates_sync_state():
 	res_full = sync_service.sync_project(project_id, [job1, job2], mode="full_rebuild")
 	assert res_full["synced_jobs"] == 2
 	assert engine.purged_projects == [project_id]
-	assert fact_source.extract_calls[-1] == (project_id, None)
+	assert fact_source.extract_calls[-2:] == [(project_id, job1.job_id), (project_id, job2.job_id)]
 	status = sync_service.get_engine_status(project_id, [job1, job2])
 	assert status["engine_id"] == "apache_age"
 	assert status["sync_summary"]["synced_jobs"] == 2
