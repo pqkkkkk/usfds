@@ -623,7 +623,6 @@ class SchemaMappingExecutor:
 					tmp_mapped = Path(tmp_dir) / "mapped.parquet"
 					copy_query_to_file(conn, select_sql, tmp_mapped, ".parquet")
 					checksum = sha256_file(tmp_mapped)
-					self.file_storage.upload_file(tmp_mapped, storage_path)
 
 					out_cols, out_types = register_file_view(
 						conn,
@@ -638,6 +637,7 @@ class SchemaMappingExecutor:
 						}
 					finally:
 						conn.execute('DROP VIEW IF EXISTS "mapped_out"')
+					self.file_storage.upload_file(tmp_mapped, storage_path)
 			finally:
 				conn.close()
 
