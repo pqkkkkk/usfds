@@ -151,12 +151,14 @@ class GraphStorageSettings(BaseModel):
 
 
 class ActiveWorkloadSummary(BaseModel):
-	"""Counts of active PENDING/RUNNING workloads that must drain before migration."""
+	"""Counts of active PENDING/RUNNING workloads and SYNCING engine jobs that must drain before migration."""
 
 	training_runs: int = 0
 	detection_jobs: int = 0
 	ingestion_runs: int = 0
 	label_feedback_jobs: int = 0
+	olap_sync_jobs: int = 0
+	graph_sync_jobs: int = 0
 
 	@property
 	def total(self) -> int:
@@ -165,6 +167,8 @@ class ActiveWorkloadSummary(BaseModel):
 			+ int(self.detection_jobs)
 			+ int(self.ingestion_runs)
 			+ int(self.label_feedback_jobs)
+			+ int(self.olap_sync_jobs)
+			+ int(self.graph_sync_jobs)
 		)
 
 	def to_dict(self) -> Dict[str, int]:
@@ -173,6 +177,8 @@ class ActiveWorkloadSummary(BaseModel):
 			"detection_jobs": int(self.detection_jobs),
 			"ingestion_runs": int(self.ingestion_runs),
 			"label_feedback_jobs": int(self.label_feedback_jobs),
+			"olap_sync_jobs": int(self.olap_sync_jobs),
+			"graph_sync_jobs": int(self.graph_sync_jobs),
 			"total": self.total,
 		}
 

@@ -127,24 +127,22 @@ class SqlOlapSyncRepository(IOlapSyncRepository):
 
 	def fail_stale_syncing(
 		self,
-		engine_id: str,
+		engine_id: Optional[str],
 		older_than: datetime,
 		error_message: str,
 	) -> int:
 		cutoff = _to_utc(older_than) or datetime.now(timezone.utc)
 		now = datetime.now(timezone.utc)
-		stmt = (
-			update(OlapSyncStateModel)
-			.where(
-				OlapSyncStateModel.engine_id == engine_id.strip().lower(),
-				OlapSyncStateModel.status == OlapSyncStatus.SYNCING.value,
-				OlapSyncStateModel.updated_at < cutoff,
-			)
-			.values(
-				status=OlapSyncStatus.FAILED.value,
-				error_message=str(error_message or "")[:2000],
-				updated_at=now,
-			)
+		stmt = update(OlapSyncStateModel).where(
+			OlapSyncStateModel.status == OlapSyncStatus.SYNCING.value,
+			OlapSyncStateModel.updated_at < cutoff,
+		)
+		if engine_id is not None:
+			stmt = stmt.where(OlapSyncStateModel.engine_id == engine_id.strip().lower())
+		stmt = stmt.values(
+			status=OlapSyncStatus.FAILED.value,
+			error_message=str(error_message or "")[:2000],
+			updated_at=now,
 		)
 		res = self.session.execute(stmt)
 		self.session.flush()

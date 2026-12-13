@@ -759,6 +759,20 @@ class StorageMigrationService:
 		if state.status != MaintenanceStatus.DRAINING:
 			return MigrationDispatchPlan(action="NOOP", state=state)
 
+		now_drain = datetime.now(timezone.utc)
+		olap_timeout = max(1, int(self.config_service.get_olap_settings().stale_sync_timeout_minutes or 30))
+		graph_timeout = max(1, int(self.config_service.get_graph_settings().stale_sync_timeout_minutes or 30))
+		self.olap_sync_repo.fail_stale_syncing(
+			None,
+			now_drain - timedelta(minutes=olap_timeout),
+			f"Tác vụ đồng bộ OLAP quá hạn ({olap_timeout} phút trong trạng thái SYNCING).",
+		)
+		self.graph_sync_repo.fail_stale_syncing(
+			None,
+			now_drain - timedelta(minutes=graph_timeout),
+			f"Tác vụ đồng bộ đồ thị quá hạn ({graph_timeout} phút trong trạng thái SYNCING).",
+		)
+
 		workloads = self.workload_inspector.get_active_workloads()
 		if workloads.total > 0:
 			return MigrationDispatchPlan(action="WAIT", state=state)
@@ -863,11 +877,17 @@ class StorageMigrationService:
 	def mark_purge_completed(
 		self,
 		*,
+		expected_migration_id: Optional[str] = None,
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MaintenanceState:
 		"""Record that target project purge finished cleanly during full_rebuild."""
 		state = self.config_service.get_maintenance_state(for_update=True)
+		if expected_migration_id is not None and (
+			state.status != MaintenanceStatus.MIGRATING
+			or str(state.migration_id or "") != str(expected_migration_id)
+		):
+			return state
 		state.purge_completed = True
 		return self.config_service.save_maintenance_state(
 			state,
@@ -1073,11 +1093,17 @@ class StorageMigrationService:
 		self,
 		error_message: str,
 		*,
+		expected_migration_id: Optional[str] = None,
 		updated_by_user_id: Optional[UUID] = None,
 		actor_username: Optional[str] = None,
 	) -> MaintenanceState:
 		state = self.config_service.get_maintenance_state(for_update=True)
 		if state.status == MaintenanceStatus.IDLE:
+			return state
+		if expected_migration_id is not None and (
+			state.status != MaintenanceStatus.MIGRATING
+			or str(state.migration_id or "") != str(expected_migration_id)
+		):
 			return state
 		state.status = MaintenanceStatus.FAILED
 		state.error_message = sanitize_error_message(error_message or "Chuyển đổi động cơ lưu trữ thất bại.")

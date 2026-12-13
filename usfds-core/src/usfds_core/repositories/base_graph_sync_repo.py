@@ -34,7 +34,7 @@ class IGraphSyncRepository(ABC):
 	@abstractmethod
 	def fail_stale_syncing(
 		self,
-		engine_id: str,
+		engine_id: Optional[str],
 		older_than: datetime,
 		error_message: str,
 	) -> int:

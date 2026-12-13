@@ -83,24 +83,22 @@ class SqlGraphSyncRepository(IGraphSyncRepository):
 
 	def fail_stale_syncing(
 		self,
-		engine_id: str,
+		engine_id: Optional[str],
 		older_than: datetime,
 		error_message: str,
 	) -> int:
 		cutoff = _as_utc(older_than) or datetime.now(timezone.utc)
 		now = datetime.now(timezone.utc)
-		stmt = (
-			update(GraphSyncStateModel)
-			.where(
-				GraphSyncStateModel.engine_id == engine_id.strip().lower(),
-				GraphSyncStateModel.status == GraphSyncStatus.SYNCING.value,
-				GraphSyncStateModel.updated_at < cutoff,
-			)
-			.values(
-				status=GraphSyncStatus.FAILED.value,
-				error_message=str(error_message or "")[:2000],
-				updated_at=now,
-			)
+		stmt = update(GraphSyncStateModel).where(
+			GraphSyncStateModel.status == GraphSyncStatus.SYNCING.value,
+			GraphSyncStateModel.updated_at < cutoff,
+		)
+		if engine_id is not None:
+			stmt = stmt.where(GraphSyncStateModel.engine_id == engine_id.strip().lower())
+		stmt = stmt.values(
+			status=GraphSyncStatus.FAILED.value,
+			error_message=str(error_message or "")[:2000],
+			updated_at=now,
 		)
 		result = self.session.execute(stmt)
 		self.session.flush()

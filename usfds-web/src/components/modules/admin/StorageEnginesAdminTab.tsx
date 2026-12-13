@@ -534,7 +534,10 @@ function StorageEnginesAdminLoaded({ admin, config }: StorageEnginesAdminLoadedP
 							<div className="mt-1 font-mono tabular-nums text-slate-100">
 								Tổng {maintenance.active_workloads.total} (Train {maintenance.active_workloads.training_runs}, Detect{' '}
 								{maintenance.active_workloads.detection_jobs}, Ingest {maintenance.active_workloads.ingestion_runs},
-								Feedback {maintenance.active_workloads.label_feedback_jobs})
+								Feedback {maintenance.active_workloads.label_feedback_jobs}, Sync{' '}
+								{(maintenance.active_workloads.olap_sync_jobs ?? 0) +
+									(maintenance.active_workloads.graph_sync_jobs ?? 0)}
+								)
 							</div>
 						</div>
 						<div className="rounded-lg border border-dark-700 bg-dark-800/60 p-3">

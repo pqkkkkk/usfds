@@ -84,7 +84,7 @@ Read this file for **every** task (plan and review).
   - `JOB_*` / `QUEUE_*` catalogs in `usfds-infra`, `usfds-worker`, and `InlineJobQueue` stay 1:1; deterministic errors are wrapped in `UnrecoverableError` (`ISS-021`).
   - Background pollers and async sync handlers split *read DB → network/storage I/O without a DB session → write DB*.
   - <!-- [26-12-06] ISS-070 --> `source_ingestion` (and the Auto-Pull poller) never holds a DB session across the external extract; `ingestion_runs` terminal states are immutable and a terminal BullMQ failure syncs the run to `FAILED`, a stale RUNNING run is failed on redelivery, an enqueue failure fails the run, and Push / admin-test endpoints commit before streaming the body or calling the connector.
-  - <!-- [26-12-12] ISS-074 --> `StorageMigrationPoller`, storage engine connection tests, `handle_olap_sync`, and `handle_graph_sync` enforce 3-phase DB hygiene, recover stale `SYNCING` records, fan out idempotent backfill jobs (`mig-{migration_id}-{job_id}`), and run `GraphSyncService.full_rebuild` per job (`INV-007`).
+  - <!-- [26-12-12] ISS-074 --> `StorageMigrationPoller`, storage engine connection tests, `handle_olap_sync`, and `handle_graph_sync` enforce 3-phase DB hygiene, drain active `SYNCING` rows (with cross-engine stale recovery), fence Phase 1/3 and terminal failed listener writes by `migration_id`, fan out idempotent backfill jobs (`mig-{migration_id}-{job_id}`), and run `GraphSyncService.full_rebuild` per job (`INV-007`).
 - **Guard:** Tier 1 (`usfds-worker/tests/test_worker_guards.py`) + Tier 2 (`test_queue_mode_api.py`, `test_queue_timeout_api.py`, `test_remote_poller.py`, `test_ingestion_api.py`, `test_storage_engine_migration_api.py`) + Tier 3.
 
 ### `INV-016` — No pandas for data processing

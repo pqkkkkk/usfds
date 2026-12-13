@@ -590,3 +590,96 @@ def test_olap_manual_sync_in_queue_mode_returns_queued_without_blocking(
 	assert duck_data["requires_sync"] is False
 	assert duck_data["queued"] is False
 	assert len([j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_OLAP_SYNC]) == 1
+
+
+def test_migration_drain_waits_for_active_syncing_row_then_proceeds(
+	client_queue_mode, server_settings, monkeypatch
+):
+	"""ISS-074 / INV-008: Active SYNCING rows in olap_sync_state hold newly started migration in DRAINING until cleared."""
+	from datetime import datetime, timezone
+	from usfds_core.domain.entities.olap_sync import OlapSyncRecord
+	from usfds_server import dependencies
+	from usfds_server.services.migration_poller import StorageMigrationPoller
+
+	ch_state = _FakeClickHouseState()
+	_patch_fake_clickhouse(monkeypatch, ch_state)
+	monkeypatch.setattr(server_settings, "credentials_encryption_key", Fernet.generate_key().decode())
+
+	storage = dependencies.get_storage()
+	project_id = uuid4()
+	job_id = uuid4()
+
+	with session_scope(dependencies._session_factory) as s:
+		admin = SqlUserRepository(s).get_by_username("admin")
+		assert admin is not None
+		SqliteProjectRepository(s).save(
+			Project(project_id=project_id, user_id=admin.user_id, project_name="Syncing Drain Proj", status=ProjectStatus.ACTIVE)
+		)
+		rel = f"datasets/{project_id}/inferences/{job_id}/predictions.parquet"
+		_write_predictions_parquet(storage, rel)
+		SqliteDetectionJobRepository(s).save(
+			DetectionJob(
+				job_id=job_id,
+				project_id=project_id,
+				user_id=admin.user_id,
+				job_name="in-flight-sync-job",
+				output_path=rel,
+				score_threshold=0.5,
+				status=DetectionJobStatus.COMPLETED,
+				total_records=2,
+			)
+		)
+		SqlOlapSyncRepository(s).upsert(
+			OlapSyncRecord(
+				project_id=project_id,
+				engine_id="clickhouse",
+				detection_job_id=job_id,
+				status=OlapSyncStatus.SYNCING,
+				updated_at=datetime.now(timezone.utc),
+			)
+		)
+
+	mig_resp = client_queue_mode.post(
+		"/api/v1/system-metadata/storage-engines/migrate",
+		json={
+			"domain": "olap",
+			"target_engine_id": "clickhouse",
+			"config": {"clickhouse": {"host": "ch.internal", "port": 8123}},
+			"secret": {"password": "ch-drain-secret"},
+			"sync_mode": "full_rebuild",
+		},
+	)
+	assert mig_resp.status_code == 200, mig_resp.text
+	mig_data = mig_resp.json()["data"]
+	assert mig_data["status"] == "DRAINING"
+	assert mig_data["active_workloads"]["olap_sync_jobs"] == 1
+	assert mig_data["active_workloads"]["total"] == 1
+
+	mig_poller = StorageMigrationPoller(
+		session_factory_getter=lambda: dependencies._session_factory,
+		storage_getter=dependencies.get_storage,
+		job_queue_getter=lambda: dependencies.get_job_queue(),
+		dispatch_backend_getter=lambda: server_settings.dispatch_backend,
+	)
+	# Must stay in DRAINING while old SYNCING row is active
+	assert mig_poller.poll_once() == 0
+	assert client_queue_mode.get("/api/v1/system-metadata/maintenance-status").json()["data"]["status"] == "DRAINING"
+
+	# Old Phase-2 job finishes/clears to FAILED -> next poll transitions MIGRATING and cuts over cleanly
+	with session_scope(dependencies._session_factory) as s:
+		SqlOlapSyncRepository(s).upsert(
+			OlapSyncRecord(
+				project_id=project_id,
+				engine_id="clickhouse",
+				detection_job_id=job_id,
+				status=OlapSyncStatus.FAILED,
+				error_message="cancelled previous run",
+				updated_at=datetime.now(timezone.utc),
+			)
+		)
+
+	mig_poller.poll_once()
+	final_stat = client_queue_mode.get("/api/v1/system-metadata/maintenance-status").json()["data"]
+	assert final_stat["status"] == "IDLE"
+	assert final_stat["active_olap_engine_id"] == "clickhouse"
+

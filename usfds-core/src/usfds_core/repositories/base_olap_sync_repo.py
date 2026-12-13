@@ -43,11 +43,11 @@ class IOlapSyncRepository(ABC):
 	@abstractmethod
 	def fail_stale_syncing(
 		self,
-		engine_id: str,
+		engine_id: Optional[str],
 		older_than: datetime,
 		error_message: str,
 	) -> int:
-		"""Mark SYNCING records older than `older_than` as FAILED. Returns updated count."""
+		"""Mark SYNCING records older than `older_than` as FAILED (optionally across all engines if engine_id is None)."""
 		pass
 
 	@abstractmethod

@@ -243,12 +243,12 @@ def dispatch_migration_jobs(
 					target_graph_engine.purge_project(pid)
 			with session_scope(session_factory) as s:
 				_cfg, mig_svc = build_migration_services(s, storage)
-				mig_svc.mark_purge_completed()
+				mig_svc.mark_purge_completed(expected_migration_id=state.migration_id)
 	except Exception as exc:
 		logger.error("Storage migration Phase 2 setup/purge failed: %s", exc, exc_info=True)
 		with session_scope(session_factory) as s:
 			_cfg, mig_svc = build_migration_services(s, storage)
-			mig_svc.fail_migration(sanitize_error_message(str(exc)))
+			mig_svc.fail_migration(sanitize_error_message(str(exc)), expected_migration_id=state.migration_id)
 		return 0
 
 	dispatched = 0
@@ -288,7 +288,10 @@ def dispatch_migration_jobs(
 			logger.error("Failed to dispatch migration job %s/%s: %s", pid, jid, exc, exc_info=True)
 			with session_scope(session_factory) as s:
 				_cfg, mig_svc = build_migration_services(s, storage)
-				mig_svc.fail_migration(sanitize_error_message(f"Không thể điều phối tác vụ đồng bộ {jid}: {exc}"))
+				mig_svc.fail_migration(
+					sanitize_error_message(f"Không thể điều phối tác vụ đồng bộ {jid}: {exc}"),
+					expected_migration_id=state.migration_id,
+				)
 			return dispatched
 	return dispatched
 

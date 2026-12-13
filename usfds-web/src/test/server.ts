@@ -151,6 +151,8 @@ export const defaultHandlers = [
 					detection_jobs: 0,
 					ingestion_runs: 0,
 					label_feedback_jobs: 0,
+					olap_sync_jobs: 0,
+					graph_sync_jobs: 0,
 					total: 0,
 				},
 				progress: {

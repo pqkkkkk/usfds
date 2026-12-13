@@ -96,10 +96,10 @@ class _MemOlapSyncRepo(IOlapSyncRepository):
 	def list_by_engine(self, engine_id: str) -> List[OlapSyncRecord]:
 		return [r for r in self._rows.values() if r.engine_id == engine_id]
 
-	def fail_stale_syncing(self, engine_id: str, older_than: datetime, error_message: str) -> int:
+	def fail_stale_syncing(self, engine_id: Optional[str], older_than: datetime, error_message: str) -> int:
 		cnt = 0
 		for rec in self._rows.values():
-			if rec.engine_id == engine_id and rec.status == OlapSyncStatus.SYNCING and rec.updated_at < older_than:
+			if (engine_id is None or rec.engine_id == engine_id) and rec.status == OlapSyncStatus.SYNCING and rec.updated_at < older_than:
 				rec.status = OlapSyncStatus.FAILED
 				rec.error_message = error_message
 				cnt += 1
@@ -128,10 +128,10 @@ class _MemGraphSyncRepo(IGraphSyncRepository):
 	def list_by_engine(self, engine_id: str) -> List[GraphSyncRecord]:
 		return [r for r in self._rows.values() if r.engine_id == engine_id]
 
-	def fail_stale_syncing(self, engine_id: str, older_than: datetime, error_message: str) -> int:
+	def fail_stale_syncing(self, engine_id: Optional[str], older_than: datetime, error_message: str) -> int:
 		cnt = 0
 		for rec in self._rows.values():
-			if rec.engine_id == engine_id and rec.status == GraphSyncStatus.SYNCING and rec.updated_at < older_than:
+			if (engine_id is None or rec.engine_id == engine_id) and rec.status == GraphSyncStatus.SYNCING and rec.updated_at < older_than:
 				rec.status = GraphSyncStatus.FAILED
 				rec.error_message = error_message
 				cnt += 1
@@ -551,3 +551,92 @@ def test_storage_migration_cancel_from_migrating_rejects_syncing_retry_and_scrub
 	assert recovered.status == MaintenanceStatus.IDLE
 	assert recovered.staged_config is None
 	assert config_svc.get_olap_settings().active_engine_id == "duckdb"
+
+
+def test_drain_waits_on_active_syncing_recovers_stale_and_fences_purge_fail():
+	"""ISS-074 / INV-008: Drain waits on active olap/graph SYNCING jobs, recovers stale SYNCING rows first, and fences mark_purge_completed/fail_migration."""
+	from datetime import timedelta
+
+	settings_repo = _MemSettingsRepo()
+	olap_repo = _MemOlapSyncRepo()
+	graph_repo = _MemGraphSyncRepo()
+	resolver = _StubRuntimeResolver()
+	cipher = _StubSecretCipher()
+	inspector = _StubWorkloadInspector()
+
+	proj = Project(project_id=uuid4(), user_id=uuid4(), project_name="Drain Sync Guard", status=ProjectStatus.ACTIVE)
+	job = DetectionJob(
+		job_id=uuid4(),
+		project_id=proj.project_id,
+		job_name="j-sync",
+		output_path="datasets/p/j.parquet",
+		status=DetectionJobStatus.COMPLETED,
+	)
+	config_svc = StorageEngineConfigService(settings_repo=settings_repo, runtime_resolver=resolver, secret_cipher=cipher)
+	mig_svc = StorageMigrationService(
+		config_service=config_svc,
+		settings_repo=settings_repo,
+		runtime_resolver=resolver,
+		secret_cipher=cipher,
+		olap_sync_repo=olap_repo,
+		graph_sync_repo=graph_repo,
+		project_repo=_StubProjectRepo([proj]),
+		detection_job_repo=_StubDetectionJobRepo([job]),
+		workload_inspector=inspector,
+	)
+
+	# 1. Start migration while stale SYNCING workloads exist -> DRAINING recovers stale SYNCING rows before inspecting workloads
+	stale_ts = datetime.now(timezone.utc) - timedelta(hours=2)
+	olap_repo.upsert(
+		OlapSyncRecord(
+			project_id=proj.project_id,
+			engine_id="clickhouse",
+			detection_job_id=job.job_id,
+			status=OlapSyncStatus.SYNCING,
+			updated_at=stale_ts,
+		)
+	)
+	graph_repo.upsert(
+		GraphSyncRecord(
+			project_id=proj.project_id,
+			engine_id="apache_age",
+			detection_job_id=job.job_id,
+			status=GraphSyncStatus.SYNCING,
+			updated_at=stale_ts,
+		)
+	)
+	mig_svc.start_migration(
+		domain=StorageEngineDomain.OLAP,
+		target_engine_id="clickhouse",
+		sync_mode="full_rebuild",
+	)
+
+	inspector.summary = ActiveWorkloadSummary(olap_sync_jobs=1)
+	assert inspector.summary.total == 1
+	assert mig_svc.evaluate_drain_and_plan().action == "WAIT"
+	# Stale SYNCING rows were recovered across all engines before inspecting workloads
+	assert olap_repo.get_by_project_engine_job(proj.project_id, "clickhouse", job.job_id).status == OlapSyncStatus.FAILED
+	assert graph_repo.get_by_key(proj.project_id, "apache_age", job.job_id).status == GraphSyncStatus.FAILED
+
+	inspector.summary = ActiveWorkloadSummary(graph_sync_jobs=1)
+	assert inspector.summary.total == 1
+	assert mig_svc.evaluate_drain_and_plan().action == "WAIT"
+
+	# 2. Drain clears -> enters MIGRATING; mismatched expected_migration_id must be a no-op
+	inspector.summary = ActiveWorkloadSummary()
+	plan = mig_svc.evaluate_drain_and_plan()
+	assert plan.action == "DISPATCH"
+	real_mig_id = plan.state.migration_id
+	assert plan.state.purge_completed is False
+
+	ignored_purge = mig_svc.mark_purge_completed(expected_migration_id="wrong-mig-id")
+	assert ignored_purge.purge_completed is False
+	ignored_fail = mig_svc.fail_migration("stale error", expected_migration_id="wrong-mig-id")
+	assert ignored_fail.status == MaintenanceStatus.MIGRATING
+
+	# Valid migration_id updates purge_completed and fail_migration normally
+	ok_purge = mig_svc.mark_purge_completed(expected_migration_id=real_mig_id)
+	assert ok_purge.purge_completed is True
+	ok_fail = mig_svc.fail_migration("real error", expected_migration_id=real_mig_id)
+	assert ok_fail.status == MaintenanceStatus.FAILED
+

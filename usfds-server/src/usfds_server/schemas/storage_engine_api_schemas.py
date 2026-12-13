@@ -66,6 +66,8 @@ class ActiveWorkloadSummaryResponse(BaseModel):
 	detection_jobs: int = 0
 	ingestion_runs: int = 0
 	label_feedback_jobs: int = 0
+	olap_sync_jobs: int = 0
+	graph_sync_jobs: int = 0
 	total: int = 0
 
 

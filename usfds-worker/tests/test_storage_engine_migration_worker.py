@@ -663,3 +663,356 @@ def test_worker_skips_leftover_migration_jobs_after_cancel(session_factory, loca
 	with session_factory() as s:
 		assert SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_id) is None
 		assert SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", job_id) is None
+
+
+def test_worker_phase3_and_terminal_fence_cancelled_and_superseded_migrations(
+	session_factory, local_storage, monkeypatch
+):
+	"""ISS-074 / INV-008: Cancelled/superseded Phase 2 jobs never overwrite a newer migration, clear only own SYNCING rows on IDLE/DRAINING, and fence terminal failure listener."""
+	from usfds_infra.job_queue import JOB_GRAPH_SYNC, JOB_OLAP_SYNC
+	from usfds_worker.main import _sync_terminal_failed_job_to_db
+
+	project_id, job_id = _seed_project_and_job(session_factory, local_storage, status=ProjectStatus.ACTIVE)
+	now = datetime.now(timezone.utc)
+
+	def _set_maintenance(state: MaintenanceState) -> None:
+		with session_factory() as s:
+			SqlSystemSettingsRepository(s).upsert(
+				SystemSetting(
+					setting_key=MAINTENANCE_SETTINGS_KEY,
+					category=MAINTENANCE_SETTINGS_CATEGORY,
+					value=state.model_dump(mode="json"),
+					created_at=now,
+					updated_at=now,
+				)
+			)
+			s.commit()
+
+	ctx = WorkerContext(
+		session_factory=session_factory,
+		storage=local_storage,
+		olap_engine="duckdb",
+		graph_engine="ladybug",
+		db_url="sqlite:///local.db",
+		age_db_url="postgresql+psycopg://age:pw@age.internal:5432/graphdb",
+	)
+
+	# --- A. Superseded during Phase 2 (mig-A -> MIGRATING mig-B + PENDING reset) ---
+	olap_staged = OlapStorageSettings(
+		active_engine_id="clickhouse",
+		clickhouse=ClickHouseEngineConfig(host="ch.internal", port=8123),
+	).model_dump(mode="json")
+	graph_staged = GraphStorageSettings(
+		active_engine_id="apache_age",
+		apache_age=ApacheAgeEngineConfig(use_primary_db=False),
+	).model_dump(mode="json")
+
+	on_phase2_insert = {"fn": None}
+	on_phase2_age_write = {"fn": None}
+
+	class _HookClickHouseClient(_FakeClickHouseClient):
+		def insert(self, table: str, data: list, column_names: list[str] | None = None) -> None:
+			super().insert(table, data, column_names)
+			if on_phase2_insert["fn"] is not None:
+				on_phase2_insert["fn"]()
+
+	class _HookApacheAge(ApacheAgeGraphEngine):
+		def __init__(self, *, db_url, graph_name="usfds_graph", batch_size=500, **_kw):
+			class _HookConn(_FakeAgeConnection):
+				def commit(self) -> None:
+					if on_phase2_age_write["fn"] is not None:
+						on_phase2_age_write["fn"]()
+
+			super().__init__(
+				db_url=db_url,
+				graph_name=graph_name,
+				batch_size=batch_size,
+				connection_factory=lambda _dsn: _HookConn([]),
+			)
+
+	fake_ch_mod = SimpleNamespace(get_client=lambda **_kw: _HookClickHouseClient([], []))
+	monkeypatch.setattr("importlib.util.find_spec", lambda name: object() if name == "clickhouse_connect" else None)
+	monkeypatch.setattr("importlib.import_module", lambda name: fake_ch_mod if name == "clickhouse_connect" else None)
+	monkeypatch.setattr("usfds_infra.graph.factory.ApacheAgeGraphEngine", _HookApacheAge)
+
+	def _supersede_olap(*, raise_err: bool = False) -> None:
+		_set_maintenance(
+			MaintenanceState(
+				status=MaintenanceStatus.MIGRATING,
+				migration_id="mig-olap-B",
+				domain=StorageEngineDomain.OLAP,
+				source_engine_id="duckdb",
+				target_engine_id="clickhouse",
+				staged_config=olap_staged,
+			)
+		)
+		with session_factory() as s:
+			SqlOlapSyncRepository(s).upsert(
+				OlapSyncRecord(
+					project_id=project_id,
+					engine_id="clickhouse",
+					detection_job_id=job_id,
+					status=OlapSyncStatus.PENDING,
+					updated_at=now,
+				)
+			)
+			s.commit()
+		if raise_err:
+			raise RuntimeError("Phase 2 OLAP IO error after supersede")
+
+	# 1. Superseded OLAP success path leaves mig-B's PENDING row intact
+	_set_maintenance(
+		MaintenanceState(
+			status=MaintenanceStatus.MIGRATING,
+			migration_id="mig-olap-A",
+			domain=StorageEngineDomain.OLAP,
+			source_engine_id="duckdb",
+			target_engine_id="clickhouse",
+			staged_config=olap_staged,
+		)
+	)
+	on_phase2_insert["fn"] = lambda: _supersede_olap(raise_err=False)
+	olap_sup_ok = handle_olap_sync(
+		ctx,
+		{
+			"project_id": str(project_id),
+			"mode": "full_rebuild",
+			"job_id": str(job_id),
+			"engine_id": "clickhouse",
+			"use_staged_config": True,
+			"skip_purge": True,
+			"raise_on_failure": True,
+			"migration_id": "mig-olap-A",
+		},
+	)
+	assert olap_sup_ok["requires_sync"] is False
+	with session_factory() as s:
+		assert SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_id).status == OlapSyncStatus.PENDING
+
+	# 2. Superseded OLAP error path does not raise and leaves mig-B's PENDING row intact
+	_set_maintenance(
+		MaintenanceState(
+			status=MaintenanceStatus.MIGRATING,
+			migration_id="mig-olap-A",
+			domain=StorageEngineDomain.OLAP,
+			source_engine_id="duckdb",
+			target_engine_id="clickhouse",
+			staged_config=olap_staged,
+		)
+	)
+	on_phase2_insert["fn"] = lambda: _supersede_olap(raise_err=True)
+	olap_sup_err = handle_olap_sync(
+		ctx,
+		{
+			"project_id": str(project_id),
+			"mode": "full_rebuild",
+			"job_id": str(job_id),
+			"engine_id": "clickhouse",
+			"use_staged_config": True,
+			"skip_purge": True,
+			"raise_on_failure": True,
+			"migration_id": "mig-olap-A",
+		},
+	)
+	assert olap_sup_err["requires_sync"] is False
+	with session_factory() as s:
+		assert SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_id).status == OlapSyncStatus.PENDING
+
+	def _supersede_graph(*, raise_err: bool = False) -> None:
+		_set_maintenance(
+			MaintenanceState(
+				status=MaintenanceStatus.MIGRATING,
+				migration_id="mig-graph-B",
+				domain=StorageEngineDomain.GRAPH,
+				source_engine_id="ladybug",
+				target_engine_id="apache_age",
+				staged_config=graph_staged,
+			)
+		)
+		with session_factory() as s:
+			SqlGraphSyncRepository(s).upsert(
+				GraphSyncRecord(
+					project_id=project_id,
+					engine_id="apache_age",
+					detection_job_id=job_id,
+					status=GraphSyncStatus.PENDING,
+					updated_at=now,
+				)
+			)
+			s.commit()
+		if raise_err:
+			raise RuntimeError("Phase 2 Graph IO error after supersede")
+
+	# 3. Superseded Graph success & error paths leave mig-B's PENDING row intact
+	for raise_flag in (False, True):
+		_set_maintenance(
+			MaintenanceState(
+				status=MaintenanceStatus.MIGRATING,
+				migration_id="mig-graph-A",
+				domain=StorageEngineDomain.GRAPH,
+				source_engine_id="ladybug",
+				target_engine_id="apache_age",
+				staged_config=graph_staged,
+			)
+		)
+		on_phase2_age_write["fn"] = lambda rf=raise_flag: _supersede_graph(raise_err=rf)
+		g_sup = handle_graph_sync(
+			ctx,
+			{
+				"project_id": str(project_id),
+				"mode": "full_rebuild",
+				"job_id": str(job_id),
+				"engine_id": "apache_age",
+				"use_staged_config": True,
+				"skip_purge": True,
+				"migration_id": "mig-graph-A",
+			},
+		)
+		assert g_sup["skipped"] is True
+		with session_factory() as s:
+			assert SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", job_id).status == GraphSyncStatus.PENDING
+
+	# --- B. Cancelled during Phase 2 -> DRAINING / IDLE clears ONLY own SYNCING row to FAILED ---
+	def _cancel_to_draining(*, raise_err: bool = False) -> None:
+		_set_maintenance(
+			MaintenanceState(
+				status=MaintenanceStatus.DRAINING,
+				migration_id="mig-next-drain",
+				domain=StorageEngineDomain.OLAP,
+				source_engine_id="duckdb",
+				target_engine_id="clickhouse",
+				staged_config=olap_staged,
+			)
+		)
+		if raise_err:
+			raise RuntimeError("IO fail after cancel")
+
+	_set_maintenance(
+		MaintenanceState(
+			status=MaintenanceStatus.MIGRATING,
+			migration_id="mig-olap-cancel",
+			domain=StorageEngineDomain.OLAP,
+			source_engine_id="duckdb",
+			target_engine_id="clickhouse",
+			staged_config=olap_staged,
+		)
+	)
+	on_phase2_insert["fn"] = lambda: _cancel_to_draining(raise_err=False)
+	olap_cancel_res = handle_olap_sync(
+		ctx,
+		{
+			"project_id": str(project_id),
+			"mode": "full_rebuild",
+			"job_id": str(job_id),
+			"engine_id": "clickhouse",
+			"use_staged_config": True,
+			"skip_purge": True,
+			"migration_id": "mig-olap-cancel",
+		},
+	)
+	assert olap_cancel_res["requires_sync"] is False
+	with session_factory() as s:
+		rec = SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_id)
+		assert rec is not None and rec.status == OlapSyncStatus.FAILED
+		assert "hủy" in (rec.error_message or "")
+
+	_set_maintenance(
+		MaintenanceState(
+			status=MaintenanceStatus.MIGRATING,
+			migration_id="mig-graph-cancel",
+			domain=StorageEngineDomain.GRAPH,
+			source_engine_id="ladybug",
+			target_engine_id="apache_age",
+			staged_config=graph_staged,
+		)
+	)
+	on_phase2_age_write["fn"] = lambda: _set_maintenance(MaintenanceState(status=MaintenanceStatus.IDLE))
+	graph_cancel_res = handle_graph_sync(
+		ctx,
+		{
+			"project_id": str(project_id),
+			"mode": "full_rebuild",
+			"job_id": str(job_id),
+			"engine_id": "apache_age",
+			"use_staged_config": True,
+			"skip_purge": True,
+			"migration_id": "mig-graph-cancel",
+		},
+	)
+	assert graph_cancel_res["skipped"] is True
+	with session_factory() as s:
+		grec = SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", job_id)
+		assert grec is not None and grec.status == GraphSyncStatus.FAILED
+		assert "hủy" in (grec.error_message or "")
+
+	# --- C. Terminal failed listener ignores stale migration_id and keeps mig-B rows intact ---
+	_set_maintenance(
+		MaintenanceState(
+			status=MaintenanceStatus.MIGRATING,
+			migration_id="mig-B",
+			domain=StorageEngineDomain.OLAP,
+			source_engine_id="duckdb",
+			target_engine_id="clickhouse",
+		)
+	)
+	with session_factory() as s:
+		SqlOlapSyncRepository(s).upsert(
+			OlapSyncRecord(
+				project_id=project_id,
+				engine_id="clickhouse",
+				detection_job_id=job_id,
+				status=OlapSyncStatus.PENDING,
+				updated_at=now,
+			)
+		)
+		SqlGraphSyncRepository(s).upsert(
+			GraphSyncRecord(
+				project_id=project_id,
+				engine_id="apache_age",
+				detection_job_id=job_id,
+				status=GraphSyncStatus.SYNCING,
+				updated_at=now,
+			)
+		)
+		s.commit()
+
+	assert (
+		_sync_terminal_failed_job_to_db(
+			ctx,
+			SimpleNamespace(
+				name=JOB_OLAP_SYNC,
+				id="stale-term-1",
+				finishedOn=1,
+				failedReason="old mig-A error",
+				data={
+					"project_id": str(project_id),
+					"job_id": str(job_id),
+					"engine_id": "clickhouse",
+					"migration_id": "mig-A",
+				},
+			),
+		)
+		is False
+	)
+	assert (
+		_sync_terminal_failed_job_to_db(
+			ctx,
+			SimpleNamespace(
+				name=JOB_GRAPH_SYNC,
+				id="stale-term-2",
+				finishedOn=1,
+				failedReason="old mig-A graph error",
+				data={
+					"project_id": str(project_id),
+					"job_id": str(job_id),
+					"engine_id": "apache_age",
+					"migration_id": "mig-A",
+				},
+			),
+		)
+		is False
+	)
+	with session_factory() as s:
+		assert SqlOlapSyncRepository(s).get_by_project_engine_job(project_id, "clickhouse", job_id).status == OlapSyncStatus.PENDING
+		assert SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", job_id).status == GraphSyncStatus.SYNCING
+

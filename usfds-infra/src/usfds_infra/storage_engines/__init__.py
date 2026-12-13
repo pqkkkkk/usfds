@@ -2,6 +2,7 @@
 from usfds_infra.storage_engines.runtime import (
 	SqlActiveWorkloadInspector,
 	StorageEngineRuntimeResolver,
+	is_active_migration,
 	load_effective_graph_settings,
 	load_effective_olap_settings,
 	read_maintenance_state,
@@ -10,6 +11,7 @@ from usfds_infra.storage_engines.runtime import (
 __all__ = [
 	"SqlActiveWorkloadInspector",
 	"StorageEngineRuntimeResolver",
+	"is_active_migration",
 	"load_effective_graph_settings",
 	"load_effective_olap_settings",
 	"read_maintenance_state",

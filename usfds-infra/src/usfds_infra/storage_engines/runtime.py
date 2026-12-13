@@ -12,7 +12,9 @@ from sqlalchemy.orm import Session
 from usfds_core.domain.entities.enums import (
 	DetectionJobStatus,
 	FeedbackJobStatus,
+	GraphSyncStatus,
 	IngestionRunStatus,
+	OlapSyncStatus,
 	TrainingRunStatus,
 )
 from usfds_core.domain.schemas.storage_engine_config import (
@@ -24,6 +26,7 @@ from usfds_core.domain.schemas.storage_engine_config import (
 	ClickHouseEngineConfig,
 	GraphStorageSettings,
 	MaintenanceState,
+	MaintenanceStatus,
 	OlapStorageSettings,
 	StorageEngineDomain,
 	mask_db_url,
@@ -41,8 +44,10 @@ from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.analytics import ClickHouseConfig, build_analytic_engine_registry
 from usfds_infra.database.models import (
 	DetectionJobModel,
+	GraphSyncStateModel,
 	IngestionRunModel,
 	LabelFeedbackJobModel,
+	OlapSyncStateModel,
 	TrainingRunModel,
 )
 from usfds_infra.graph import build_graph_engine_registry
@@ -144,7 +149,7 @@ def _extract_postgres_host(db_url: str) -> str:
 
 
 class SqlActiveWorkloadInspector(IActiveWorkloadInspector):
-	"""SQLAlchemy counter for live PENDING/RUNNING workloads across all 4 execution tables (PG-compatible)."""
+	"""SQLAlchemy counter for live PENDING/RUNNING workloads and SYNCING engine jobs (PG-compatible)."""
 
 	def __init__(self, session: Session) -> None:
 		self.session = session
@@ -198,11 +203,29 @@ class SqlActiveWorkloadInspector(IActiveWorkloadInspector):
 			).scalar_one()
 			or 0
 		)
+		olap_sync_cnt = int(
+			self.session.execute(
+				select(func.count())
+				.select_from(OlapSyncStateModel)
+				.where(OlapSyncStateModel.status == OlapSyncStatus.SYNCING.value)
+			).scalar_one()
+			or 0
+		)
+		graph_sync_cnt = int(
+			self.session.execute(
+				select(func.count())
+				.select_from(GraphSyncStateModel)
+				.where(GraphSyncStateModel.status == GraphSyncStatus.SYNCING.value)
+			).scalar_one()
+			or 0
+		)
 		return ActiveWorkloadSummary(
 			training_runs=training_cnt,
 			detection_jobs=detection_cnt,
 			ingestion_runs=ingestion_cnt,
 			label_feedback_jobs=feedback_cnt,
+			olap_sync_jobs=olap_sync_cnt,
+			graph_sync_jobs=graph_sync_cnt,
 		)
 
 
@@ -476,13 +499,37 @@ class StorageEngineRuntimeResolver(IStorageEngineRuntimeResolver):
 		)
 
 
-def read_maintenance_state(settings_repo: Optional[ISystemSettingsRepository]) -> MaintenanceState:
+def read_maintenance_state(
+	settings_repo: Optional[ISystemSettingsRepository],
+	*,
+	for_update: bool = False,
+) -> MaintenanceState:
 	if settings_repo is None:
 		return MaintenanceState()
-	row = settings_repo.get(MAINTENANCE_SETTINGS_KEY)
+	row = (
+		settings_repo.get_for_update(MAINTENANCE_SETTINGS_KEY)
+		if for_update
+		else settings_repo.get(MAINTENANCE_SETTINGS_KEY)
+	)
 	if row is None or not isinstance(row.value, dict):
 		return MaintenanceState()
 	return MaintenanceState.model_validate(row.value)
+
+
+def is_active_migration(
+	settings_repo: Optional[ISystemSettingsRepository],
+	migration_id: Optional[str],
+	*,
+	for_update: bool = False,
+) -> bool:
+	"""Return True if no migration_id fencing is requested, or if migration_id matches live MIGRATING state."""
+	if not migration_id:
+		return True
+	m_state = read_maintenance_state(settings_repo, for_update=for_update)
+	return (
+		m_state.status == MaintenanceStatus.MIGRATING
+		and str(m_state.migration_id or "") == str(migration_id)
+	)
 
 
 def load_effective_olap_settings(

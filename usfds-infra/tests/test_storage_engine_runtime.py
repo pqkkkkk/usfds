@@ -217,3 +217,69 @@ def test_stale_syncing_records_are_recovered_to_failed(db_session):
 	assert olap_repo.get_by_project_engine_job(project_id, "clickhouse", fresh_job_id).status == OlapSyncStatus.SYNCING
 	assert graph_repo.get_by_key(project_id, "apache_age", stale_job_id).status == GraphSyncStatus.FAILED
 	assert graph_repo.get_by_key(project_id, "apache_age", fresh_job_id).status == GraphSyncStatus.SYNCING
+
+
+def test_workload_inspector_counts_active_syncing_and_stale_recovery_across_engines(db_session):
+	"""ISS-074 / INV-008: SqlActiveWorkloadInspector counts SYNCING OLAP/Graph rows (not PENDING/SYNCED/FAILED) and fail_stale_syncing(None, ...) cleans all engines."""
+	from usfds_infra.storage_engines import SqlActiveWorkloadInspector
+
+	user_id = uuid4()
+	project_id = uuid4()
+	j_syncing = uuid4()
+	j_pending = uuid4()
+	j_synced = uuid4()
+	j_failed = uuid4()
+
+	SqlUserRepository(db_session).save(
+		User(user_id=user_id, username="wl_tester", email="wl@test.local", password_hash="x")
+	)
+	SqliteProjectRepository(db_session).save(
+		Project(project_id=project_id, user_id=user_id, project_name="Workload Inspector Proj")
+	)
+	job_repo = SqliteDetectionJobRepository(db_session)
+	for jid, name in (
+		(j_syncing, "syncing"),
+		(j_pending, "pending"),
+		(j_synced, "synced"),
+		(j_failed, "failed"),
+	):
+		job_repo.save(
+			DetectionJob(
+				job_id=jid,
+				project_id=project_id,
+				user_id=user_id,
+				job_name=name,
+				output_path=f"datasets/{project_id}/inferences/{jid}/predictions.parquet",
+				status=DetectionJobStatus.COMPLETED,
+			)
+		)
+
+	now = datetime.now(timezone.utc)
+	stale_ts = now - timedelta(hours=1)
+	olap_repo = SqlOlapSyncRepository(db_session)
+	olap_repo.upsert(OlapSyncRecord(project_id=project_id, engine_id="clickhouse", detection_job_id=j_syncing, status=OlapSyncStatus.SYNCING, updated_at=stale_ts))
+	olap_repo.upsert(OlapSyncRecord(project_id=project_id, engine_id="clickhouse", detection_job_id=j_pending, status=OlapSyncStatus.PENDING, updated_at=now))
+	olap_repo.upsert(OlapSyncRecord(project_id=project_id, engine_id="clickhouse", detection_job_id=j_synced, status=OlapSyncStatus.SYNCED, updated_at=now))
+	olap_repo.upsert(OlapSyncRecord(project_id=project_id, engine_id="clickhouse", detection_job_id=j_failed, status=OlapSyncStatus.FAILED, updated_at=now))
+
+	graph_repo = SqlGraphSyncRepository(db_session)
+	graph_repo.upsert(GraphSyncRecord(project_id=project_id, engine_id="apache_age", detection_job_id=j_syncing, status=GraphSyncStatus.SYNCING, updated_at=stale_ts))
+	graph_repo.upsert(GraphSyncRecord(project_id=project_id, engine_id="apache_age", detection_job_id=j_pending, status=GraphSyncStatus.PENDING, updated_at=now))
+	db_session.commit()
+
+	inspector = SqlActiveWorkloadInspector(db_session)
+	summary = inspector.get_active_workloads()
+	assert summary.olap_sync_jobs == 1
+	assert summary.graph_sync_jobs == 1
+	assert summary.total == 2
+
+	cutoff = now - timedelta(minutes=30)
+	assert olap_repo.fail_stale_syncing(None, cutoff, "Recovered across engines") == 1
+	assert graph_repo.fail_stale_syncing(None, cutoff, "Recovered across engines") == 1
+	db_session.commit()
+
+	summary_after = inspector.get_active_workloads()
+	assert summary_after.olap_sync_jobs == 0
+	assert summary_after.graph_sync_jobs == 0
+	assert summary_after.total == 0
+

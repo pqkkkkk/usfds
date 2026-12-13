@@ -30,6 +30,7 @@ from usfds_infra.database import (
 	SqlIngestionRunRepository,
 	SqlLabelFeedbackJobRepository,
 	SqlOlapSyncRepository,
+	SqlSystemSettingsRepository,
 	SqliteDetectionJobRepository,
 	SqliteTrainingRunRepository,
 	create_postgres_engine,
@@ -57,6 +58,7 @@ from usfds_infra.job_queue import (
 	build_bullmq_opts,
 )
 from usfds_infra.storage.s3_storage import S3FileStorage
+from usfds_infra.storage_engines import is_active_migration
 
 from usfds_worker.config import WorkerSettings
 from usfds_worker.handlers import (
@@ -210,6 +212,7 @@ def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = Non
 		raw_proj_id = data.get("project_id")
 		raw_det_job_id = data.get("job_id")
 		engine_id = str(data.get("engine_id") or "").strip().lower()
+		migration_id = data.get("migration_id")
 		if not raw_proj_id or not raw_det_job_id or not engine_id:
 			return False
 		try:
@@ -221,6 +224,15 @@ def _sync_terminal_failed_job_to_db(ctx: WorkerContext, job: Any, err: Any = Non
 
 		now = datetime.now(timezone.utc)
 		with ctx.session_factory() as session:
+			if migration_id and not is_active_migration(
+				SqlSystemSettingsRepository(session),
+				str(migration_id),
+				for_update=True,
+			):
+				logger.info(
+					f"Ignoring terminal failure sync for stale/cancelled migration '{migration_id}' ({job_name} {proj_uuid}/{engine_id}/{det_job_uuid})."
+				)
+				return False
 			if job_name == JOB_OLAP_SYNC:
 				olap_repo = SqlOlapSyncRepository(session)
 				existing_olap = olap_repo.get_by_project_engine_job(proj_uuid, engine_id, det_job_uuid)

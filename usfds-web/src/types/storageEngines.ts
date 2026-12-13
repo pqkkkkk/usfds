@@ -9,6 +9,8 @@ export interface ActiveWorkloadSummaryData {
 	detection_jobs: number;
 	ingestion_runs: number;
 	label_feedback_jobs: number;
+	olap_sync_jobs?: number;
+	graph_sync_jobs?: number;
 	total: number;
 }
 
