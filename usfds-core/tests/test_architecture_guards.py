@@ -221,7 +221,6 @@ PANDAS_IMPORT_ALLOWLIST: frozenset[str] = frozenset({
 	"usfds-server/src/usfds_server/routers/detection_router.py",
 	"usfds-server/src/usfds_server/routers/investigation_router.py",
 	"usfds-server/src/usfds_server/routers/rule_router.py",
-	"usfds-worker/src/usfds_worker/handlers.py",
 })
 # DataFrame producers that bring pandas in without importing it (e.g. DuckDB `.df()`, Arrow `.to_pandas()`).
 PANDAS_PRODUCER_METHODS: frozenset[str] = frozenset({"df", "fetchdf", "fetch_df", "to_pandas"})
