@@ -35,6 +35,10 @@ class BatchInferencePayload(BaseModel):
 	use_rules: bool = True
 	active_rules: List[ActiveRuleSnapshot] = Field(default_factory=list)
 	rule_feature_definitions: List[Dict[str, Any]] = Field(default_factory=list)
+	job_name: Optional[str] = None
+	job_created_at: Optional[str] = None
+	label_value_mapping: Optional[Dict[str, int]] = None
+	warehouse_fact_path: Optional[str] = None
 
 
 class BatchInferenceResult(BaseModel):
@@ -48,4 +52,6 @@ class BatchInferenceResult(BaseModel):
 	duration_seconds: float = 0.0
 	summary_metrics: Optional[Dict[str, Any]] = None
 	error_message: Optional[str] = None
+	warehouse_facts_written: bool = False
+	warehouse_fact_path: Optional[str] = None
 

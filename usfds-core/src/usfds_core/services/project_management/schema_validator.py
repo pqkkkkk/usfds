@@ -319,6 +319,83 @@ class ProjectSchemaValidator:
         return result
 
     @classmethod
+    def validate_extracted_schema(
+        cls,
+        extracted: Union[ProjectRawSchema, Dict[str, Any]],
+        raw_schema: Union[ProjectRawSchema, Dict[str, Any]],
+        allow_missing_target: bool = True,
+    ) -> SchemaValidationResult:
+        """Validate an already-extracted ProjectRawSchema against a locked ProjectRawSchema (0 I/O)."""
+        actual_schema = (
+            extracted
+            if isinstance(extracted, ProjectRawSchema)
+            else ProjectRawSchema.from_dict(extracted)
+        )
+        locked_schema = (
+            raw_schema
+            if isinstance(raw_schema, ProjectRawSchema)
+            else ProjectRawSchema.from_dict(raw_schema)
+        )
+
+        result = SchemaValidationResult(is_valid=True)
+        expected_cols = list(locked_schema.columns.keys())
+        expected_set = set(expected_cols)
+        actual_cols = list(actual_schema.columns.keys())
+        actual_set = set(actual_cols)
+
+        missing_cols = [c for c in expected_cols if c not in actual_set]
+        extra_cols = [c for c in actual_cols if c not in expected_set]
+
+        result.missing_columns = missing_cols
+        result.extra_columns = extra_cols
+
+        if len(missing_cols) == 1 and allow_missing_target:
+            result.inferred_unlabeled_inference = True
+            result.warnings.append(
+                f"Khuyết 1 cột '{missing_cols[0]}' so với RAW schema của dự án (được chấp nhận như tập dữ liệu Inference không nhãn)."
+            )
+        elif len(missing_cols) > 0:
+            result.is_valid = False
+            result.errors.append(
+                f"Tập dữ liệu thiếu {len(missing_cols)} cột bắt buộc theo RAW schema của dự án: {', '.join(missing_cols)}."
+            )
+
+        if extra_cols:
+            result.warnings.append(
+                f"Tập dữ liệu có {len(extra_cols)} cột dư ngoài RAW schema của dự án ({', '.join(extra_cols)})."
+            )
+
+        for col_name in expected_cols:
+            if col_name not in actual_schema.columns:
+                continue
+            exp_spec = locked_schema.columns[col_name]
+            act_spec = actual_schema.columns[col_name]
+            exp_ltype = exp_spec.logical_type
+            act_ltype = act_spec.logical_type
+
+            if exp_ltype == act_ltype:
+                continue
+            if {exp_ltype, act_ltype} == {LogicalDataType.DATETIME, LogicalDataType.STRING}:
+                continue
+            if exp_ltype == LogicalDataType.NUMERIC and act_ltype == LogicalDataType.BOOLEAN:
+                continue
+
+            result.is_valid = False
+            mismatch = {
+                "column": col_name,
+                "expected_logical_type": str(exp_ltype.value),
+                "actual_logical_type": str(act_ltype.value),
+                "actual_physical_dtype": act_spec.physical_dtype,
+            }
+            result.type_mismatches.append(mismatch)
+            result.errors.append(
+                f"Cột '{col_name}' có kiểu dữ liệu '{act_ltype.value}' ({act_spec.physical_dtype}) "
+                f"không tương thích với kiểu '{exp_ltype.value}' trong RAW schema của dự án."
+            )
+
+        return result
+
+    @classmethod
     def extract_jsonlogic_vars(cls, condition: Any) -> List[Tuple[str, Optional[str], List[Any]]]:
         """Traverses a JsonLogic condition tree and returns a list of tuples:
         (var_path, parent_operator, sibling_args)

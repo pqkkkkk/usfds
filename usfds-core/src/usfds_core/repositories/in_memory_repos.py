@@ -584,6 +584,9 @@ class InMemoryProjectRepository(IProjectRepository):
     def get_by_id(self, project_id: UUID) -> Optional[Project]:
         return self._projects.get(project_id)
 
+    def get_by_id_for_update(self, project_id: UUID) -> Optional[Project]:
+        return self.get_by_id(project_id)
+
     def get_by_name(self, user_id: UUID, project_name: str) -> Optional[Project]:
         for p in self._projects.values():
             if p.user_id == user_id and p.project_name.lower() == project_name.lower():

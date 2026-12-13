@@ -91,6 +91,17 @@ class SqliteProjectRepository(IProjectRepository):
         model = self.session.get(ProjectModel, str(project_id))
         return self._to_entity(model) if model else None
 
+    def get_by_id_for_update(self, project_id: UUID) -> Optional[Project]:
+        stmt = (
+            select(ProjectModel)
+            .where(ProjectModel.project_id == str(project_id))
+            .execution_options(populate_existing=True)
+        )
+        if self.session.bind is not None and self.session.bind.dialect.name != "sqlite":
+            stmt = stmt.with_for_update()
+        model = self.session.execute(stmt).scalar_one_or_none()
+        return self._to_entity(model) if model else None
+
     def get_by_name(self, user_id: UUID, project_name: str) -> Optional[Project]:
         stmt = select(ProjectModel).where(
             ProjectModel.user_id == str(user_id),
