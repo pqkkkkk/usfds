@@ -1,4 +1,4 @@
-"""Acceptance tests verifying 3-phase OLTP hygiene for source_ingestion PULL and PUSH_API (ISS-074 / INV-008)."""
+"""Acceptance tests verifying 3-phase OLTP hygiene for source_ingestion PULL and PUSH_API (ISS-076 / INV-008)."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -51,7 +51,7 @@ def test_source_ingestion_pull_and_push_hold_no_db_session_during_duckdb_import(
 	tmp_path,
 	monkeypatch,
 ):
-	"""ISS-074 / INV-008: Both PULL and PUSH_API hold 0 active OLTP sessions during PullExecutor and DataIngestionExecutor."""
+	"""ISS-076 / INV-008: Both PULL and PUSH_API hold 0 active OLTP sessions during PullExecutor and DataIngestionExecutor."""
 	from usfds_core.services.data_management.executor import DataIngestionExecutor
 	from usfds_core.services.data_management.source_ingestion_service import PullExecutor
 

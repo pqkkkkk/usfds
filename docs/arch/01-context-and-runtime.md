@@ -1,11 +1,11 @@
 # 01 — System Context, Packages & Runtime (As-Built)
-<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine, OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. [26-12-03] Fixed table count (30), ClickHouse port (8123), ResourceConflictError & waiting-children, and FE skill reference. [26-12-06] Consolidated system_configs into system_settings (36 ORM tables); added IngestionSchedulerPoller, LabelFeedbackPoller, DuckDBLabelFeedbackMaterializer, and source_ingestion / label_feedback_sync / dataset_combine queue jobs. [26-12-13] ISS-074: Documented Model A internal worker 2/3-phase DB hygiene (13/13 handlers) and 9 pure DB-free compute executors. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite; single-organization framing; out-of-scope packages removed. [26-11-30] Updated Graph DB, OLAP analytic engine, OLTP table count, and BullMQ analytics queue for ISS-066 & ISS-067. [26-12-03] Fixed table count (30), ClickHouse port (8123), ResourceConflictError & waiting-children, and FE skill reference. [26-12-06] Consolidated system_configs into system_settings (36 ORM tables); added IngestionSchedulerPoller, LabelFeedbackPoller, DuckDBLabelFeedbackMaterializer, and source_ingestion / label_feedback_sync / dataset_combine queue jobs. [26-12-12] Added runtime OLAP/Graph storage_settings overrides, System Maintenance Mode middleware, StorageMigrationPoller, and async queue-mode /reports/sync (ISS-074). [26-12-13] ISS-076: Documented Model A internal worker 2/3-phase DB hygiene (13/13 handlers) and 9 pure DB-free compute executors. -->
 
 Three views of the running system: **system boundary**, **package structure (Clean Architecture)**, and **runtime & deployment**.
 
 ## 1. System context
 
-USFDS is a fraud detection system deployed for **one organization** (not multi-tenant) when they self-host it. Inside it, a **`Project` is a workspace isolation boundary**: every business resource (`datasets`, `features`, `rules`, `models`, `detection_jobs`, `fraud_cases`, warehouse files) is scoped by `project_id` (`INV-002`). Exceptions are the system-wide `BUILTIN` catalog (built-in models, built-in features), `system_column_metadata`, and `system_settings` (`ingestion.policy`, `label_feedback`) <!-- [26-12-06] -->.
+USFDS is a fraud detection system deployed for **one organization** (not multi-tenant) when they self-host it. Inside it, a **`Project` is a workspace isolation boundary**: every business resource (`datasets`, `features`, `rules`, `models`, `detection_jobs`, `fraud_cases`, warehouse files) is scoped by `project_id` (`INV-002`). Exceptions are the system-wide `BUILTIN` catalog (built-in models, built-in features), `system_column_metadata`, and `system_settings` (`ingestion.policy`, `label_feedback`, `storage_engine.olap`, `storage_engine.graph`, `system.maintenance`) <!-- [26-12-06] [26-12-12] -->.
 
 ```mermaid
 flowchart LR
@@ -38,8 +38,8 @@ flowchart TD
 |---|---|---|---|
 | `usfds-core` | Domain entities, enums, ports (repository, storage, compute, dispatcher, notifier), business / ML / analytics services | none | Must not import `sqlalchemy`, `fastapi`, `boto3`, `bullmq`, `modal`, `usfds_infra`, `usfds_server`, `usfds_worker`. Direct `duckdb` / `ladybug` imports are frozen legacy (`P-04`, `ISS-057`). |
 | `usfds-infra` | Infrastructure adapters: ORM tables + Alembic migrations, SQL / S3 / local / BullMQ / Modal / JWT implementations, `IDataSourceConnector`, `DuckDBLabelFeedbackMaterializer`, PostgreSQL-compat test guard <!-- [26-12-06] --> | `usfds-core` | Only package that touches SQLAlchemy, boto3, BullMQ, Modal SDK. |
-| `usfds-server` | FastAPI composition root, routers, DI providers, auth/RBAC enforcement, `RemoteTrainingPoller`, `IngestionSchedulerPoller`, `LabelFeedbackPoller` <!-- [26-12-06] --> | `usfds-core`, `usfds-infra` (dev: `usfds-worker`) | No complex business logic; no direct ORM queries outside repositories/providers. |
-| `usfds-worker` | Internal worker (Model A) for heavy jobs on 4 BullMQ queues; `InlineJobQueue` test double | `usfds-core`, `usfds-infra` | Runs via `asyncio.to_thread` with strict 2/3-phase DB hygiene (0 OLTP sessions in Phase 2 across 13/13 handlers); 9 compute jobs use DB-free executors (`INV-005`), 4 remain internal-only (`ISS-074`). <!-- [26-12-13] --> |
+| `usfds-server` | FastAPI composition root, routers, DI providers, auth/RBAC + `MaintenanceModeMiddleware` <!-- [26-12-12] -->, `RemoteTrainingPoller`, `IngestionSchedulerPoller`, `LabelFeedbackPoller`, `StorageMigrationPoller` <!-- [26-12-06] [26-12-12] --> | `usfds-core`, `usfds-infra` (dev: `usfds-worker`) | No complex business logic; no direct ORM queries outside repositories/providers. |
+| `usfds-worker` | Internal worker (Model A) for heavy jobs on 4 BullMQ queues; `InlineJobQueue` test double | `usfds-core`, `usfds-infra` | Runs via `asyncio.to_thread` with strict 2/3-phase DB hygiene (0 OLTP sessions in Phase 2 across 13/13 handlers); 9 compute jobs use DB-free executors (`INV-005`), 4 remain internal-only (`ISS-076`). <!-- [26-12-13] --> |
 | `usfds-web` | UI (browser SPA or Electron desktop) | HTTP only | Layers `components → hooks (React Query) → api/client.ts` (skill `usfds-frontend-change`). |
 
 ## 3. Runtime modes (desktop vs client–server)
@@ -61,8 +61,8 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 |---|---|---|
 | OLTP DB | PostgreSQL (SQLite locally), 36 ORM tables via Alembic <!-- [26-12-06] +5 ISS-070 ingestion tables, +1 ISS-071 label_feedback_jobs table (system_configs consolidated into system_settings) --> | See [`04-data-model-erd.md`](04-data-model-erd.md). |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
-| Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`USFDS_OLAP_ENGINE=duckdb\|clickhouse`): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
-| Graph DB | **Pluggable `IGraphEngineProvider`** (`USFDS_GRAPH_ENGINE=ladybug\|apache_age`) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
+| Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`duckdb\|clickhouse`, runtime-configured via `system_settings` `storage_engine.olap` with `USFDS_OLAP_ENGINE` `.env` fallback and maintenance-mode migration <!-- [26-12-12] ISS-074 -->): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
+| Graph DB | **Pluggable `IGraphEngineProvider`** (`ladybug\|apache_age`, runtime-configured via `system_settings` `storage_engine.graph` with `USFDS_GRAPH_ENGINE` `.env` fallback and maintenance-mode migration <!-- [26-12-12] ISS-074 -->) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
 | Job queue | **BullMQ on PostgreSQL** (`bullmq` schema) | No Redis / RabbitMQ. |
 
 ## 4. Client–server–worker runtime & remote compute
@@ -73,8 +73,8 @@ flowchart LR
     Client["usfds-web"] -->|"HTTP REST"| API
     Client -.->|"Presigned PUT/GET"| S3["RustFS / S3"]
     subgraph Server["usfds-server"]
-        API["FastAPI / dispatch"]
-        Poller["RemoteTrainingPoller /<br/>IngestionSchedulerPoller /<br/>LabelFeedbackPoller"]
+        API["FastAPI / dispatch\n(MaintenanceModeMiddleware)"]
+        Poller["RemoteTrainingPoller /<br/>IngestionSchedulerPoller /<br/>LabelFeedbackPoller /<br/>StorageMigrationPoller"]
     end
     subgraph PG["PostgreSQL"]
         DB["OLTP tables"]
@@ -113,10 +113,10 @@ flowchart LR
 | `usfds-data-pipeline` (`data_pipeline`) | `label_feedback_sync` | Fire-and-forget (`enqueue` by `LabelFeedbackPoller` or manual API) | **`attempts=3`**; idempotent `planned_artifact_id` overwrite, append-only `label_feedback_jobs` (`INV-008`, `ISS-071`) <!-- [26-12-06] --> |
 | `usfds-data-pipeline` (`data_pipeline`) | `dataset_combine` | Request/reply (`enqueue_and_wait`) | 300 s, `attempts=1`; bounded DuckDB union of `READY` datasets (`ISS-071`) <!-- [26-12-06] --> |
 | `usfds-analytics` (`analytics`) | `insight_report` | Request/reply | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`** |
-| `usfds-analytics` (`analytics`) | `graph_sync` | Fire-and-forget (`enqueue`) | **`attempts=3`**, exponential backoff; 3-phase DB hygiene (`INV-008`), non-blocking post-inference sync (`ISS-066`) <!-- [26-11-30] --> |
-| `usfds-analytics` (`analytics`) | `olap_sync` | Fire-and-forget post-inference / request-reply manual sync | `USFDS_ANALYTICS_WAIT_TIMEOUT_SECONDS` (120 s), **`attempts=3`**, 3-phase DB hygiene (`INV-008`, `ISS-067`) <!-- [26-11-30] --> |
+| `usfds-analytics` (`analytics`) | `graph_sync` | Fire-and-forget (`enqueue`) | **`attempts=3`** (exponential backoff) for normal sync / **`attempts=1`** per-job backfill; 3-phase DB hygiene (`INV-008`), non-blocking post-inference sync (`ISS-066`); optional `engine_id` / `use_staged_config` / `allow_archived` / `skip_purge` / `migration_id` (`ISS-074`) <!-- [26-11-30] [26-12-12] --> |
+| `usfds-analytics` (`analytics`) | `olap_sync` | Fire-and-forget post-inference, manual queue-mode sync (`POST /api/v1/reports/sync`, `queued: True`), & migration backfill <!-- [26-12-12] --> | **`attempts=3`** for normal/manual sync / **`attempts=1`** per-job backfill, 3-phase DB hygiene (`INV-008`, `ISS-067`); optional `engine_id` / `use_staged_config` / `allow_archived` / `skip_purge` / `migration_id` (`ISS-074`) <!-- [26-11-30] [26-12-12] --> |
 
-<!-- [26-12-13] ISS-074 -->
+<!-- [26-12-13] ISS-076 -->
 **Internal worker isolation (`Model A`):** all 13/13 worker handlers follow strict 2/3-phase DB hygiene (short OLTP Phase 1/3 sessions, **0 open OLTP sessions** in Phase 2); 9 compute workloads (`training_run`, `batch_inference`, `dataset_ingestion`, `schema_mapping`, `feature_engineering`, `plugin_dry_run`, `rule_backtest`, `label_feedback_sync`, `dataset_combine`) delegate Phase 2 to pure DB-free executors (`INV-005`, ready for future remote offload in `ISS-056`), while the 4 internal workloads (`source_ingestion`, `graph_sync`, `olap_sync`, `insight_report`) remain internal-worker only.
 
 <!-- [26-12-06] ISS-070 -->

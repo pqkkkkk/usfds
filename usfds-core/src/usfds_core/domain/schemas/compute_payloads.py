@@ -1,4 +1,4 @@
-"""Pure serializable DTO payloads and results for DB-free compute executors (ISS-074)."""
+"""Pure serializable DTO payloads and results for DB-free compute executors (ISS-076)."""
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 from pydantic import BaseModel, Field

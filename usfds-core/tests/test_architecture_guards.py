@@ -347,7 +347,7 @@ def test_claude_and_agents_skills_stay_identical():
 
 
 def test_all_9_compute_executors_have_zero_repository_or_sqlalchemy_imports():
-	"""ISS-074 / INV-005 / INV-016: All 9 pure compute executors have zero repo/SQLAlchemy/DB imports and handlers.py uses zero pandas."""
+	"""ISS-076 / INV-005 / INV-016: All 9 pure compute executors have zero repo/SQLAlchemy/DB imports and handlers.py uses zero pandas."""
 	executor_files = [
 		CORE_SRC_ROOT / "services" / "training" / "executor.py",
 		CORE_SRC_ROOT / "services" / "inference" / "executor.py",

@@ -198,6 +198,11 @@ from usfds_server.providers.auth import (  # noqa: E402
 	get_current_user,
 	require_system_permission,
 )
+from usfds_server.providers.storage_engines import (  # noqa: E402
+	get_active_workload_inspector,
+	get_storage_engine_config_service,
+	get_storage_migration_service,
+)
 
 __all__ = [
 	"setup_infrastructure",
@@ -233,4 +238,7 @@ __all__ = [
 	"get_label_feedback_config_service",
 	"get_label_feedback_sync_service",
 	"get_graph_sync_repo",
+	"get_active_workload_inspector",
+	"get_storage_engine_config_service",
+	"get_storage_migration_service",
 ]

@@ -39,6 +39,7 @@ def server_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 		"ingestion_allow_sqlite": True,
 		"ingestion_allow_private_networks": True,
 		"feedback_poller_enabled": False,
+		"maintenance_poller_enabled": False,
 	}
 	for name, value in overrides.items():
 		monkeypatch.setattr(settings, name, value)
@@ -63,13 +64,12 @@ def client_queue_mode(server_settings, monkeypatch: pytest.MonkeyPatch):
 	monkeypatch.setattr(server_settings, "dispatch_backend", "queue")
 	with TestClient(app) as test_client:
 		queue_holder: dict[str, InlineJobQueue] = {}
-		from usfds_server.providers.insight import get_active_analytic_engine
 
 		queue = InlineJobQueue(
 			lambda: WorkerContext(
 				session_factory=dependencies._session_factory,
 				storage=dependencies.get_storage(),
-				analytic_engine=get_active_analytic_engine(storage=dependencies.get_storage()),
+				analytic_engine=None,
 				job_queue=queue_holder.get("queue"),
 				graph_engine=server_settings.graph_engine,
 				age_db_url=server_settings.age_db_url,
@@ -77,6 +77,14 @@ def client_queue_mode(server_settings, monkeypatch: pytest.MonkeyPatch):
 				age_graph_name=server_settings.age_graph_name,
 				graph_sync_batch_size=server_settings.graph_sync_batch_size,
 				graph_sync_auto=server_settings.graph_sync_auto,
+				olap_engine=server_settings.olap_engine,
+				clickhouse_host=server_settings.clickhouse_host,
+				clickhouse_port=server_settings.clickhouse_port,
+				clickhouse_user=server_settings.clickhouse_user,
+				clickhouse_password=server_settings.clickhouse_password,
+				clickhouse_database=server_settings.clickhouse_database,
+				clickhouse_secure=server_settings.clickhouse_secure,
+				olap_sync_batch_size=server_settings.olap_sync_batch_size,
 				olap_sync_auto=server_settings.olap_sync_auto,
 				credentials_encryption_key=server_settings.credentials_encryption_key,
 				jwt_secret=server_settings.jwt_secret,
@@ -84,6 +92,7 @@ def client_queue_mode(server_settings, monkeypatch: pytest.MonkeyPatch):
 				ingestion_allow_private_networks=server_settings.ingestion_allow_private_networks,
 				ingestion_blocked_cidrs=server_settings.ingestion_blocked_cidrs,
 				ingestion_allow_sqlite=server_settings.ingestion_allow_sqlite,
+				storage_engine_allow_loopback=server_settings.storage_engine_allow_loopback,
 			)
 		)
 		queue_holder["queue"] = queue

@@ -2,20 +2,25 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from usfds_core.domain.entities.auth import AuthenticationError, PermissionDeniedError
+from usfds_core.domain.schemas.storage_engine_config import MaintenanceStatus
 from usfds_core.storage.base_storage import IFileStorage
+from usfds_infra.database import SqlSystemSettingsRepository, session_scope
 from usfds_infra.job_queue import QueueWaitTimeoutError
 from usfds_infra.storage.local_storage import LocalFileStorage
+from usfds_infra.storage_engines import read_maintenance_state
 from usfds_server.config import settings
 from usfds_server.dependencies import (
     get_db,
@@ -44,11 +49,63 @@ from usfds_server.routers import (
 from usfds_server.schemas.base_response import ApiResponse
 
 from usfds_server.services.feedback_poller import LabelFeedbackPoller
+from usfds_server.services.migration_poller import StorageMigrationPoller
 from usfds_server.services.remote_poller import RemoteTrainingPoller
 from usfds_server.services.ingestion_scheduler import IngestionSchedulerPoller
 from usfds_server.providers.ingestion import get_ingestion_runtime, ingestion_job_queue
 from usfds_server.providers.training import get_remote_provider_registry
 from usfds_server import dependencies as _server_deps
+
+
+def _read_current_maintenance_state():
+    factory = _server_deps._session_factory
+    if factory is None:
+        return None
+    with session_scope(factory) as session:
+        return read_maintenance_state(SqlSystemSettingsRepository(session))
+
+
+def _is_maintenance_allowlisted(path: str) -> bool:
+    if not path.startswith("/api/v1/"):
+        return True
+    if path == "/api/v1/auth" or path.startswith("/api/v1/auth/"):
+        return True
+    if path == "/api/v1/system-metadata/maintenance-status":
+        return True
+    if path == "/api/v1/system-metadata/storage-engines" or path.startswith("/api/v1/system-metadata/storage-engines/"):
+        return True
+    if path == "/api/v1/system-metadata/maintenance" or path.startswith("/api/v1/system-metadata/maintenance/"):
+        return True
+    return False
+
+
+class MaintenanceModeMiddleware(BaseHTTPMiddleware):
+    """Block business endpoints with 503 while System Maintenance Mode is active (DRAINING/MIGRATING/FAILED)."""
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method != "OPTIONS" and not _is_maintenance_allowlisted(request.url.path):
+            m_state = await run_in_threadpool(_read_current_maintenance_state)
+            if m_state is not None and m_state.status != MaintenanceStatus.IDLE:
+                msg = (
+                    "Hệ thống đang ở chế độ bảo trì chuyển đổi động cơ lưu trữ "
+                    f"({m_state.status.value}: {m_state.target_engine_id or ''}). Vui lòng thử lại sau."
+                )
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    headers={"Retry-After": "30"},
+                    content=ApiResponse(
+                        success=False,
+                        statusCode=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        data={
+                            "maintenance_status": m_state.status.value,
+                            "domain": m_state.domain.value if m_state.domain is not None else None,
+                            "target_engine_id": m_state.target_engine_id,
+                        },
+                        message=msg,
+                        error=msg,
+                    ).model_dump(by_alias=True),
+                )
+        return await call_next(request)
 
 
 @asynccontextmanager
@@ -83,8 +140,20 @@ async def lifespan(app: FastAPI):
             interval_seconds=settings.feedback_poll_interval_seconds,
         )
         feedback_poller.start()
+    migration_poller: StorageMigrationPoller | None = None
+    if settings.maintenance_poller_enabled:
+        migration_poller = StorageMigrationPoller(
+            session_factory_getter=lambda: _server_deps._session_factory,
+            storage_getter=lambda: get_storage(),
+            job_queue_getter=lambda: _server_deps.get_job_queue(),
+            dispatch_backend_getter=lambda: settings.dispatch_backend,
+            interval_seconds=settings.maintenance_poll_interval_seconds,
+        )
+        migration_poller.start()
     yield
     # Shutdown: Stop background pollers and clean up connections
+    if migration_poller is not None:
+        await migration_poller.stop()
     if feedback_poller is not None:
         await feedback_poller.stop()
     if ingestion_poller is not None:
@@ -110,6 +179,9 @@ def build_cors_options(cors_origins: str) -> tuple[list[str], bool]:
 
 
 _cors_origins, _cors_allow_credentials = build_cors_options(settings.cors_origins)
+
+# Register MaintenanceModeMiddleware BEFORE CORSMiddleware so CORS runs outermost and attaches headers to 503 responses.
+app.add_middleware(MaintenanceModeMiddleware)
 
 # Enable CORS for desktop and web clients
 app.add_middleware(

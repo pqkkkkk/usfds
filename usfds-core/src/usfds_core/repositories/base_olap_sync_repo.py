@@ -1,6 +1,7 @@
 """Repository port for OLAP synchronization state persistence (ISS-067)."""
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
 
@@ -32,6 +33,21 @@ class IOlapSyncRepository(ABC):
 		engine_id: Optional[str] = None,
 	) -> List[OlapSyncRecord]:
 		"""List all sync records for a project, optionally filtered by engine_id."""
+		pass
+
+	@abstractmethod
+	def list_by_engine(self, engine_id: str) -> List[OlapSyncRecord]:
+		"""List all sync records across projects for the given engine_id."""
+		pass
+
+	@abstractmethod
+	def fail_stale_syncing(
+		self,
+		engine_id: Optional[str],
+		older_than: datetime,
+		error_message: str,
+	) -> int:
+		"""Mark SYNCING records older than `older_than` as FAILED (optionally across all engines if engine_id is None)."""
 		pass
 
 	@abstractmethod

@@ -623,6 +623,7 @@ export interface OlapSyncResult {
 	mode: OlapSyncMode;
 	requires_sync: boolean;
 	queued: boolean;
+	job_id?: string;
 	jobs_targeted: number;
 	jobs_synced: number;
 	jobs_failed: number;

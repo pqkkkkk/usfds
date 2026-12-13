@@ -1,4 +1,4 @@
-"""Acceptance tests for pure DB-free compute executors and 3-phase service boundaries (ISS-074)."""
+"""Acceptance tests for pure DB-free compute executors and 3-phase service boundaries (ISS-076)."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
@@ -143,7 +143,7 @@ def _valid_plugin_zip_bytes() -> bytes:
 
 
 def test_data_ingestion_and_schema_mapping_executors_run_over_presigned_storage_without_db():
-	"""ISS-074 / P-03 / INV-004: DataIngestionExecutor & SchemaMappingExecutor run purely over PresignedUrlStorage."""
+	"""ISS-076 / P-03 / INV-004: DataIngestionExecutor & SchemaMappingExecutor run purely over PresignedUrlStorage."""
 	from usfds_core.domain.schemas.compute_payloads import (
 		DataIngestionPayload,
 		SchemaMappingPayload,
@@ -211,7 +211,7 @@ def test_data_ingestion_and_schema_mapping_executors_run_over_presigned_storage_
 
 
 def test_feature_engineering_plugin_dry_run_and_rule_backtest_executors_run_without_db():
-	"""ISS-074 / P-03 / INV-005: FeatureEngineeringExecutor, PluginDryRunExecutor & RuleExecutor.backtest_from_storage need 0 DB."""
+	"""ISS-076 / P-03 / INV-005: FeatureEngineeringExecutor, PluginDryRunExecutor & RuleExecutor.backtest_from_storage need 0 DB."""
 	from usfds_core.domain.schemas.compute_payloads import (
 		FeatureEngineeringPayload,
 		PluginDryRunPayload,
@@ -280,7 +280,7 @@ def test_feature_engineering_plugin_dry_run_and_rule_backtest_executors_run_with
 
 
 def test_batch_inference_executor_writes_warehouse_facts_in_phase2_non_blocking(monkeypatch):
-	"""ISS-074 / C5 / INV-008: BatchInferenceExecutor writes warehouse facts in Phase 2 and never fails on warehouse error."""
+	"""ISS-076 / C5 / INV-008: BatchInferenceExecutor writes warehouse facts in Phase 2 and never fails on warehouse error."""
 	storage = InMemoryFileStorage()
 	project_id = uuid4()
 	job_id_ok = uuid4()
@@ -327,7 +327,7 @@ def test_batch_inference_executor_writes_warehouse_facts_in_phase2_non_blocking(
 
 
 def test_user_code_subprocess_env_strips_usfds_secrets(monkeypatch):
-	"""ISS-074 / INV-004: Subprocess runners strip USFDS_* and DB/S3 secrets from os.environ."""
+	"""ISS-076 / INV-004: Subprocess runners strip USFDS_* and DB/S3 secrets from os.environ."""
 	from usfds_core.services.features.script_runner import BatchedFeatureScriptRunner
 	from usfds_core.domain.entities.feature import Feature
 	from usfds_core.domain.entities.enums import (
@@ -406,7 +406,7 @@ def test_user_code_subprocess_env_strips_usfds_secrets(monkeypatch):
 
 
 def test_dataset_ingestion_finalize_handles_concurrent_raw_schema_lock_race():
-	"""ISS-074 / INV-008: Concurrent first-time raw_schema lock race commits compatible inputs and rejects mismatched/extra-col inputs."""
+	"""ISS-076 / INV-008: Concurrent first-time raw_schema lock race commits compatible inputs and rejects mismatched/extra-col inputs."""
 	from usfds_core.domain.entities.system import Project
 	from usfds_core.domain.exceptions import ResourceConflictError
 	from usfds_core.repositories.in_memory_repos import (
@@ -488,7 +488,7 @@ def test_dataset_ingestion_finalize_handles_concurrent_raw_schema_lock_race():
 
 
 def test_insight_report_service_separates_oltp_prepare_from_olap_execution():
-	"""ISS-074 / INV-008: prepare_query_context & prepare_sar_context isolate all OLTP reads from OLAP execution."""
+	"""ISS-076 / INV-008: prepare_query_context & prepare_sar_context isolate all OLTP reads from OLAP execution."""
 	from contextlib import contextmanager
 	from datetime import datetime, timezone
 	from usfds_core.domain.entities.case import AuditLog, BlacklistEntityType, Case, CaseStatus, EntityBlacklist
