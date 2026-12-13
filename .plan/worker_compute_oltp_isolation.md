@@ -1,7 +1,7 @@
 # Plan: Cô lập Compute khỏi OLTP & Chuẩn hóa 3-Phase DB Hygiene cho Worker (`ISS-074`)
 
 > **Task ID:** `worker_compute_oltp_isolation` · **Issues:** ISS-074 (tách từ ISS-056) · **Spec:** `docs/arch/01-context-and-runtime.md`, `docs/arch/02-data-and-lifecycle-flows.md`, `docs/arch/03-system-invariants.md`, `.plan/remote_compute_multi_workload.md`
-> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M4)
+> **Conflict verdict:** PARALLEL-SAFE · **Status:** Review
 
 ## 1. Context (facts)
 - `usfds-worker/src/usfds_worker/main.py:76-99` đăng ký 13 BullMQ jobs trên 4 queues (`usfds-training`, `usfds-batch-inference`, `usfds-data-pipeline`, `usfds-analytics`) và `main.py:173-249` (`_sync_terminal_failed_job_to_db`) đồng bộ trạng thái `FAILED` cho 4 async jobs (`training_run`, `batch_inference`, `source_ingestion`, `label_feedback_sync`).
@@ -182,18 +182,31 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
   - [x] [tests] Viết/bổ sung acceptance tests M3 trong `usfds-worker/tests/test_handlers.py`
   - [x] [worker] Refactor `handle_training_run`, `handle_batch_inference`, `handle_dataset_ingestion`, `handle_schema_mapping`, `handle_feature_engineering`, `handle_plugin_dry_run`, `handle_rule_backtest`, `handle_insight_report` theo 2/3-phase hygiene; xóa `_load_artifact_dataframe` & `import pandas` khỏi `handlers.py`
   - [x] [verify] `./scripts/test.sh worker`
-- [ ] **M4 — Tier-1 Guards, Full Verification, Doc-Sync & Adversarial Review** (`usfds-core`, `usfds-worker`, `docs/arch/`): Khóa cứng bất biến `INV-005`, `INV-008`, `INV-016`, đồng bộ tài liệu kiến trúc và chạy toàn bộ suite.
-  - [ ] [tests] Mở rộng `usfds-core/tests/test_architecture_guards.py` (check 9 Pure Executors + gỡ `handlers.py` khỏi `PANDAS_IMPORT_ALLOWLIST`) và thêm runtime session spy guard cho 13/13 handlers trong `usfds-worker/tests/test_worker_guards.py`
-  - [ ] [docs] Cập nhật `docs/arch/01-context-and-runtime.md`, `docs/arch/02-data-and-lifecycle-flows.md`, `docs/arch/03-system-invariants.md` (`[26-12-13]`) và cập nhật trạng thái `ISS-074` / `.plan/BOARD.md` khi merge
-  - [ ] [verify] `./scripts/test.sh` toàn bộ packages + chạy `usfds-review` kiểm tra diff trước Final Report
+- [x] **M4 — Tier-1 Guards, Full Verification, Doc-Sync & Adversarial Review** (`usfds-core`, `usfds-worker`, `docs/arch/`): Khóa cứng bất biến `INV-005`, `INV-008`, `INV-016`, đồng bộ tài liệu kiến trúc và chạy toàn bộ suite.
+  - [x] [tests] Mở rộng `usfds-core/tests/test_architecture_guards.py` (check 9 Pure Executors + gỡ `handlers.py` khỏi `PANDAS_IMPORT_ALLOWLIST`) và thêm runtime session spy guard cho 13/13 handlers trong `usfds-worker/tests/test_worker_guards.py`
+  - [x] [docs] Cập nhật `docs/arch/01-context-and-runtime.md`, `docs/arch/02-data-and-lifecycle-flows.md`, `docs/arch/03-system-invariants.md` (`[26-12-13]`) và cập nhật trạng thái `ISS-074` / `.plan/BOARD.md` khi merge
+  - [x] [verify] `./scripts/test.sh` toàn bộ packages + chạy `usfds-review` kiểm tra diff trước Final Report
 
 Checkpoint log (the agent appends one line per finished milestone):
 - **M1 (2026-12-13):** Pure DB-free executors (`DataIngestionExecutor`, `SchemaMappingExecutor`, `FeatureEngineeringExecutor`, `PluginDryRunExecutor`, `RuleExecutor.backtest_from_storage`), Phase 2 warehouse facts (`BatchInferenceExecutor` / `ProjectWarehouse`), allowlist subprocess env sanitization (`sandbox_env.py`), and `get_by_id_for_update` on project repos verified (`./scripts/test.sh core infra`: core 322 passed / 15 skipped, infra 108 passed).
 - **M2 (2026-12-13):** 3-phase `prepare -> execute -> finalize` service refactors (`DatasetIngestionService` with `raw_schema` `FOR UPDATE` race lock, `SchemaMappingService`, `FeatureEngineeringService`, `ModelPluginRegistrationService`, `TrainingOrchestrationService`), `InferenceService` warehouse payload/flag handoff, `InsightReportService` 2-phase OLTP prepare vs OLAP execution, and `SourceIngestionService`/`runner.py` 0-session DuckDB execution for both `PULL` and `PUSH_API` verified (`./scripts/test.sh core infra server`: core 324 passed / 15 skipped, infra 109 passed, server 113 passed).
 - **M3 (2026-12-13):** Refactored remaining 8 handlers in `usfds-worker/src/usfds_worker/handlers.py` to 2/3-phase DB hygiene (0 OLTP sessions in Phase 2, post-commit staging cleanup, orphan cleanup on Phase 3 failure), removed `pandas`/`_load_artifact_dataframe` from `handlers.py` and `PANDAS_IMPORT_ALLOWLIST`, added E2E M3 handler tests, verified (`./scripts/test.sh worker core`: worker 19 passed, core 324 passed / 15 skipped).
+- **M4 (2026-12-13):** Added 9-executor AST guard (`test_all_9_compute_executors_have_zero_repository_or_sqlalchemy_imports`), 13/13 handler Phase 2 zero-session spy guard (`test_all_13_worker_handlers_hold_zero_oltp_sessions_during_phase2`), `[26-12-13]` doc-sync in `docs/arch/01..03.md`, full verification (`./scripts/test.sh core infra`: core 325 passed / 15 skipped, infra 109 passed; `./scripts/test.sh server worker`: server 113 passed, worker 20 passed), and independent `usfds-review` (`PASS WITH NOTES`, 0 BLOCKERs).
 
 ## 7. Review hotspots (filled in after implementation)
-—
+- **Adversarial Review (`usfds-review`):** **PASS WITH NOTES** (0 `BLOCKER`s, 4 `RISK`s, 3 `NIT`s):
+  - **Hotspots lõi cần rà soát kỹ khi merge:**
+    1. `usfds-worker/src/usfds_worker/handlers.py` (toàn bộ 13/13 handlers 2/3-phase hygiene, Phase 2 zero-session, `allow_inline_warehouse_write=False` + post-commit warehouse fallback, orphan & post-commit staging cleanup, 0 `pandas`).
+    2. `usfds-core/src/usfds_core/services/data_management/{executor.py,ingestion.py,mapping.py,service.py}` + `usfds-infra/src/usfds_infra/database/repos/project.py` (`get_by_id_for_update` khóa race `Project.raw_schema`, 3-phase `prepare -> execute -> finalize`).
+    3. `usfds-core/src/usfds_core/services/inference/{executor.py,inference_service.py}` + `warehouse/project_warehouse.py` (Phase 2 `write_job_facts_from_local_path` & `C5` contract).
+    4. `usfds-core/src/usfds_core/services/insight_report/service.py` + `usfds-infra/src/usfds_infra/ingestion/runner.py` (`PreparedInsightContext`/`PreparedSarContext` 2-phase; `PULL` & `PUSH_API` 0-session DuckDB ingestion).
+    5. `usfds-core/src/usfds_core/services/sandbox_env.py` + `usfds-core/tests/test_architecture_guards.py` + `usfds-worker/tests/test_worker_guards.py`.
+  - **Các RISK không chặn (`non-blocking`, theo dõi hoặc hardening sau):**
+    - **[RISK] `runner.py:232-244` & `source_ingestion_service.py:730-743` (`INV-008` / `C5`):** Nếu `complete_import_run` trả về sớm khi `run.status != RUNNING` hoặc `session.commit()` ở Phase 3 lỗi, `import_result.storage_dest` từ Phase 2b có thể còn orphan và run không tự chuyển `FAILED` ở session mới.
+    - **[RISK] `data_management/executor.py:622-640` (`INV-007` / `INV-008`):** `SchemaMappingExecutor.execute` upload `tmp_mapped` trước khi chạy `validate_duckdb`, chưa có `except` xóa `storage_path` nếu validation sau upload thất bại.
+    - **[RISK] `ingestion.py` & `schema_validator.py:385-396` (`INV-006` / `C5`):** Dưới lock `FOR UPDATE`, `validate_extracted_schema` kiểm tra schema ở mức metadata (khắt khe hơn `validate_duckdb_view` với cột `BOOLEAN` / toàn NULL khi 2 import đầu tiên race); ngoài ra `handle_schema_mapping` / `handle_feature_engineering` Phase 3 chưa re-check nếu project/dataset bị archive xen giữa Phase 2.
+    - **[RISK] `training/executor.py:134-253` (`INV-008`):** `TrainingRunExecutor.run` upload các artifact tuần tự; nếu lỗi giữa chừng chỉ dọn workspace local, chưa xóa các file đã upload một phần dưới `models/{model_id}/runs/{run_id}/`.
+  - **Coverage & Doc-Sync notes:** Chưa có test riêng cho `handle_batch_inference` Phase 2 exception / Phase 3 orphan cleanup trong `test_handlers.py`, chưa test `runner.py` Phase 3 commit exception; `docs/arch/modules/detection-and-rules.md:35` & `docs/arch/modules/data-and-features.md:46` có thể bổ sung mô tả `C5` Phase 2 / `executor.py` trong đợt doc-sync tiếp theo.
 
 ## 8. Open questions
 —
