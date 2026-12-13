@@ -82,19 +82,27 @@ def test_apache_age_engine_cypher_scoping_day_bucket_and_unavailable_on_sqlite()
 	def _responder(sql: str, params: Any) -> list[tuple[Any, ...]]:
 		if "pg_extension" in sql:
 			return [(1,)]
+		if "FROM ag_catalog.ag_label" in sql:
+			return [("User",), ("UserDay",), ("Device",), ("USED_DEVICE",)]
 		if "ag_catalog.ag_graph" in sql:
 			return [(1,)]
-		if "max(r.day_bucket)" in sql:
-			return [('"2026-11-30"',)]
-		if "WITH DISTINCT u, e" in sql:
-			return [("3", "2")]
+		if 'INSERT INTO "usfds_graph"."User"' in sql:
+			rows = json.loads(params[0])
+			return [(r["id"], f"8444249301997{idx}") for idx, r in enumerate(rows)]
+		if 'INSERT INTO "usfds_graph"."Device"' in sql:
+			rows = json.loads(params[0])
+			return [(r["id"], f"11258999068426{idx}") for idx, r in enumerate(rows)]
+		if "AS edge_days" in sql:
+			return [("2026-11-30",)]
+		if "WITH edge_pairs AS" in sql:
+			return [(3, 2)]
 		if "WHERE distinct_users >= 2 OR flagged_tx_count > 0" in sql:
 			if "Device" in sql:
 				return [('"DEV-1"', "4", "2", "3", "0.91")]
 			return []
-		if "MATCH (u2:User" in sql and "USED_DEVICE" in sql:
+		if "WITH user_edges AS" in sql and "USED_DEVICE" in sql:
 			return [('"DEV-1"', "4", "2", "3", "0.91", "2", "1", "300.5", "0.91", '"2026-11-20T00:00:00+00:00"', '"2026-11-25T00:00:00+00:00"')]
-		if "MATCH (ud:UserDay" in sql and "r_tx" in sql:
+		if "WITH edge_users AS" in sql and "r_amt" in sql:
 			return [('"U-1"', "5", "2", "900.0", "0.91", "2", "1", "300.5", "0.91", '"2026-11-20T00:00:00+00:00"', '"2026-11-25T00:00:00+00:00"')]
 		return [("1",)]
 
@@ -165,26 +173,35 @@ def test_apache_age_engine_cypher_scoping_day_bucket_and_unavailable_on_sqlite()
 	sql_list = [sql for sql, _ in sync_conn.executed]
 	assert any("LOAD 'age'" in s for s in sql_list)
 	assert any('SET search_path = ag_catalog, "$user", public' in s for s in sql_list)
+	assert any('ANALYZE "usfds_graph"."User"' in s for s in sql_list)
 
-	# BLOCKER 1: AGE 1.7.0 requires bare %s (NOT %s::agtype) for the 3rd argument of cypher()
+	# Bulk SQL upsert calls for vertices and edges + final ANALYZE per touched label, and Cypher reads with bare %s
 	cypher_calls = [(sql, p) for sql, p in sync_conn.executed if "cypher(" in sql]
-	assert cypher_calls
-	for sql, _p in cypher_calls:
-		assert ", %s)" in sql
-		assert "::agtype" not in sql
+	assert cypher_calls == []
 
-	# 3 users with batch_size=2 -> 2 UNWIND User batches + 1 UNWIND UserDay batch
-	user_cyphers = [(sql, p) for sql, p in sync_conn.executed if "MERGE (u:User" in sql]
-	assert len(user_cyphers) == 2
-	for sql, p in user_cyphers:
-		assert ", %s)" in sql
-		assert "::agtype" not in sql
-		payload = json.loads(p[0])
-		assert payload["project_id"] == str(project_id)
+	# 3 users with batch_size=2 -> 2 INSERT INTO "usfds_graph"."User" calls with ON CONFLICT + project_id in JSON
+	user_inserts = [(sql, p) for sql, p in sync_conn.executed if 'INSERT INTO "usfds_graph"."User"' in sql]
+	assert len(user_inserts) == 2
+	for sql, p in user_inserts:
+		assert "ON CONFLICT" in sql
+		assert "ag_catalog.age_unnest(%s::ag_catalog.agtype)" in sql
+		rows = json.loads(p[0])
+		assert all(r["project_id"] == str(project_id) for r in rows)
 
-	user_day_cyphers = [(sql, p) for sql, p in sync_conn.executed if "MERGE (ud:UserDay" in sql]
-	assert len(user_day_cyphers) == 1
-	assert json.loads(user_day_cyphers[0][1][0])["project_id"] == str(project_id)
+	user_day_inserts = [(sql, p) for sql, p in sync_conn.executed if 'INSERT INTO "usfds_graph"."UserDay"' in sql]
+	assert len(user_day_inserts) == 1
+	assert json.loads(user_day_inserts[0][1][0])[0]["project_id"] == str(project_id)
+
+	device_inserts = [(sql, p) for sql, p in sync_conn.executed if 'INSERT INTO "usfds_graph"."Device"' in sql]
+	assert len(device_inserts) == 1
+	assert json.loads(device_inserts[0][1][0])[0]["project_id"] == str(project_id)
+
+	edge_inserts = [(sql, p) for sql, p in sync_conn.executed if 'INSERT INTO "usfds_graph"."USED_DEVICE"' in sql]
+	assert len(edge_inserts) == 1
+	assert "unnest(%s::ag_catalog.graphid[]" in edge_inserts[0][0]
+	assert edge_inserts[0][1][0] == ["84442493019970"]
+	assert edge_inserts[0][1][1] == ["112589990684260"]
+	assert json.loads(edge_inserts[0][1][2])[0]["project_id"] == str(project_id)
 
 	# Query hubs with days=30 -> cutoff_day = 2026-10-31 and project_id scoped
 	ctx = GraphQueryContext(project_id=project_id, jobs=(), days=30)
@@ -201,6 +218,7 @@ def test_apache_age_engine_cypher_scoping_day_bucket_and_unavailable_on_sqlite()
 		assert ", %s)" in sql
 		assert "::agtype" not in sql
 		assert "day_bucket >= $cutoff_day" in sql
+		assert "LIMIT 60" in sql
 		payload = json.loads(p[0])
 		assert payload["project_id"] == str(project_id)
 		assert payload["cutoff_day"] == "2026-10-31"
@@ -214,13 +232,17 @@ def test_apache_age_engine_cypher_scoping_day_bucket_and_unavailable_on_sqlite()
 	assert len(u_nodes) == 1 and u_nodes[0].id == "U-1"
 	assert len(u_edges) == 1 and u_edges[0].tx_count == 2
 
-	# Purge project scopes DETACH DELETE strictly by project_id (removes User, UserDay, secondary vertices & edges)
+	# Purge project deletes edges before vertices, strictly scoped by project_id
 	engine.purge_project(project_id)
 	purge_conn = created_conns[-1]
-	purge_calls = [(sql, p) for sql, p in purge_conn.executed if "DETACH DELETE" in sql]
-	assert len(purge_calls) == 1
-	assert "::agtype" not in purge_calls[0][0]
-	assert json.loads(purge_calls[0][1][0]) == {"project_id": str(project_id)}
+	purge_calls = [(sql, p) for sql, p in purge_conn.executed if "DELETE FROM " in sql]
+	assert [sql.split('DELETE FROM ')[1].split(' WHERE')[0] for sql, _p in purge_calls] == [
+		'"usfds_graph"."USED_DEVICE"',
+		'"usfds_graph"."User"',
+		'"usfds_graph"."UserDay"',
+		'"usfds_graph"."Device"',
+	]
+	assert all(p == (str(project_id),) for _sql, p in purge_calls)
 
 
 def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_missing_graph():
@@ -249,6 +271,69 @@ def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_
 		return cutoff == "" or day_bucket == "" or day_bucket >= cutoff
 
 	def _responder(sql: str, params: Any) -> list[tuple[Any, ...]]:
+		if "AS edge_days" in sql:
+			days_all = [e["day_bucket"] for e in edges if e["project_id"] == params[0] and e["day_bucket"]]
+			return [(max(days_all),)] if days_all else [(None,)]
+		if "WITH edge_pairs AS" in sql:
+			pid = params[0]
+			cutoff = params[1]
+			matched = [e for e in edges if e["project_id"] == pid and _in_window(e["day_bucket"], cutoff)]
+			distinct_pairs = {(e["user_id"], e["entity_value"]) for e in matched}
+			distinct_nodes = {e["user_id"] for e in matched} | {e["entity_value"] for e in matched}
+			return [(len(distinct_nodes), len(distinct_pairs))]
+		if "WITH user_edges AS" in sql and "USED_DEVICE" in sql:
+			pid, cutoff, uid = params[0], params[1], params[4]
+			u_edges = [e for e in edges if e["project_id"] == pid and e["user_id"] == uid and _in_window(e["day_bucket"], cutoff)]
+			if not u_edges:
+				return []
+			all_dev_edges = [e for e in edges if e["project_id"] == pid and e["entity_value"] == "DEV-1" and _in_window(e["day_bucket"], cutoff)]
+			return [(
+				"DEV-1",
+				sum(e["tx_count"] for e in all_dev_edges),
+				sum(e["flagged_tx_count"] for e in all_dev_edges),
+				len({e["user_id"] for e in all_dev_edges}),
+				max(e["max_model_score"] for e in all_dev_edges),
+				sum(e["tx_count"] for e in u_edges),
+				sum(e["flagged_tx_count"] for e in u_edges),
+				sum(e["total_amount"] for e in u_edges),
+				max(e["max_model_score"] for e in u_edges),
+				min(e["first_tx_at"] for e in u_edges),
+				max(e["last_tx_at"] for e in u_edges),
+			)]
+		if "WITH edge_users AS" in sql and "r_amt" in sql:
+			pid, cutoff, dev = params[0], params[1], params[4]
+			dev_edges = [e for e in edges if e["project_id"] == pid and e["entity_value"] == dev and _in_window(e["day_bucket"], cutoff)]
+			rows = []
+			for uid in sorted({e["user_id"] for e in dev_edges}):
+				ue = [e for e in dev_edges if e["user_id"] == uid]
+				uds = [ud for ud in user_days if ud["project_id"] == pid and ud["user_id"] == uid and _in_window(ud["day_bucket"], cutoff)]
+				rows.append((
+					uid,
+					sum(x["tx_count"] for x in uds),
+					sum(x["flagged_tx_count"] for x in uds),
+					sum(x["total_amount"] for x in uds),
+					max(x["max_model_score"] for x in uds),
+					sum(e["tx_count"] for e in ue),
+					sum(e["flagged_tx_count"] for e in ue),
+					sum(e["total_amount"] for e in ue),
+					max(e["max_model_score"] for e in ue),
+					min(e["first_tx_at"] for e in ue),
+					max(e["last_tx_at"] for e in ue),
+				))
+			return rows
+		if "WITH edge_users AS" in sql and "AS u_flg" in sql:
+			pid, cutoff, dev = params[0], params[1], params[4]
+			dev_edges = [e for e in edges if e["project_id"] == pid and e["entity_value"] == dev and _in_window(e["day_bucket"], cutoff)]
+			rows = []
+			for uid in sorted({e["user_id"] for e in dev_edges}):
+				ue = [e for e in dev_edges if e["user_id"] == uid]
+				uds = [ud for ud in user_days if ud["project_id"] == pid and ud["user_id"] == uid and _in_window(ud["day_bucket"], cutoff)]
+				rows.append((
+					uid,
+					sum(x["flagged_tx_count"] for x in uds),
+					sum(e["flagged_tx_count"] for e in ue),
+				))
+			return rows
 		if "ag_catalog.ag_graph" in sql:
 			return [(1,)] if graph_exists else []
 		if "cypher(" not in sql:
@@ -257,16 +342,6 @@ def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_
 		p = json.loads(params[0])
 		pid = p["project_id"]
 		cutoff = p.get("cutoff_day", "")
-
-		if "max(r.day_bucket)" in sql:
-			days_all = [e["day_bucket"] for e in edges if e["project_id"] == pid and e["day_bucket"]]
-			return [(json.dumps(max(days_all)),)] if days_all else [(None,)]
-
-		if "WITH DISTINCT u, e" in sql:
-			matched = [e for e in edges if e["project_id"] == pid and _in_window(e["day_bucket"], cutoff)]
-			distinct_pairs = {(e["user_id"], e["entity_value"]) for e in matched}
-			distinct_nodes = {e["user_id"] for e in matched} | {e["entity_value"] for e in matched}
-			return [(str(len(distinct_nodes)), str(len(distinct_pairs)))]
 
 		# query_node("USER_ID") -> uses :UserDay filtered by cutoff_day
 		if "MATCH (ud:UserDay {project_id: $project_id, user_id: $id})" in sql:
@@ -281,65 +356,6 @@ def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_
 				str(sum(x["total_amount"] for x in uds)),
 				str(max(x["max_model_score"] for x in uds)),
 			)]
-
-		# query_1hop_from_user -> uses r2 incoming edges filtered by cutoff_day
-		if "MATCH (u2:User" in sql and "USED_DEVICE" in sql:
-			uid = p["id"]
-			u_edges = [e for e in edges if e["project_id"] == pid and e["user_id"] == uid and _in_window(e["day_bucket"], cutoff)]
-			if not u_edges:
-				return []
-			all_dev_edges = [e for e in edges if e["project_id"] == pid and e["entity_value"] == "DEV-1" and _in_window(e["day_bucket"], cutoff)]
-			return [(
-				json.dumps("DEV-1"),
-				str(sum(e["tx_count"] for e in all_dev_edges)),
-				str(sum(e["flagged_tx_count"] for e in all_dev_edges)),
-				str(len({e["user_id"] for e in all_dev_edges})),
-				str(max(e["max_model_score"] for e in all_dev_edges)),
-				str(sum(e["tx_count"] for e in u_edges)),
-				str(sum(e["flagged_tx_count"] for e in u_edges)),
-				str(sum(e["total_amount"] for e in u_edges)),
-				str(max(e["max_model_score"] for e in u_edges)),
-				json.dumps(min(e["first_tx_at"] for e in u_edges)),
-				json.dumps(max(e["last_tx_at"] for e in u_edges)),
-			)]
-
-		# query_1hop_from_secondary -> joins :UserDay filtered by cutoff_day
-		if "MATCH (ud:UserDay" in sql and "r_tx" in sql:
-			dev = p["id"]
-			dev_edges = [e for e in edges if e["project_id"] == pid and e["entity_value"] == dev and _in_window(e["day_bucket"], cutoff)]
-			rows = []
-			for uid in sorted({e["user_id"] for e in dev_edges}):
-				ue = [e for e in dev_edges if e["user_id"] == uid]
-				uds = [ud for ud in user_days if ud["project_id"] == pid and ud["user_id"] == uid and _in_window(ud["day_bucket"], cutoff)]
-				rows.append((
-					json.dumps(uid),
-					str(sum(x["tx_count"] for x in uds)),
-					str(sum(x["flagged_tx_count"] for x in uds)),
-					str(sum(x["total_amount"] for x in uds)),
-					str(max(x["max_model_score"] for x in uds)),
-					str(sum(e["tx_count"] for e in ue)),
-					str(sum(e["flagged_tx_count"] for e in ue)),
-					str(sum(e["total_amount"] for e in ue)),
-					str(max(e["max_model_score"] for e in ue)),
-					json.dumps(min(e["first_tx_at"] for e in ue)),
-					json.dumps(max(e["last_tx_at"] for e in ue)),
-				))
-			return rows
-
-		# query_secondary_users_risk -> joins :UserDay filtered by cutoff_day
-		if "MATCH (ud:UserDay" in sql and "RETURN u.id, sum(ud.flagged_tx_count), r_flg" in sql:
-			dev = p["id"]
-			dev_edges = [e for e in edges if e["project_id"] == pid and e["entity_value"] == dev and _in_window(e["day_bucket"], cutoff)]
-			rows = []
-			for uid in sorted({e["user_id"] for e in dev_edges}):
-				ue = [e for e in dev_edges if e["user_id"] == uid]
-				uds = [ud for ud in user_days if ud["project_id"] == pid and ud["user_id"] == uid and _in_window(ud["day_bucket"], cutoff)]
-				rows.append((
-					json.dumps(uid),
-					str(sum(x["flagged_tx_count"] for x in uds)),
-					str(sum(e["flagged_tx_count"] for e in ue)),
-				))
-			return rows
 
 		return []
 
@@ -405,3 +421,128 @@ def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_
 		failing_engine.sync_batch(GraphSyncBatch(project_id=project_id))
 	assert "ultra_secret_42" not in str(exc_info.value)
 	assert "***@" in str(exc_info.value)
+
+
+def test_apache_age_ensure_schema_creates_labels_and_gin_property_indexes():
+	"""ensure_schema creates missing vertex/edge labels and GIN (properties) indexes to prevent O(N^2) MERGE scans."""
+	schema_conns: list[_FakeConnection] = []
+
+	def _schema_responder(sql: str, params: tuple):
+		if "FROM ag_catalog.ag_graph" in sql:
+			return []
+		if "FROM ag_catalog.ag_label" in sql:
+			return [("User",)]
+		return []
+
+	def _schema_factory(_conninfo: str):
+		c = _FakeConnection(_schema_responder)
+		schema_conns.append(c)
+		return c
+
+	engine = ApacheAgeGraphEngine(
+		db_url="postgresql+psycopg://usfds:pw@localhost:5432/usfds",
+		graph_name="usfds_graph",
+		connection_factory=_schema_factory,
+	)
+	engine.ensure_schema()
+
+	assert len(schema_conns) == 1
+	executed = schema_conns[0].executed
+	sqls = [sql for sql, _ in executed]
+	assert any("SELECT create_graph(%s)" in s for s in sqls)
+	vlabel_calls = [p[1] for s, p in executed if "SELECT create_vlabel(%s, %s)" in s]
+	elabel_calls = [p[1] for s, p in executed if "SELECT create_elabel(%s, %s)" in s]
+	assert "User" not in vlabel_calls  # already existed
+	assert set(vlabel_calls) == {"UserDay", "Device", "IpAddress", "Card", "Merchant"}
+	assert set(elabel_calls) == {"USED_DEVICE", "USED_IP", "USED_CARD", "TRANSACTED_AT"}
+	unique_indexes = [s for s in sqls if "CREATE UNIQUE INDEX IF NOT EXISTS" in s]
+	assert len(unique_indexes) == 10
+	assert any('"uq_user_pid_id"' in s for s in unique_indexes)
+	assert any('"uq_userday_pid_uid_day"' in s for s in unique_indexes)
+	assert any('"uq_used_device_start_end_day"' in s for s in unique_indexes)
+	pid_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_pid"' in s]
+	assert len(pid_indexes) == 4
+	pid_day_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_pid_day"' in s]
+	assert len(pid_day_indexes) == 4
+	gin_indexes = [s for s in sqls if "USING gin (properties) WITH (fastupdate = on, gin_pending_list_limit = 512)" in s]
+	assert len(gin_indexes) == 10
+	assert any('ON "usfds_graph"."User" USING gin (properties) WITH (fastupdate = on, gin_pending_list_limit = 512)' in s for s in gin_indexes)
+	assert any('ON "usfds_graph"."USED_DEVICE" USING gin (properties) WITH (fastupdate = on, gin_pending_list_limit = 512)' in s for s in gin_indexes)
+
+
+def test_apache_age_sync_batch_dedups_and_resolves_missing_vertex_graphids():
+	"""sync_batch deduplicates keys before ON CONFLICT and resolves existing vertex graphids when edge batch omits vertices."""
+	project_id = uuid4()
+	captured: list[tuple[str, Any]] = []
+
+	def _responder(sql: str, params: Any) -> list[tuple[Any, ...]]:
+		captured.append((sql, params))
+		if 'INSERT INTO "usfds_graph"."User"' in sql:
+			return [("U-1", "844424930199710")]
+		if 'FROM "usfds_graph"."User"' in sql and "ANY(%s::text[])" in sql:
+			return [("U-EXISTING", "844424930199799")]
+		if 'FROM "usfds_graph"."Device"' in sql and "ANY(%s::text[])" in sql:
+			return [("DEV-EXISTING", "1125899906842699")]
+		return []
+
+	engine = ApacheAgeGraphEngine(
+		db_url="postgresql://u:secret@localhost/db",
+		graph_name="usfds_graph",
+		connection_factory=lambda _dsn: _FakeConnection(_responder),
+	)
+	stats = engine.sync_batch(
+		GraphSyncBatch(
+			project_id=project_id,
+			users=[
+				GraphUserRecord(id="U-1", tx_count=1, flagged_tx_count=0, total_amount=10.0, max_model_score=0.1),
+				GraphUserRecord(id="U-1", tx_count=2, flagged_tx_count=1, total_amount=20.0, max_model_score=0.5),
+			],
+			edges=[
+				GraphEdgeRecord(
+					user_id="U-EXISTING",
+					entity_type="DEVICE_ID",
+					entity_value="DEV-EXISTING",
+					rel_type="USED_DEVICE",
+					tx_count=1,
+					flagged_tx_count=0,
+					total_amount=10.0,
+					max_model_score=0.1,
+					day_bucket="2026-11-25",
+				),
+				GraphEdgeRecord(
+					user_id="U-EXISTING",
+					entity_type="DEVICE_ID",
+					entity_value="DEV-EXISTING",
+					rel_type="USED_DEVICE",
+					tx_count=3,
+					flagged_tx_count=1,
+					total_amount=30.0,
+					max_model_score=0.8,
+					day_bucket="2026-11-25",
+				),
+				GraphEdgeRecord(
+					user_id="U-MISSING",
+					entity_type="DEVICE_ID",
+					entity_value="DEV-EXISTING",
+					rel_type="USED_DEVICE",
+					tx_count=1,
+					flagged_tx_count=0,
+					total_amount=5.0,
+					max_model_score=0.0,
+					day_bucket="2026-11-25",
+				),
+			],
+		)
+	)
+	assert stats.nodes_synced == 1
+	assert stats.edges_synced == 1
+	user_inserts = [(sql, p) for sql, p in captured if 'INSERT INTO "usfds_graph"."User"' in sql]
+	assert len(json.loads(user_inserts[0][1][0])) == 1
+	assert json.loads(user_inserts[0][1][0])[0]["tx_count"] == 2
+	edge_inserts = [(sql, p) for sql, p in captured if 'INSERT INTO "usfds_graph"."USED_DEVICE"' in sql]
+	assert len(edge_inserts) == 1
+	assert edge_inserts[0][1][0] == ["844424930199799"]
+	assert edge_inserts[0][1][1] == ["1125899906842699"]
+	edge_payload = json.loads(edge_inserts[0][1][2])
+	assert len(edge_payload) == 1
+	assert edge_payload[0]["tx_count"] == 3

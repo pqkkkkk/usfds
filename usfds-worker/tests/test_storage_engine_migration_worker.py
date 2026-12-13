@@ -1,6 +1,7 @@
 """M2 acceptance tests for dynamic worker storage engine resolution, staged config decryption, ARCHIVED allowance, and stale SYNCING recovery (ISS-074)."""
 from datetime import datetime, timedelta, timezone
 import io
+import json
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -88,8 +89,11 @@ class _FakeAgeCursor:
 		self._conn.executed_sql.append(sql)
 		if "pg_extension" in sql or "ag_catalog.ag_graph" in sql:
 			self._rows = [(1,)]
+		elif "INSERT INTO " in sql and "RETURNING " in sql:
+			rows = json.loads(params[0]) if params else []
+			self._rows = [(r["id"], f"844424930199{idx}") for idx, r in enumerate(rows)]
 		else:
-			self._rows = [("1",)]
+			self._rows = []
 		return self
 
 	def fetchall(self) -> list[tuple[Any, ...]]:
@@ -373,6 +377,7 @@ def test_worker_olap_and_graph_sync_use_staged_config_and_allow_archived(
 		for cfg in age_inits
 	)
 	assert not any("DETACH DELETE" in sql for sql in age_sql)
+	assert not any("DELETE FROM " in sql for sql in age_sql)
 	with session_factory() as s:
 		grec = SqlGraphSyncRepository(s).get_by_key(project_id, "apache_age", job_id)
 		assert grec is not None and grec.status == GraphSyncStatus.SYNCED
