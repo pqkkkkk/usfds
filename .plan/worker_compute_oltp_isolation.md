@@ -1,7 +1,7 @@
 # Plan: Cô lập Compute khỏi OLTP & Chuẩn hóa 3-Phase DB Hygiene cho Worker (`ISS-074`)
 
 > **Task ID:** `worker_compute_oltp_isolation` · **Issues:** ISS-074 (tách từ ISS-056) · **Spec:** `docs/arch/01-context-and-runtime.md`, `docs/arch/02-data-and-lifecycle-flows.md`, `docs/arch/03-system-invariants.md`, `.plan/remote_compute_multi_workload.md`
-> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M2)
+> **Conflict verdict:** PARALLEL-SAFE · **Status:** In progress (M3)
 
 ## 1. Context (facts)
 - `usfds-worker/src/usfds_worker/main.py:76-99` đăng ký 13 BullMQ jobs trên 4 queues (`usfds-training`, `usfds-batch-inference`, `usfds-data-pipeline`, `usfds-analytics`) và `main.py:173-249` (`_sync_terminal_failed_job_to_db`) đồng bộ trạng thái `FAILED` cho 4 async jobs (`training_run`, `batch_inference`, `source_ingestion`, `label_feedback_sync`).
@@ -172,12 +172,12 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
   - [x] [core] Cập nhật `inference_payload.py`, `project_warehouse.py` (`write_job_facts_from_local_path`), `inference/executor.py` (ghi warehouse cuối Phase 2)
   - [x] [core+infra] Thêm `get_by_id_for_update` trên `IProjectRepository`, `InMemoryProjectRepository`, `SqliteProjectRepository`
   - [x] [verify] `./scripts/test.sh core infra`
-- [ ] **M2 — 3-Phase Service Refactor & Source/Insight DB Hygiene** (`usfds-core`, `usfds-infra`): Tách `prepare -> Phase 2 -> finalize` cho tất cả compute services, `InsightReportService` 2-phase, và `execute_ingestion_run` 4-phase sạch hoàn toàn.
-  - [ ] [tests] Viết 3 acceptance tests M2 trong `usfds-core/tests/test_compute_executors.py` và `usfds-infra/tests/test_ingestion_runner_hygiene.py`
-  - [ ] [core] Tách 3-phase cho `ingestion.py` (kèm race lock `raw_schema`), `mapping.py`, `service.py`, `plugins/register.py`, `training_service.py` (giữ backward-compat wrappers)
-  - [ ] [core] Cập nhật `inference_service.py` (truyền warehouse info vào payload & skip ghi warehouse nếu Phase 2 đã ghi) và `insight_report/service.py` (`prepare_query_context` / `execute_prepared_report`)
-  - [ ] [core+infra] Cập nhật `source_ingestion_service.py` & `usfds_infra/ingestion/runner.py` để cả `PULL` và `PUSH_API` chạy `DataIngestionExecutor` ngoài OLTP session
-  - [ ] [verify] `./scripts/test.sh core infra server`
+- [x] **M2 — 3-Phase Service Refactor & Source/Insight DB Hygiene** (`usfds-core`, `usfds-infra`): Tách `prepare -> Phase 2 -> finalize` cho tất cả compute services, `InsightReportService` 2-phase, và `execute_ingestion_run` 4-phase sạch hoàn toàn.
+  - [x] [tests] Viết 3 acceptance tests M2 trong `usfds-core/tests/test_compute_executors.py` và `usfds-infra/tests/test_ingestion_runner_hygiene.py`
+  - [x] [core] Tách 3-phase cho `ingestion.py` (kèm race lock `raw_schema`), `mapping.py`, `service.py`, `plugins/register.py`, `training_service.py` (giữ backward-compat wrappers)
+  - [x] [core] Cập nhật `inference_service.py` (truyền warehouse info vào payload & skip ghi warehouse nếu Phase 2 đã ghi) và `insight_report/service.py` (`prepare_query_context` / `execute_prepared_report`)
+  - [x] [core+infra] Cập nhật `source_ingestion_service.py` & `usfds_infra/ingestion/runner.py` để cả `PULL` và `PUSH_API` chạy `DataIngestionExecutor` ngoài OLTP session
+  - [x] [verify] `./scripts/test.sh core infra server`
 - [ ] **M3 — Refactor toàn bộ 8 Worker Handlers còn lại & bỏ `pandas` khỏi `handlers.py`** (`usfds-worker`): Cả 13/13 handler áp strict 2/3-phase DB hygiene.
   - [ ] [tests] Viết/bổ sung acceptance tests M3 trong `usfds-worker/tests/test_handlers.py`
   - [ ] [worker] Refactor `handle_training_run`, `handle_batch_inference`, `handle_dataset_ingestion`, `handle_schema_mapping`, `handle_feature_engineering`, `handle_plugin_dry_run`, `handle_rule_backtest`, `handle_insight_report` theo 2/3-phase hygiene; xóa `_load_artifact_dataframe` & `import pandas` khỏi `handlers.py`
@@ -189,6 +189,7 @@ The agent ticks items as it works. This is the task's only to-do list (`TODO.md`
 
 Checkpoint log (the agent appends one line per finished milestone):
 - **M1 (2026-12-13):** Pure DB-free executors (`DataIngestionExecutor`, `SchemaMappingExecutor`, `FeatureEngineeringExecutor`, `PluginDryRunExecutor`, `RuleExecutor.backtest_from_storage`), Phase 2 warehouse facts (`BatchInferenceExecutor` / `ProjectWarehouse`), allowlist subprocess env sanitization (`sandbox_env.py`), and `get_by_id_for_update` on project repos verified (`./scripts/test.sh core infra`: core 322 passed / 15 skipped, infra 108 passed).
+- **M2 (2026-12-13):** 3-phase `prepare -> execute -> finalize` service refactors (`DatasetIngestionService` with `raw_schema` `FOR UPDATE` race lock, `SchemaMappingService`, `FeatureEngineeringService`, `ModelPluginRegistrationService`, `TrainingOrchestrationService`), `InferenceService` warehouse payload/flag handoff, `InsightReportService` 2-phase OLTP prepare vs OLAP execution, and `SourceIngestionService`/`runner.py` 0-session DuckDB execution for both `PULL` and `PUSH_API` verified (`./scripts/test.sh core infra server`: core 324 passed / 15 skipped, infra 109 passed, server 113 passed).
 
 ## 7. Review hotspots (filled in after implementation)
 —

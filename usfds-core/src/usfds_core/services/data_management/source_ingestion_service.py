@@ -629,7 +629,7 @@ class SourceIngestionService:
 		base = (str(run.options.get("dataset_name") or run.options.get("schedule_name") or default_base).strip() or default_base)[:75]
 		return f"{base}_{run.created_at:%Y%m%dT%H%M%S}_{str(run.run_id)[:8]}"
 
-	def _import_run(self, run: IngestionRun, staged_path: str, default_base: str, auto_detect: bool) -> IngestionRun:
+	def _import_kwargs(self, run: IngestionRun, staged_path: str, default_base: str) -> Dict[str, Any]:
 		options = run.options
 		is_auto_detect = bool(options.get("auto_detect"))
 		classification = None
@@ -638,22 +638,25 @@ class SourceIngestionService:
 				classification = DataClassification(options["data_classification"])
 			except ValueError:
 				classification = DataClassification.INTERNAL
+		return {
+			"file_path": staged_path,
+			"dataset_name": self._dataset_name(run, default_base),
+			"display_name": options.get("display_name"),
+			"description": options.get("description"),
+			"project_id": run.project_id,
+			"user_id": run.user_id,
+			"contains_pii": bool(options.get("contains_pii", False)),
+			"data_classification": classification,
+			"user_name": str(options.get("user_name") or "ingestion"),
+			"max_file_size": self._policy().max_file_size_bytes,
+			"dataset_purpose": DatasetPurpose.INFERENCE if is_auto_detect else DatasetPurpose.TRAINING,
+			"training_readiness": TrainingReadiness.PENDING_LABELS if is_auto_detect else TrainingReadiness.READY,
+			"allow_lock_schema": not is_auto_detect,
+		}
+
+	def _import_run(self, run: IngestionRun, staged_path: str, default_base: str, auto_detect: bool) -> IngestionRun:
 		try:
-			dataset, artifact = self.dataset_importer.import_dataset(
-				file_path=staged_path,
-				dataset_name=self._dataset_name(run, default_base),
-				display_name=options.get("display_name"),
-				description=options.get("description"),
-				project_id=run.project_id,
-				user_id=run.user_id,
-				contains_pii=bool(options.get("contains_pii", False)),
-				data_classification=classification,
-				user_name=str(options.get("user_name") or "ingestion"),
-				max_file_size=self._policy().max_file_size_bytes,
-				dataset_purpose=DatasetPurpose.INFERENCE if is_auto_detect else DatasetPurpose.TRAINING,
-				training_readiness=TrainingReadiness.PENDING_LABELS if is_auto_detect else TrainingReadiness.READY,
-				allow_lock_schema=not is_auto_detect,
-			)
+			dataset, artifact = self.dataset_importer.import_dataset(**self._import_kwargs(run, staged_path, default_base))
 		except Exception as exc:
 			if self.rollback is not None:  # drop half-applied project RAW-schema lock before recording the failure
 				self.rollback()
@@ -663,6 +666,94 @@ class SourceIngestionService:
 		run.artifact_id = artifact.artifact_id
 		run.rows_ingested = int(artifact.row_count or 0)
 		run.finished_at = self.clock()
+		run = self.run_repo.save(run)
+		return self.run_auto_detect(run.run_id) if auto_detect else run
+
+	def prepare_push_import(self, run_id: UUID) -> Optional[Any]:
+		"""Phase 1 (short OLTP session) for PUSH_API: validate project/run, mark RUNNING, and prepare Phase 2 payload."""
+		run = self._require_run(run_id)
+		if run.status != IngestionRunStatus.PENDING:
+			return None
+		try:
+			self._require_active_project(run.project_id)
+		except Exception as exc:
+			self.fail_run(run_id, f"{type(exc).__name__}: {exc}")
+			return None
+
+		run.status = IngestionRunStatus.RUNNING
+		run.started_at = self.clock()
+		run = self.run_repo.save(run)
+		staged_path = str(run.staged_path)
+		default_base = Path(staged_path).stem or "push"
+		try:
+			return self.dataset_importer.prepare_import(**self._import_kwargs(run, staged_path, default_base))
+		except Exception as exc:
+			self.fail_run(run_id, f"{type(exc).__name__}: {exc}")
+			return None
+
+	def prepare_pull_import(
+		self,
+		run_id: UUID,
+		result: ExtractResult,
+		staged_path: Optional[str] = None,
+	) -> Tuple[IngestionRun, Optional[Any]]:
+		"""Short OLTP session between PullExecutor and DataIngestionExecutor: handle 0 rows or prepare Phase 2b."""
+		run = self._require_run(run_id)
+		path = staged_path or f"uploads/source_ingest/{run.project_id}/{run.run_id}/data.parquet"
+		if run.status != IngestionRunStatus.RUNNING:
+			cleanup_staged_upload(self.file_storage, path)
+			return run, None
+		if result.row_count <= 0:
+			run.status = IngestionRunStatus.NO_NEW_DATA
+			run.finished_at = self.clock()
+			cleanup_staged_upload(self.file_storage, path)
+			return self.run_repo.save(run), None
+		run.bytes_ingested = int(result.bytes_written or 0)
+		run = self.run_repo.save(run)
+		try:
+			prepared = self.dataset_importer.prepare_import(**self._import_kwargs(run, path, "pull"))
+		except Exception as exc:
+			run = self.fail_run(run.run_id, f"{type(exc).__name__}: {exc}")
+			cleanup_staged_upload(self.file_storage, path)
+			return run, None
+		return run, prepared
+
+	def complete_import_run(
+		self,
+		run_id: UUID,
+		prepared: Any,
+		import_result: Any,
+		*,
+		max_watermark: Optional[Any] = None,
+		auto_detect: bool = False,
+	) -> IngestionRun:
+		"""Phase 3 (short OLTP commit) after Phase 2 DataIngestionExecutor: finalize dataset/artifact & advance watermark."""
+		run = self._require_run(run_id)
+		if run.status != IngestionRunStatus.RUNNING:
+			return run
+		try:
+			dataset, artifact = self.dataset_importer.finalize_import(
+				prepared,
+				import_result,
+				cleanup_staging=False,
+			)
+		except Exception as exc:
+			if self.rollback is not None:
+				self.rollback()
+			return self.fail_run(run.run_id, f"{type(exc).__name__}: {exc}")
+
+		run.status = IngestionRunStatus.COMPLETED
+		run.dataset_id = dataset.dataset_id
+		run.artifact_id = artifact.artifact_id
+		run.rows_ingested = int(artifact.row_count or 0)
+		run.finished_at = self.clock()
+		if run.schedule_id and max_watermark is not None:
+			schedule = self.schedule_repo.get_by_id(run.schedule_id)
+			if schedule is not None:
+				schedule.last_watermark = str(max_watermark)
+				schedule.updated_at = self.clock()
+				self.schedule_repo.save(schedule)
+			run.watermark_to = str(max_watermark)
 		run = self.run_repo.save(run)
 		return self.run_auto_detect(run.run_id) if auto_detect else run
 

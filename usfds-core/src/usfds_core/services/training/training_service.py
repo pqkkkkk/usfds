@@ -47,11 +47,16 @@ from usfds_core.repositories.base_model_version_repo import (
 )
 from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_training_run_repo import ITrainingRunRepository
+from usfds_core.domain.schemas.compute_payloads import PluginDryRunResult
 from usfds_core.services.training.compute_policy import ComputeSelectionPolicy
 from usfds_core.services.training.models.builtin_catalog import get_builtin_spec, supported_builtin_names
 from usfds_core.services.training.dispatchers.base_dispatcher import ITrainingRunDispatcher
 from usfds_core.services.training.dispatchers.routing_dispatcher import RoutingTrainingDispatcher
-from usfds_core.services.training.plugins.register import ModelPluginRegistrationService
+from usfds_core.services.training.plugins.executor import PluginDryRunExecutor
+from usfds_core.services.training.plugins.register import (
+    ModelPluginRegistrationService,
+    PreparedPluginRegistrationPlan,
+)
 from usfds_core.services.training.plugins.validator import is_ignored_archive_path
 from usfds_core.services.training.providers.base_provider import RemoteProviderRegistry
 from usfds_core.storage.base_storage import IFileStorage
@@ -587,6 +592,64 @@ class TrainingOrchestrationService:
             return f"v{sort_key[1] + 1}"
         return "v1"
 
+    def prepare_plugin_registration(
+        self,
+        model_artifact_path: Optional[str] = None,
+        user_id: Optional[Union[UUID, str]] = "mock_user",
+        project_id: Optional[UUID] = None,
+        manifest_override: Optional[ModelPluginManifest] = None,
+        zip_bytes: Optional[bytes] = None,
+    ) -> PreparedPluginRegistrationPlan:
+        """Phase 1 (short OLTP read): validate writable project and resolve staged/bytes/dir plugin source."""
+        self._require_writable_project(project_id)
+        if zip_bytes is not None:
+            return self.plugin_registry.prepare_plugin_registration(
+                user_id=user_id,
+                project_id=project_id,
+                manifest_override=manifest_override,
+                zip_bytes=zip_bytes,
+            )
+
+        if not model_artifact_path:
+            raise ValueError("Either model_artifact_path or zip_bytes must be provided.")
+
+        local_path = Path(model_artifact_path)
+        if self.file_storage.exists(model_artifact_path):
+            return self.plugin_registry.prepare_plugin_registration(
+                user_id=user_id,
+                project_id=project_id,
+                manifest_override=manifest_override,
+                staged_zip_path=model_artifact_path,
+            )
+        if hasattr(self.file_storage, "base_dir") and local_path.is_dir():
+            return self.plugin_registry.prepare_plugin_registration(
+                user_id=user_id,
+                project_id=project_id,
+                manifest_override=manifest_override,
+                local_plugin_dir=local_path,
+            )
+        raise ValueError(f"Model artifact at {model_artifact_path} not found.")
+
+    def finalize_plugin_registration(
+        self,
+        plan: PreparedPluginRegistrationPlan,
+        result: PluginDryRunResult,
+        *,
+        cleanup_staging: bool = True,
+    ) -> Model:
+        """Phase 3 (short OLTP commit): persist Model or raise on validation error."""
+        model, validation_result = self.plugin_registry.finalize_plugin_registration(
+            plan,
+            result,
+            cleanup_staging=cleanup_staging,
+        )
+        if model:
+            logger.info(f"Model registered: {model.model_name} (ID: {model.model_id})")
+            return model
+
+        logger.error(f"Model registration failed: {validation_result.errors}")
+        raise ValueError(f"Model registration failed: {validation_result.errors}")
+
     def register_plugged_model(
         self,
         model_artifact_path: Optional[str] = None,
@@ -595,50 +658,65 @@ class TrainingOrchestrationService:
         manifest_override: Optional[ModelPluginManifest] = None,
         zip_bytes: Optional[bytes] = None,
     ) -> Model:
-        """Validate and register a user-imported custom model plugin from storage path, local directory/zip, or raw ZIP bytes."""
-        self._require_writable_project(project_id)
-        staged_plugin_path: Optional[str] = None
-        if zip_bytes is not None:
-            model, validation_result = self.plugin_registry.register_from_zip(
-                zip_bytes=zip_bytes,
-                user_id=user_id,
-                manifest_override=manifest_override,
-                project_id=project_id,
-            )
-        else:
-            if not model_artifact_path:
-                raise ValueError("Either model_artifact_path or zip_bytes must be provided.")
-
-            local_path = Path(model_artifact_path)
-            if self.file_storage.exists(model_artifact_path):
-                model_source = self.file_storage.read_bytes(model_artifact_path)
+        """Validate and register a user-imported custom model plugin via prepare -> PluginDryRunExecutor -> finalize."""
+        if not hasattr(self.plugin_registry, "prepare_plugin_registration"):
+            self._require_writable_project(project_id)
+            staged_plugin_path: Optional[str] = None
+            if zip_bytes is not None:
                 model, validation_result = self.plugin_registry.register_from_zip(
-                    zip_bytes=model_source,
-                    user_id=user_id,
-                    manifest_override=manifest_override,
-                    project_id=project_id,
-                )
-                staged_plugin_path = model_artifact_path
-            elif hasattr(self.file_storage, "base_dir") and local_path.is_dir():
-                model, validation_result = self.plugin_registry.register_from_directory(
-                    plugin_dir=local_path,
+                    zip_bytes=zip_bytes,
                     user_id=user_id,
                     manifest_override=manifest_override,
                     project_id=project_id,
                 )
             else:
-                raise ValueError(f"Model artifact at {model_artifact_path} not found.")
+                if not model_artifact_path:
+                    raise ValueError("Either model_artifact_path or zip_bytes must be provided.")
+                local_path = Path(model_artifact_path)
+                if self.file_storage.exists(model_artifact_path):
+                    model_source = self.file_storage.read_bytes(model_artifact_path)
+                    model, validation_result = self.plugin_registry.register_from_zip(
+                        zip_bytes=model_source,
+                        user_id=user_id,
+                        manifest_override=manifest_override,
+                        project_id=project_id,
+                    )
+                    staged_plugin_path = model_artifact_path
+                elif hasattr(self.file_storage, "base_dir") and local_path.is_dir():
+                    model, validation_result = self.plugin_registry.register_from_directory(
+                        plugin_dir=local_path,
+                        user_id=user_id,
+                        manifest_override=manifest_override,
+                        project_id=project_id,
+                    )
+                else:
+                    raise ValueError(f"Model artifact at {model_artifact_path} not found.")
+            if model:
+                if staged_plugin_path:
+                    from usfds_core.storage.staging import cleanup_staged_upload
 
-        if model:
-            if staged_plugin_path:
-                from usfds_core.storage.staging import cleanup_staged_upload
+                    cleanup_staged_upload(self.file_storage, staged_plugin_path)
+                logger.info(f"Model registered: {model.model_name} (ID: {model.model_id})")
+                return model
+            logger.error(f"Model registration failed: {validation_result.errors}")
+            raise ValueError(f"Model registration failed: {validation_result.errors}")
 
-                cleanup_staged_upload(self.file_storage, staged_plugin_path)
-            logger.info(f"Model registered: {model.model_name} (ID: {model.model_id})")
-            return model
-
-        logger.error(f"Model registration failed: {validation_result.errors}")
-        raise ValueError(f"Model registration failed: {validation_result.errors}")
+        plan = self.prepare_plugin_registration(
+            model_artifact_path=model_artifact_path,
+            user_id=user_id,
+            project_id=project_id,
+            manifest_override=manifest_override,
+            zip_bytes=zip_bytes,
+        )
+        executor = PluginDryRunExecutor(
+            file_storage=self.file_storage,
+            validator=self.plugin_registry.validator,
+        )
+        if plan.local_plugin_dir is not None:
+            result = executor.validate_and_package_directory(plan.local_plugin_dir, plan.payload)
+        else:
+            result = executor.execute(plan.payload)
+        return self.finalize_plugin_registration(plan, result, cleanup_staging=True)
 
     def register_builtin_model(
         self,

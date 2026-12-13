@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from usfds_core.domain.entities.enums import DataSourceType, IngestionRunStatus
 from usfds_core.domain.entities.ingestion import IngestionRun
 from usfds_core.services.auth.authz_service import AuthzService
+from usfds_core.services.data_management.executor import DataIngestionExecutor
 from usfds_core.services.data_management.ingestion import DatasetIngestionService
 from usfds_core.services.data_management.ingestion_ports import DataSourceConnectorRegistry, ISecretCipher
 from usfds_core.services.data_management.source_ingestion_service import PullExecutor, SourceIngestionService
@@ -19,6 +20,7 @@ from usfds_core.services.data_management.system_settings_service import SystemSe
 from usfds_core.services.inference.inference_service import InferenceService
 from usfds_core.services.rule_engine.manager import RuleManager
 from usfds_core.storage.base_storage import IFileStorage
+from usfds_core.storage.staging import cleanup_staged_upload
 from usfds_infra.database import (
 	SqlDataSourceConnectionRepository,
 	SqlFeatureRepository,
@@ -180,7 +182,11 @@ def execute_ingestion_run(
 	def _service(session: Session) -> SourceIngestionService:
 		return build_source_ingestion_service(session, storage, cipher, registry, job_queue)
 
-	with session_factory() as session:  # phase 1: validate, mark RUNNING, decrypt secret
+	prepared_import = None
+	plan = None
+	pull_result = None
+
+	with session_factory() as session:  # phase 1: validate, mark RUNNING, decrypt secret / prepare push import
 		svc = _service(session)
 		run = svc.get_run(run_id)
 		if run.status == IngestionRunStatus.RUNNING:  # redelivered after a worker crash: recover once it is stale
@@ -190,17 +196,17 @@ def execute_ingestion_run(
 		if run.status != IngestionRunStatus.PENDING:
 			return _summary(run)  # redelivered / already handled
 		if run.source_type == DataSourceType.PUSH_API:
-			run = svc.process_push_run(run_id, auto_detect=False)
+			prepared_import = svc.prepare_push_import(run_id)
+			run = svc.get_run(run_id)
 			session.commit()
-			plan = None
 		else:
 			plan = svc.begin_run(run_id)
 			run = svc.get_run(run_id)
 			session.commit()
 
 	if plan is not None:
-		try:  # phase 2: network I/O with NO DB session held
-			result = PullExecutor(registry, storage).execute(plan)
+		try:  # phase 2a: network I/O with NO DB session held
+			pull_result = PullExecutor(registry, storage).execute(plan)
 		except Exception as exc:
 			from usfds_core.services.data_management.source_ingestion_service import _scrub
 
@@ -208,9 +214,33 @@ def execute_ingestion_run(
 				run = _service(session).fail_run(run_id, _scrub(f"{type(exc).__name__}: {exc}", plan.secret))
 				session.commit()
 			return _summary(run)
-		with session_factory() as session:  # phase 3: Dataset + RAW artifact, advance watermark
-			run = _service(session).complete_pull_run(run_id, result, plan.staged_path, auto_detect=False)
+		with session_factory() as session:  # short prepare between pull & DuckDB import
+			run, prepared_import = _service(session).prepare_pull_import(run_id, pull_result, plan.staged_path)
 			session.commit()
+		if prepared_import is None:
+			return _summary(run)
+
+	if prepared_import is not None:
+		try:  # phase 2b: DuckDB profile / schema validation / storage upload with NO DB session held
+			import_result = DataIngestionExecutor(storage).execute(prepared_import.payload)
+		except Exception as exc:
+			with session_factory() as session:
+				run = _service(session).fail_run(run_id, f"{type(exc).__name__}: {exc}")
+				session.commit()
+			return _summary(run)
+
+		with session_factory() as session:  # phase 3: lock schema if first, save Dataset + RAW artifact, advance watermark
+			run = _service(session).complete_import_run(
+				run_id,
+				prepared_import,
+				import_result,
+				max_watermark=pull_result.max_watermark if pull_result is not None else None,
+				auto_detect=False,
+			)
+			session.commit()
+
+		if run.status == IngestionRunStatus.COMPLETED:
+			cleanup_staged_upload(storage, prepared_import.source_path)
 
 	if run.status == IngestionRunStatus.COMPLETED and run.options.get("auto_detect"):
 		try:

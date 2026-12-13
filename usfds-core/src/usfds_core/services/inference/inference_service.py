@@ -420,6 +420,10 @@ class InferenceService:
             non_ml_columns=non_ml_columns,
             decision_threshold=effective_threshold,
             column_mapping=column_mapping,
+            job_name=job.job_name,
+            job_created_at=job.created_at.isoformat() if job.created_at else None,
+            label_value_mapping=(job.summary_metrics or {}).get("label_value_mapping"),
+            warehouse_fact_path=ProjectWarehouse.fact_key(job),
         )
 
         # 6. Update status to RUNNING
@@ -442,7 +446,12 @@ class InferenceService:
 
         return job
 
-    def handle_job_completion(self, result: BatchInferenceResult) -> DetectionJob:
+    def handle_job_completion(
+        self,
+        result: BatchInferenceResult,
+        *,
+        allow_inline_warehouse_write: bool = True,
+    ) -> DetectionJob:
         """Post-execution handler for batch detection job results."""
         job: Optional[DetectionJob] = None
         if self.detection_job_repo:
@@ -481,7 +490,12 @@ class InferenceService:
         if self.detection_job_repo:
             self.detection_job_repo.save(job)
 
-        if result.is_success and self.file_storage is not None:
+        if (
+            result.is_success
+            and self.file_storage is not None
+            and allow_inline_warehouse_write
+            and not getattr(result, "warehouse_facts_written", False)
+        ):
             # Warehouse failure must never fail the job: Insight bootstraps missing facts on first read.
             try:
                 ProjectWarehouse(self.file_storage).write_job_facts(job)
@@ -1017,6 +1031,10 @@ class InferenceService:
             use_rules=use_rules,
             active_rules=active_snapshots,
             rule_feature_definitions=rule_feature_definitions,
+            job_name=job.job_name,
+            job_created_at=job.created_at.isoformat() if job.created_at else None,
+            label_value_mapping=(job.summary_metrics or {}).get("label_value_mapping"),
+            warehouse_fact_path=ProjectWarehouse.fact_key(job),
         )
 
         job.status = DetectionJobStatus.RUNNING

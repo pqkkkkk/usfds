@@ -404,3 +404,373 @@ def test_user_code_subprocess_env_strips_usfds_secrets(monkeypatch):
 			assert k not in seen_env
 		assert "PATH" in seen_env
 
+
+def test_dataset_ingestion_finalize_handles_concurrent_raw_schema_lock_race():
+	"""ISS-074 / INV-008: Concurrent first-time raw_schema lock race commits compatible inputs and rejects mismatched/extra-col inputs."""
+	from usfds_core.domain.entities.system import Project
+	from usfds_core.domain.exceptions import ResourceConflictError
+	from usfds_core.repositories.in_memory_repos import (
+		InMemoryDatasetArtifactRepository,
+		InMemoryDatasetRepository,
+		InMemoryProjectRepository,
+	)
+	from usfds_core.services.data_management.executor import DataIngestionExecutor
+	from usfds_core.services.data_management.ingestion import DatasetIngestionService
+
+	storage = InMemoryFileStorage()
+	project_repo = InMemoryProjectRepository()
+	dataset_repo = InMemoryDatasetRepository()
+	artifact_repo = InMemoryDatasetArtifactRepository()
+
+	project_id = uuid4()
+	user_id = uuid4()
+	project_repo.save(Project(project_id=project_id, user_id=user_id, project_name="race-proj"))
+
+	staged_a = "uploads/raw/race_a.csv"
+	staged_b_ok = "uploads/raw/race_b_ok.csv"
+	staged_b_extra = "uploads/raw/race_b_extra.csv"
+	staged_b_bad = "uploads/raw/race_b_mismatch.csv"
+
+	storage.save_bytes(staged_a, _sample_csv_bytes(10))
+	storage.save_bytes(staged_b_ok, _sample_csv_bytes(12))
+	storage.save_bytes(
+		staged_b_extra,
+		b"tx_id,acct,ts,amt,fraud_flag,extra_col\nev_1,u_1,2026-01-01T00:00:00Z,50.0,0,foo\n",
+	)
+	storage.save_bytes(
+		staged_b_bad,
+		b"tx_id,acct,ts\nev_1,u_1,2026-01-01T00:00:00Z\n",
+	)
+
+	svc = DatasetIngestionService(
+		file_storage=storage,
+		artifact_repo=artifact_repo,
+		dataset_repo=dataset_repo,
+		project_repo=project_repo,
+	)
+
+	# All 4 prepares observe unlocked project concurrently before any finalize runs
+	prep_a = svc.prepare_import(staged_a, dataset_name="ds_a", project_id=project_id, user_id=user_id)
+	prep_b_ok = svc.prepare_import(staged_b_ok, dataset_name="ds_b_ok", project_id=project_id, user_id=user_id)
+	prep_b_extra = svc.prepare_import(staged_b_extra, dataset_name="ds_b_extra", project_id=project_id, user_id=user_id)
+	prep_b_bad = svc.prepare_import(staged_b_bad, dataset_name="ds_b_bad", project_id=project_id, user_id=user_id)
+
+	executor = DataIngestionExecutor(file_storage=storage)
+	res_a = executor.execute(prep_a.payload)
+	res_b_ok = executor.execute(prep_b_ok.payload)
+	res_b_extra = executor.execute(prep_b_extra.payload)
+	res_b_bad = executor.execute(prep_b_bad.payload)
+
+	# Task A wins the lock
+	ds_a, _ = svc.finalize_import(prep_a, res_a)
+	locked_project = project_repo.get_by_id(project_id)
+	assert locked_project is not None and locked_project.is_schema_locked
+	assert locked_project.base_dataset_id == ds_a.dataset_id
+	locked_schema_snapshot = dict(locked_project.raw_schema)
+
+	# (a) Task B with matching schema succeeds without overwriting A's schema lock
+	ds_b_ok, art_b_ok = svc.finalize_import(prep_b_ok, res_b_ok)
+	assert ds_b_ok.dataset_id == prep_b_ok.dataset.dataset_id
+	assert storage.exists(art_b_ok.storage_path)
+	assert not storage.exists(staged_b_ok)
+	assert project_repo.get_by_id(project_id).base_dataset_id == ds_a.dataset_id
+	assert project_repo.get_by_id(project_id).raw_schema == locked_schema_snapshot
+
+	# (b1) Task B with unstripped extra columns -> ResourceConflictError + orphan cleanup
+	with pytest.raises(ResourceConflictError):
+		svc.finalize_import(prep_b_extra, res_b_extra)
+	assert not storage.exists(res_b_extra.storage_dest)
+
+	# (b2) Task B with missing required columns -> ResourceConflictError + orphan cleanup
+	with pytest.raises(ResourceConflictError):
+		svc.finalize_import(prep_b_bad, res_b_bad)
+	assert not storage.exists(res_b_bad.storage_dest)
+
+
+def test_insight_report_service_separates_oltp_prepare_from_olap_execution():
+	"""ISS-074 / INV-008: prepare_query_context & prepare_sar_context isolate all OLTP reads from OLAP execution."""
+	from contextlib import contextmanager
+	from datetime import datetime, timezone
+	from usfds_core.domain.entities.case import AuditLog, BlacklistEntityType, Case, CaseStatus, EntityBlacklist
+	from usfds_core.domain.entities.detection import DetectionJob
+	from usfds_core.domain.entities.enums import DetectionJobStatus, RiskLevel, RuleAction
+	from usfds_core.domain.entities.rule import Rule, RuleVersion
+	from usfds_core.domain.entities.system import Project
+	from usfds_core.repositories.in_memory_repos import (
+		InMemoryDetectionJobRepository,
+		InMemoryProjectRepository,
+		InMemoryRuleRepository,
+		InMemoryRuleVersionRepository,
+	)
+	from usfds_core.services.insight_report.olap_ports import (
+		IAnalyticEngineProvider,
+		IAnalyticQuerySession,
+		ISqlDialect,
+		build_case_row_records,
+		render_named_params,
+	)
+	from usfds_core.services.insight_report.service import InsightReportService
+	from usfds_core.services.warehouse.project_warehouse import create_bounded_duckdb_connection
+
+	class _DuckDialect(ISqlDialect):
+		def format_date_day(self, col: str) -> str:
+			return f"strftime({col}, '%Y-%m-%d')"
+
+		def format_date_grain(self, col: str, grain: str) -> str:
+			return f"strftime(date_trunc('{grain}', {col}), '%Y-%m-%d')"
+
+		def cast_float(self, expr: str) -> str:
+			return f"CAST({expr} AS DOUBLE)"
+
+		def cast_str(self, expr: str) -> str:
+			return f"CAST({expr} AS VARCHAR)"
+
+		def cast_int(self, expr: str) -> str:
+			return f"CAST({expr} AS INTEGER)"
+
+		def safe_cast_timestamp(self, expr: str) -> str:
+			return f"TRY_CAST({expr} AS TIMESTAMP)"
+
+		def array_length(self, col: str) -> str:
+			return f"COALESCE(len({col}), 0)"
+
+		def array_first(self, col: str) -> str:
+			return f"list_extract({col}, 1)"
+
+		def unnest_rule_codes_subquery(self, table: str, cols, where=None) -> str:
+			where_sql = f" WHERE {where}" if where else ""
+			return f"(SELECT unnest(rule_codes) AS code, {', '.join(cols)} FROM {table}{where_sql})"
+
+	class _DuckSession(IAnalyticQuerySession):
+		def __init__(self, conn, has_dataset_labels: bool):
+			self._conn = conn
+			self._dialect = _DuckDialect()
+			self._has_dataset_labels = has_dataset_labels
+
+		@property
+		def dialect(self) -> ISqlDialect:
+			return self._dialect
+
+		@property
+		def has_dataset_labels(self) -> bool:
+			return self._has_dataset_labels
+
+		def fetch_one(self, sql: str, params=None):
+			if params:
+				return self._conn.execute(render_named_params(sql, params, lambda n, _v: f"${n}"), params).fetchone()
+			return self._conn.execute(sql).fetchone()
+
+		def fetch_all(self, sql: str, params=None):
+			if params:
+				return self._conn.execute(render_named_params(sql, params, lambda n, _v: f"${n}"), params).fetchall()
+			return self._conn.execute(sql).fetchall()
+
+		def close(self) -> None:
+			self._conn.close()
+
+	class _DuckEngine(IAnalyticEngineProvider):
+		def __init__(self, storage):
+			self._storage = storage
+
+		@property
+		def engine_id(self) -> str:
+			return "duckdb"
+
+		@property
+		def display_name(self) -> str:
+			return "DuckDB (Test)"
+
+		@property
+		def requires_sync(self) -> bool:
+			return False
+
+		def is_available(self):
+			return True, None
+
+		def ensure_schema(self) -> None:
+			return None
+
+		def sync_job_facts(self, job, file_storage) -> int:
+			ProjectWarehouse(file_storage).write_job_facts(job)
+			return int(job.total_records or 0)
+
+		def purge_project(self, project_id) -> None:
+			return None
+
+		@contextmanager
+		def open_query_session(self, project_id, jobs, cases, label_source="VERIFIED_WITH_DATASET_FALLBACK", date_from=None, date_to=None):
+			conn = create_bounded_duckdb_connection()
+			try:
+				wh = ProjectWarehouse(self._storage)
+				wh.sync_missing_jobs(jobs)
+				wh.load_fact_table(conn, jobs, date_from=date_from, date_to=date_to, table="facts")
+				lbl_row = conn.execute("SELECT MAX(CASE WHEN has_label_col THEN 1 ELSE 0 END) FROM facts").fetchone()
+				has_lbl = bool(lbl_row and lbl_row[0])
+				conn.execute("""
+					CREATE OR REPLACE TABLE v_cases (
+						event_id VARCHAR, c_user_id VARCHAR, c_tx_timestamp TIMESTAMP, c_hour INTEGER, c_amount DOUBLE, c_model_score DOUBLE,
+						c_final_action VARCHAR, c_rule_codes VARCHAR[], case_id VARCHAR, case_status VARCHAR,
+						case_priority VARCHAR, resolution_reason VARCHAR, verified_label INTEGER,
+						fb_job_id VARCHAR, fb_job_name VARCHAR, fb_job_created_at VARCHAR, fb_model_version_id VARCHAR,
+						fb_amount DOUBLE, fb_model_score DOUBLE, fb_rule_action VARCHAR, fb_has_rule_hit INTEGER, fb_has_ai_hit INTEGER,
+						c_device_id VARCHAR, c_ip_address VARCHAR, c_card_id VARCHAR, c_merchant_id VARCHAR, c_merchant_category VARCHAR
+					)
+				""")
+				rows = build_case_row_records(cases)
+				if rows:
+					conn.executemany(
+						"INSERT INTO v_cases VALUES (" + ", ".join(["?"] * 27) + ")",
+						[
+							(
+								r.event_id, r.c_user_id, r.c_tx_timestamp, r.c_hour, r.c_amount, r.c_model_score,
+								r.c_final_action, list(r.c_rule_codes), r.case_id, r.case_status,
+								r.case_priority, r.resolution_reason, r.verified_label,
+								r.fb_job_id, r.fb_job_name, r.fb_job_created_at, r.fb_model_version_id,
+								r.fb_amount, r.fb_model_score, r.fb_rule_action, r.fb_has_rule_hit, r.fb_has_ai_hit,
+								r.c_device_id, r.c_ip_address, r.c_card_id, r.c_merchant_id, r.c_merchant_category,
+							)
+							for r in rows
+						],
+					)
+				conn.execute("""
+					CREATE OR REPLACE TABLE v_transactions AS
+					SELECT
+						f.job_id, f.job_name, f.job_created_at, f.model_version_id, f.score_threshold, f.event_id,
+						COALESCE(c.c_user_id, f.user_id) AS user_id,
+						COALESCE(c.c_tx_timestamp, f.tx_timestamp) AS tx_timestamp,
+						COALESCE(c.c_hour, f.hour_utc) AS hour_utc,
+						COALESCE(c.c_amount, f.amount) AS amount,
+						COALESCE(c.c_model_score, f.model_score) AS model_score,
+						f.rule_action, COALESCE(c.c_final_action, f.final_action) AS final_action,
+						CASE WHEN c.event_id IS NOT NULL THEN 1 ELSE f.is_flagged END AS is_flagged,
+						CASE WHEN COALESCE(len(c.c_rule_codes), 0) > 0 THEN 1 ELSE f.has_rule_hit END AS has_rule_hit,
+						f.has_ai_hit,
+						list_sort(list_distinct(list_concat(COALESCE(f.rule_codes, []::VARCHAR[]), COALESCE(c.c_rule_codes, []::VARCHAR[])))) AS rule_codes,
+						CASE WHEN c.event_id IS NULL THEN 0 ELSE 1 END AS has_case,
+						COALESCE(c.case_id, '') AS case_id, COALESCE(c.case_status, '') AS case_status,
+						COALESCE(c.case_priority, '') AS case_priority, COALESCE(c.resolution_reason, '') AS resolution_reason,
+						COALESCE(c.verified_label, -1) AS verified_label, f.dataset_label AS dataset_label,
+						CASE WHEN c.verified_label IS NOT NULL THEN c.verified_label WHEN f.dataset_label <> -1 THEN f.dataset_label ELSE -1 END AS effective_label,
+						CASE WHEN c.verified_label IS NOT NULL THEN 'VERIFIED_CASE' WHEN f.dataset_label <> -1 THEN 'DATASET_FALLBACK' ELSE 'UNVERIFIED' END AS label_origin,
+						NULLIF(TRIM(COALESCE(f.device_id, c.c_device_id, '')), '') AS device_id,
+						NULLIF(TRIM(COALESCE(f.ip_address, c.c_ip_address, '')), '') AS ip_address,
+						NULLIF(TRIM(COALESCE(f.card_id, c.c_card_id, '')), '') AS card_id,
+						NULLIF(TRIM(COALESCE(f.merchant_id, c.c_merchant_id, '')), '') AS merchant_id,
+						NULLIF(TRIM(COALESCE(f.merchant_category, c.c_merchant_category, '')), '') AS merchant_category
+					FROM facts f LEFT JOIN v_cases c ON c.event_id = f.event_id
+				""")
+				yield _DuckSession(conn, has_lbl)
+			finally:
+				conn.close()
+
+	class _CaseMem:
+		def __init__(self, cases, logs):
+			self._cases = cases
+			self._logs = logs
+
+		def get_by_id(self, cid):
+			return next((c for c in self._cases if c.case_id == cid), None)
+
+		def list_by_project(self, pid):
+			return [c for c in self._cases if c.project_id == pid]
+
+		def list_for_entity(self, pid, etype, eid):
+			return [l for l in self._logs if l.project_id == pid and l.entity_type == etype and l.entity_id == eid]
+
+	class _BlMem:
+		def __init__(self, items):
+			self._items = items
+
+		def list_by_project(self, pid):
+			return [b for b in self._items if b.project_id == pid]
+
+	project_repo = InMemoryProjectRepository()
+	job_repo = InMemoryDetectionJobRepository()
+	rule_repo = InMemoryRuleRepository()
+	rule_ver_repo = InMemoryRuleVersionRepository()
+	storage = InMemoryFileStorage()
+
+	project_id = uuid4()
+	project_repo.save(Project(project_id=project_id, user_id=uuid4(), project_name="Insight Isolation"))
+	r1 = Rule(project_id=project_id, rule_code="R_AMT", name="High Amount", description="High amount threshold")
+	rv1 = RuleVersion(rule_id=r1.rule_id, version_number=1, condition={">=": [{"var": "amount"}, 1000]}, action=RuleAction.REJECT)
+	r1.current_version_id = rv1.rule_version_id
+	rule_repo.save(r1)
+	rule_ver_repo.save(rv1)
+
+	job_id = uuid4()
+	pred_key = f"datasets/{project_id}/inferences/{job_id}/predictions.parquet"
+	buf = io.BytesIO()
+	pd.DataFrame([
+		{"event_id": "TX-1", "user_id": "U1", "timestamp": "2026-11-01T02:00:00Z", "amount": 1500.0, "model_score": 0.9, "rule_action": "REJECT", "final_action": "REJECT", "is_flagged": 1, "triggered_rules": json.dumps(["R_AMT"]), "label": 1},
+		{"event_id": "TX-2", "user_id": "U2", "timestamp": "2026-11-01T10:00:00Z", "amount": 40.0, "model_score": 0.1, "rule_action": "ALLOW", "final_action": "ALLOW", "is_flagged": 0, "triggered_rules": "[]", "label": 0},
+	]).to_parquet(buf, index=False)
+	storage.save_bytes(pred_key, buf.getvalue())
+	job_repo.save(DetectionJob(
+		job_id=job_id, project_id=project_id, job_name="Nov Scan", output_path=pred_key,
+		score_threshold=0.5, status=DetectionJobStatus.COMPLETED, total_records=2, fraud_records=1,
+	))
+
+	case_obj = Case(
+		project_id=project_id, event_id="TX-1", user_id="U1",
+		tx_timestamp=datetime(2026, 11, 1, 2, 0, tzinfo=timezone.utc), amount=1500.0,
+		final_action=RuleAction.REJECT, dataset_artifact_id=None, detection_job_id=job_id,
+		case_code="CASE-2026-0001", model_score=0.9, status=CaseStatus.RESOLVED_FRAUD,
+		priority=RiskLevel.CRITICAL, resolution_reason="AMOUNT_SPIKE",
+	)
+	case_mem = _CaseMem(
+		[case_obj],
+		[AuditLog(project_id=project_id, entity_type="CASE", entity_id=str(case_obj.case_id), action="RESOLVE_FRAUD", actor="analyst", note="confirmed")],
+	)
+	bl_mem = _BlMem([EntityBlacklist(project_id=project_id, entity_type=BlacklistEntityType.USER_ID, entity_value="U1", reason="fraud", created_by="analyst")])
+
+	engine = _DuckEngine(storage)
+	svc = InsightReportService(
+		project_repo=project_repo,
+		detection_job_repo=job_repo,
+		case_repo=case_mem,
+		blacklist_repo=bl_mem,
+		audit_repo=case_mem,
+		rule_repo=rule_repo,
+		rule_version_repo=rule_ver_repo,
+		file_storage=storage,
+		analytic_engine=engine,
+	)
+
+	query_ctx = svc.prepare_query_context(project_id=project_id)
+	sar_ctx = svc.prepare_sar_context(project_id=project_id, case_id=case_obj.case_id)
+
+	# Destroy OLTP service instance / repos to prove Phase 2 has ZERO OLTP dependency
+	del svc
+
+	overview = InsightReportService.execute_prepared_report("overview", engine, query_ctx=query_ctx)
+	assert "available_jobs" in overview and len(overview["available_jobs"]) == 1
+
+	eff = InsightReportService.execute_prepared_report("effectiveness", engine, query_ctx=query_ctx)
+	assert "summary" in eff or "rules" in eff or isinstance(eff, dict)
+
+	patterns = InsightReportService.execute_prepared_report("patterns", engine, query_ctx=query_ctx)
+	assert isinstance(patterns, dict)
+
+	custom = InsightReportService.execute_prepared_report(
+		"custom_query",
+		engine,
+		query_ctx=query_ctx,
+		spec={"measures": ["tx_count"], "dimensions": ["final_action"], "chart_type": "BAR"},
+	)
+	assert "rows" in custom and len(custom["rows"]) >= 1
+
+	exec_sum = InsightReportService.execute_prepared_report("executive_summary", engine, query_ctx=query_ctx)
+	assert "markdown_preview" in exec_sum
+
+	sar_bytes, sar_name, sar_mime = InsightReportService.execute_prepared_report(
+		"export", engine, sar_ctx=sar_ctx, report_type="sar", file_format="md",
+	)
+	assert sar_bytes and sar_name.endswith(".md") and "markdown" in sar_mime
+
+	exec_bytes, exec_name, _ = InsightReportService.execute_prepared_report(
+		"export", engine, query_ctx=query_ctx, report_type="executive", file_format="json",
+	)
+	assert exec_bytes and exec_name.endswith(".json")
+
+
