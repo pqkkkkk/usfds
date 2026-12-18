@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from usfds_server.schemas.base_response import ResourceOwnerDto
 
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest
+from usfds_core.domain.schemas.training_config import TrainingPreprocessingConfig
 
 
 class RegisterPluggedModelRequest(BaseModel):
@@ -41,6 +42,14 @@ class StartTrainingRunRequest(BaseModel):
         default=None,
         description="Optional hyperparameter overrides for this run",
     )
+    preprocessing_config: Optional[TrainingPreprocessingConfig] = Field(
+        default=None,
+        description="Optional per-run preprocessing & validation protocol configuration (ISS-077)",
+    )
+    selected_features: Optional[List[str]] = Field(
+        default=None,
+        description="Optional feature subset for ablation experiments (ISS-077)",
+    )
     compute_target: str = Field(default="local", description="Target compute environment")
     run_name: Optional[str] = Field(default=None, description="Optional custom training run name")
     created_by: str = Field(default="system", description="User or service initiating the run")
@@ -75,6 +84,8 @@ class ModelResponse(BaseModel):
     entrypoint_uri: Optional[str] = None
     hyperparameter_schema: Optional[Dict[str, Any]] = None
     default_hyperparameters: Optional[Dict[str, Any]] = None
+    training_capabilities: Optional[Dict[str, Any]] = None
+    default_preprocessing_config: Optional[Dict[str, Any]] = None
     risk_level: Optional[str] = None
     github_repo: Optional[str] = None
     status: str = "ACTIVE"
@@ -128,6 +139,8 @@ class TrainingRunResponse(BaseModel):
     default_threshold: float = 0.5
     recommended_threshold: Optional[float] = None
     hyperparameters: Optional[Dict[str, Any]] = None
+    preprocessing_config: Optional[Dict[str, Any]] = None
+    selected_features: Optional[List[str]] = None
     custom_metrics: Optional[Dict[str, Any]] = None
     compute_target: Optional[str] = "local"
     external_job_id: Optional[str] = None
@@ -194,6 +207,24 @@ class ModelLineageResponse(BaseModel):
     edges: List[ModelLineageEdgeResponse] = Field(default_factory=list)
 
 
+class ArtifactColumnInfo(BaseModel):
+    """Schema metadata for a single column inside a training artifact."""
+    name: str
+    duckdb_type: str
+    logical_type: str
+    is_non_ml: bool = False
+    is_selectable: bool = True
+
+
+class ArtifactColumnsResponse(BaseModel):
+    """API response schema for GET /api/v1/training/artifacts/{artifact_id}/columns."""
+    artifact_id: UUID
+    dataset_id: UUID
+    pipeline_stage: str
+    columns: List[ArtifactColumnInfo] = Field(default_factory=list)
+    non_ml_columns: List[str] = Field(default_factory=list)
+
+
 __all__ = [
     "RegisterPluggedModelRequest",
     "StartTrainingRunRequest",
@@ -201,6 +232,8 @@ __all__ = [
     "ModelResponse",
     "ModelVersionResponse",
     "TrainingRunResponse",
+    "ArtifactColumnInfo",
+    "ArtifactColumnsResponse",
     "ComputeTargetOptionResponse",
     "ComputeRecommendationResponse",
     "ComputeTargetsResponse",

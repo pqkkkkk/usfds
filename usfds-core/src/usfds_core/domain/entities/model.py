@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 from uuid import UUID, uuid4
 
 from usfds_core.domain.entities.enums import (
@@ -74,6 +74,8 @@ class TrainingRun:
     default_threshold: float = 0.5
     recommended_threshold: Optional[float] = None
     hyperparameters: Optional[Dict[str, Any]] = None
+    preprocessing_config: Optional[Dict[str, Any]] = None
+    selected_features: Optional[List[str]] = None
     custom_metrics: Optional[Dict[str, Any]] = None
     compute_target: Optional[str] = "local"
     external_job_id: Optional[str] = None

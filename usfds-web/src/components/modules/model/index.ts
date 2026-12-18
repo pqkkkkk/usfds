@@ -5,3 +5,4 @@ export * from './ImportCustomModelModal';
 export * from './ActivateModelModal';
 export * from './ModelLineagePanel';
 export * from './ModelLineageModal';
+export * from './TrainingPreprocessingSection';

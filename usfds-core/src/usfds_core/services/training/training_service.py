@@ -49,7 +49,11 @@ from usfds_core.repositories.base_project_repo import IProjectRepository
 from usfds_core.repositories.base_training_run_repo import ITrainingRunRepository
 from usfds_core.domain.schemas.compute_payloads import PluginDryRunResult
 from usfds_core.services.training.compute_policy import ComputeSelectionPolicy
-from usfds_core.services.training.models.builtin_catalog import get_builtin_spec, supported_builtin_names
+from usfds_core.services.training.models.builtin_catalog import (
+    get_builtin_spec,
+    resolve_model_training_metadata,
+    supported_builtin_names,
+)
 from usfds_core.services.training.dispatchers.base_dispatcher import ITrainingRunDispatcher
 from usfds_core.services.training.dispatchers.routing_dispatcher import RoutingTrainingDispatcher
 from usfds_core.services.training.plugins.executor import PluginDryRunExecutor
@@ -322,10 +326,44 @@ class TrainingOrchestrationService:
         val_report = artifact.validation_report or {}
         target_column = val_report.get("target_column", "label")
 
-        # 4. Merge hyperparameters
+        # 4. Merge hyperparameters & validate per-run preprocessing / feature ablation (ISS-077)
         default_params = model.default_hyperparameters or {}
         run_params = config.hyperparameters or {}
         merged_params = {**default_params, **run_params}
+
+        exec_str = (
+            model.execution_type.value
+            if hasattr(model.execution_type, "value")
+            else str(model.execution_type)
+        )
+        capabilities, _ = resolve_model_training_metadata(exec_str, model.model_name)
+        prep_dict: Optional[Dict[str, Any]] = None
+        if config.preprocessing_config is not None:
+            resampling_method = str(config.preprocessing_config.resampling.method or "none").strip().lower()
+            if resampling_method != "none" and not capabilities.get("supports_resampling", True):
+                raise ValueError(
+                    str(
+                        capabilities.get("resampling_disabled_reason")
+                        or f"Mô hình '{model.model_name}' không hỗ trợ Resampling; hãy dùng pos_weight."
+                    )
+                )
+            if (
+                config.preprocessing_config.validation.early_stopping_patience is not None
+                and not capabilities.get("supports_early_stopping", False)
+            ):
+                raise ValueError(
+                    str(
+                        capabilities.get("early_stopping_disabled_reason")
+                        or f"Mô hình '{model.model_name}' không hỗ trợ Early Stopping."
+                    )
+                )
+            prep_dict = config.preprocessing_config.model_dump(mode="json")
+
+        selected_features_list: Optional[List[str]] = None
+        if config.selected_features is not None:
+            selected_features_list = [str(c).strip() for c in config.selected_features if str(c).strip()]
+            if not selected_features_list:
+                raise ValueError("Danh sách selected_features không được để trống.")
 
         # 4.5 Resolve compute target (ISS-009)
         plugin_framework = self._extract_plugin_framework(model)
@@ -357,6 +395,8 @@ class TrainingOrchestrationService:
             model_id=model.model_id,
             run_name=run_name,
             hyperparameters=merged_params,
+            preprocessing_config=prep_dict,
+            selected_features=selected_features_list,
             compute_target=recommendation.resolved_target,
             compute_metadata=compute_metadata,
             status=TrainingRunStatus.PENDING,
@@ -387,6 +427,8 @@ class TrainingOrchestrationService:
             column_mapping=column_mapping,
             target_column=target_column,
             hyperparameters=merged_params,
+            preprocessing_config=prep_dict,
+            selected_features=selected_features_list,
             compute_target=recommendation.resolved_target,
             timeout_seconds=(
                 self.remote_timeout_seconds if recommendation.provider is not None else None

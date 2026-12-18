@@ -183,13 +183,13 @@ export const TrainingRunDetailView: React.FC = () => {
 								type="button"
 								onClick={() =>
 									navigate(
-										`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}`
+										`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}&cloneFromRunId=${run.run_id}`
 									)
 								}
 								className="px-3 py-1.5 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-medium text-slate-200 transition flex items-center gap-1.5 cursor-pointer"
 							>
 								<RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-								<span>Re-train / Clone</span>
+								<span>Huấn luyện lại / Clone</span>
 							</button>
 						)}
 						{version && !isFailed && canDeployModel && (
@@ -256,7 +256,7 @@ export const TrainingRunDetailView: React.FC = () => {
 									type="button"
 									onClick={() =>
 										navigate(
-											`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}`
+											`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}&cloneFromRunId=${run.run_id}`
 										)
 									}
 									className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold transition flex items-center gap-2"
@@ -874,6 +874,63 @@ export const TrainingRunDetailView: React.FC = () => {
 								</pre>
 							</div>
 						</div>
+
+						{/* 4.5 Preprocessing & Feature Ablation Summary (ISS-077) */}
+						{(run.preprocessing_config || (run.selected_features && run.selected_features.length > 0)) && (
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
+								<div className="flex items-center justify-between gap-2 border-b border-dark-800 pb-2.5">
+									<div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+										<FileCode2 className="w-4 h-4 text-brand-400" />
+										<span>Tiền xử lý &amp; Đặc trưng (ISS-077)</span>
+									</div>
+									{run.selected_features && (
+										<span className="text-[11px] font-mono text-slate-400">
+											{run.selected_features.length} đặc trưng đã chọn
+										</span>
+									)}
+								</div>
+								{run.preprocessing_config && (
+									<div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Scaler</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.scaler || 'standard'}
+											</div>
+										</div>
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Encoder</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.categorical_encoder || 'one_hot'}
+											</div>
+										</div>
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Giảm chiều</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.dim_reduction?.method || 'none'}
+											</div>
+										</div>
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Resampling</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.resampling?.method || 'none'}
+											</div>
+										</div>
+									</div>
+								)}
+								{run.selected_features && run.selected_features.length > 0 && (
+									<div className="flex flex-wrap gap-1.5 pt-1">
+										{run.selected_features.map((feat) => (
+											<span
+												key={feat}
+												className="px-2 py-0.5 rounded bg-dark-950 border border-dark-800 text-[11px] font-mono text-slate-200"
+											>
+												{feat}
+											</span>
+										))}
+									</div>
+								)}
+							</div>
+						)}
 
 						{/* 5. Data & Model Lineage Visualization (ISS-008) */}
 						<ModelLineagePanel runId={run.run_id} projectId={run.project_id || currentProject?.project_id} />

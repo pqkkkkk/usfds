@@ -2,6 +2,7 @@ import { apiClient } from './client';
 import type { ApiResponse, CursorPage } from '@/types';
 import type {
 	ActivateModelVersionRequest,
+	ArtifactColumnsResponse,
 	ComputeTargetsResponse,
 	ModelLineageGraph,
 	ModelPluginManifest,
@@ -210,5 +211,15 @@ export const trainingApi = {
 			model_id: params.modelId,
 			dataset_artifact_id: params.datasetArtifactId,
 		});
+	},
+
+	getArtifactColumns: async (
+		artifactId: string,
+		projectId: string
+	): Promise<ApiResponse<ArtifactColumnsResponse>> => {
+		return apiClient.get<ArtifactColumnsResponse>(
+			`/v1/training/artifacts/${artifactId}/columns`,
+			{ project_id: projectId }
+		);
 	},
 };

@@ -894,3 +894,89 @@ def test_train_ffnn_builtin_via_api_completes(server_settings):
         assert res_version.status_code == 200
         assert res_version.json()["data"]["status"] == "CANDIDATE"
         assert res_version.json()["data"]["artifact_uri"].endswith("model.joblib")
+
+
+def test_training_api_persists_preprocessing_and_guards_columns_endpoint(server_settings):
+    """ISS-077 / INV-002: API exposes capabilities, persists preprocessing_config + selected_features, rejects invalid resampling, and guards artifact columns."""
+    with TestClient(app) as client:
+        fe_artifact_id, project_id = _seed_feature_engineered_artifact(settings.storage_dir)
+        _, other_project_id = _seed_feature_engineered_artifact(settings.storage_dir)
+
+        # 1. Models endpoint enriches training_capabilities, default_preprocessing_config, and ui_group schema
+        models_res = client.get("/api/v1/training/models", params={"project_id": project_id})
+        assert models_res.status_code == 200, models_res.text
+        models = {m["model_name"]: m for m in models_res.json()["data"]["items"]}
+        assert models["xgboost"]["training_capabilities"]["supports_resampling"] is True
+        assert models["xgboost"]["default_preprocessing_config"]["scaler"] == "none"
+        assert models["gnn_temporal"]["training_capabilities"]["supports_resampling"] is False
+        assert models["random_forest"]["hyperparameter_schema"]["properties"]["min_samples_split"]["ui_group"] == "advanced"
+
+        # 2. Columns endpoint returns selectable ML columns and enforces project isolation (INV-002)
+        cols_res = client.get(
+            f"/api/v1/training/artifacts/{fe_artifact_id}/columns",
+            params={"project_id": project_id},
+        )
+        assert cols_res.status_code == 200, cols_res.text
+        cols_data = cols_res.json()["data"]
+        col_map = {c["name"]: c for c in cols_data["columns"]}
+        assert "amount" in col_map
+        assert "velocity_1h" in col_map
+        assert "merchant_cat" in col_map
+        assert col_map["amount"]["is_selectable"] is True
+        assert col_map["label"]["is_selectable"] is False
+
+        cross_res = client.get(
+            f"/api/v1/training/artifacts/{fe_artifact_id}/columns",
+            params={"project_id": other_project_id},
+        )
+        assert cross_res.status_code == 404
+
+        # 3. Sequence/graph model rejects resampling with HTTP 400
+        bad_res = client.post(
+            "/api/v1/training/runs",
+            json={
+                "project_id": project_id,
+                "model_id": models["gnn_temporal"]["model_id"],
+                "dataset_artifact_id": fe_artifact_id,
+                "preprocessing_config": {"resampling": {"method": "smote"}},
+            },
+        )
+        assert bad_res.status_code == 400
+
+        # 4. Valid run persists preprocessing_config and selected_features and returns them on POST & GET
+        prep_payload = {
+            "imputation": {"numeric_strategy": "mean", "categorical_strategy": "most_frequent"},
+            "outlier_clipping": {"enabled": True, "lower_percentile": 0.05, "upper_percentile": 0.95},
+            "scaler": "robust",
+            "categorical_encoder": "ordinal",
+            "dim_reduction": {"method": "none"},
+            "resampling": {"method": "smote", "random_state": 42},
+            "validation": {"val_ratio": 0.2, "early_stopping_patience": 3},
+        }
+        selected = ["amount", "velocity_1h", "merchant_cat"]
+        run_res = client.post(
+            "/api/v1/training/runs",
+            json={
+                "project_id": project_id,
+                "model_id": models["xgboost"]["model_id"],
+                "dataset_artifact_id": fe_artifact_id,
+                "hyperparameters": {"n_estimators": 20, "max_depth": 3},
+                "preprocessing_config": prep_payload,
+                "selected_features": selected,
+                "run_name": "api-prep-xgb-run",
+            },
+        )
+        assert run_res.status_code == 201, run_res.text
+        run_data = run_res.json()["data"]
+        assert run_data["status"] == "COMPLETED", run_data
+        assert run_data["preprocessing_config"]["scaler"] == "robust"
+        assert run_data["preprocessing_config"]["resampling"]["method"] == "smote"
+        assert run_data["selected_features"] == selected
+
+        get_res = client.get(
+            f"/api/v1/training/runs/{run_data['run_id']}",
+            params={"project_id": project_id},
+        )
+        assert get_res.status_code == 200
+        assert get_res.json()["data"]["preprocessing_config"]["scaler"] == "robust"
+        assert get_res.json()["data"]["selected_features"] == selected

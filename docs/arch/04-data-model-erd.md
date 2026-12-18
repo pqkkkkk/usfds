@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). [26-12-12] ISS-074: system_settings keys/category updated for storage_engine.{olap,graph} & system.maintenance. -->
+<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). [26-12-12] ISS-074: system_settings keys/category updated for storage_engine.{olap,graph} & system.maintenance. [26-12-18] ISS-077: training_runs nullable JSON columns preprocessing_config & selected_features (Alembic rev 25b0ae96afa9). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -155,6 +155,8 @@ erDiagram
         string model_id FK
         string status "TrainingRunStatus"
         string external_job_id "remote compute"
+        json preprocessing_config "nullable, ISS-077"
+        json selected_features "nullable, ISS-077"
     }
     run_datasets {
         string id PK

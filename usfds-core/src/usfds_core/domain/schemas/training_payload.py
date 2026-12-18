@@ -20,6 +20,8 @@ class TrainingRunPayload(BaseModel):
     column_mapping: Dict[str, str] = Field(default_factory=dict)
     target_column: str = "is_fraud"
     hyperparameters: Dict[str, Any] = Field(default_factory=dict)
+    preprocessing_config: Optional[Dict[str, Any]] = None
+    selected_features: Optional[List[str]] = None
     compute_target: str = "local"
     timeout_seconds: Optional[int] = None
 

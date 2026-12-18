@@ -98,6 +98,8 @@ class TrainingRunExecutor:
                 target_column=payload.target_column,
                 hyperparameters=payload.hyperparameters,
                 non_ml_columns=payload.non_ml_columns,
+                preprocessing_config=payload.preprocessing_config,
+                selected_features=payload.selected_features,
             )
 
             # Upload model artifacts & enforce declared primary artifact contract

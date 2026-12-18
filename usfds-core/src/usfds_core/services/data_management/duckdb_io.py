@@ -188,11 +188,29 @@ def copy_query_to_file(
 		conn.execute(f"COPY ({select_sql}) TO {dest_lit} (FORMAT CSV, HEADER true)")
 
 
+def inspect_parquet_columns(local_path: Union[str, Path]) -> List[Dict[str, str]]:
+	"""Return schema metadata (`name`, `duckdb_type`, `logical_type`) from a local Parquet/CSV file via bounded DuckDB."""
+	conn = create_utc_bounded_duckdb_connection()
+	try:
+		cols, types = register_file_view(conn, local_path, view_name="src")
+		return [
+			{
+				"name": col,
+				"duckdb_type": types.get(col, "VARCHAR"),
+				"logical_type": duckdb_type_to_logical_type(types.get(col, "VARCHAR")).value,
+			}
+			for col in cols
+		]
+	finally:
+		conn.close()
+
+
 __all__ = [
 	"copy_query_to_file",
 	"create_utc_bounded_duckdb_connection",
 	"duckdb_type_to_logical_type",
 	"duckdb_type_to_physical_dtype",
+	"inspect_parquet_columns",
 	"is_duckdb_datetime_type",
 	"is_duckdb_numeric_type",
 	"is_duckdb_string_type",

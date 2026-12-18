@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
-import { Route, Routes } from 'react-router-dom';
+import { fireEvent, screen } from '@testing-library/react';
+import { Route, Routes, useLocation } from 'react-router-dom';
 import { http, HttpResponse } from 'msw';
 import { API, server } from '@/test/server';
 import { renderWithProviders } from '@/test/renderWithProviders';
@@ -287,5 +287,91 @@ describe('TrainingRunDetailView', () => {
 		});
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(callCount).toBe(2);
+	});
+
+	it('test_training_run_detail_renders_preprocessing_summary_and_clone_link', async () => {
+		const TrainLocationEcho = () => {
+			const loc = useLocation();
+			return <div data-testid="train-target-url">{`${loc.pathname}${loc.search}`}</div>;
+		};
+
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [{ project_id: 'proj-1', project_name: 'Project One', status: 'ACTIVE', created_at: '2026-12-10T00:00:00Z' }],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-preproc-1`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						run_id: 'run-preproc-1',
+						project_id: 'proj-1',
+						model_id: 'm1',
+						dataset_artifact_id: 'art-1',
+						run_name: 'Preproc Run',
+						status: 'COMPLETED',
+						f1_score: 0.88,
+						selected_features: ['amount', 'merchant_cat'],
+						preprocessing_config: {
+							imputation: {
+								numeric_strategy: 'median',
+								numeric_fill_value: 0,
+								categorical_strategy: 'most_frequent',
+								categorical_fill_value: 'missing',
+							},
+							outlier_clipping: { enabled: true, lower_percentile: 0.01, upper_percentile: 0.99 },
+							scaler: 'robust',
+							categorical_encoder: 'binary',
+							max_categories: 32,
+							dim_reduction: { method: 'pca', n_components: 2, k_features: 15 },
+							resampling: { method: 'smote', sampling_strategy: 'auto', random_state: 42 },
+							validation: { val_ratio: 0.2, early_stopping_patience: null },
+						},
+						created_at: '2026-12-10T00:00:00Z',
+					},
+				})
+			),
+			http.get(`${API}/v1/training/models/m1`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						model_id: 'm1',
+						model_name: 'random_forest',
+						display_name: 'Random Forest',
+						execution_type: 'BUILTIN',
+						created_at: '2026-12-10T00:00:00Z',
+					},
+				})
+			),
+			http.get(`${API}/v1/training/runs/run-preproc-1/lineage`, () =>
+				HttpResponse.json({ success: true, data: { nodes: [], edges: [] } })
+			)
+		);
+
+		renderWithProviders(
+			<Routes>
+				<Route path="/models/runs/:runId" element={<TrainingRunDetailView />} />
+				<Route path="/models/train" element={<TrainLocationEcho />} />
+			</Routes>,
+			{ initialEntries: ['/models/runs/run-preproc-1'] }
+		);
+
+		expect((await screen.findAllByText('Preproc Run')).length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText(/Tiền xử lý & Đặc trưng/i)).toBeInTheDocument();
+		expect(screen.getByText(/robust/i)).toBeInTheDocument();
+		expect(screen.getByText(/smote/i)).toBeInTheDocument();
+		expect(screen.getByText(/amount/)).toBeInTheDocument();
+		expect(screen.getByText(/merchant_cat/)).toBeInTheDocument();
+
+		const cloneBtn = screen.getByRole('button', { name: /Huấn luyện lại \/ Clone/i });
+		fireEvent.click(cloneBtn);
+
+		const targetUrl = await screen.findByTestId('train-target-url');
+		expect(targetUrl.textContent).toContain('cloneFromRunId=run-preproc-1');
 	});
 });

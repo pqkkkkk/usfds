@@ -29,16 +29,32 @@ class FrameScoringModel:
 
 
 class FFNNFrameModel(FrameScoringModel):
-	def __init__(self, encoder: Any, state_dict: dict, hidden_dims: List[int], dropout: float) -> None:
+	def __init__(
+		self,
+		encoder: Any,
+		state_dict: dict,
+		hidden_dims: List[int],
+		dropout: float,
+		activation: str = "relu",
+		use_batch_norm: bool = True,
+	) -> None:
 		self.encoder = encoder
 		self.state_dict = state_dict
 		self.hidden_dims = list(hidden_dims)
 		self.dropout = float(dropout)
+		self.activation = activation
+		self.use_batch_norm = use_batch_norm
 
 	def predict_proba_frame(self, df: Any, history: Optional[Any] = None) -> np.ndarray:
 		from usfds_core.services.training.models.deep import networks
 
-		net = networks.TabularFFNN(self.encoder.feature_dim, self.hidden_dims, self.dropout)
+		net = networks.TabularFFNN(
+			self.encoder.feature_dim,
+			self.hidden_dims,
+			self.dropout,
+			activation=getattr(self, "activation", "relu"),
+			use_batch_norm=getattr(self, "use_batch_norm", True),
+		)
 		net.load_state_dict(self.state_dict)
 		return networks.predict_proba(net, [self.encoder.transform(df)])
 
