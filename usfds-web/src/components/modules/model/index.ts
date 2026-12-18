@@ -6,3 +6,4 @@ export * from './ActivateModelModal';
 export * from './ModelLineagePanel';
 export * from './ModelLineageModal';
 export * from './TrainingPreprocessingSection';
+export * from './ModelComparisonView';

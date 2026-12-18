@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from usfds_server.schemas.base_response import ResourceOwnerDto
 
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest
@@ -225,6 +225,60 @@ class ArtifactColumnsResponse(BaseModel):
     non_ml_columns: List[str] = Field(default_factory=list)
 
 
+class CompareTrainingRunsRequest(BaseModel):
+    """Request payload for comparing 2..8 COMPLETED TrainingRuns in one project (ISS-078)."""
+    model_config = ConfigDict(extra="ignore")
+
+    project_id: UUID = Field(..., description="Project ID owning all runs to compare")
+    run_ids: List[UUID] = Field(..., description="2 to 8 distinct TrainingRun IDs")
+
+    @field_validator("run_ids")
+    @classmethod
+    def _validate_run_ids(cls, value: List[UUID]) -> List[UUID]:
+        deduped = list(dict.fromkeys(value))
+        if len(deduped) < 2 or len(deduped) > 8:
+            raise ValueError("Phải chọn từ 2 đến 8 training run khác nhau để so sánh.")
+        return deduped
+
+
+class ComparableArtifactSummaryResponse(BaseModel):
+    """DatasetArtifact metadata summary attached to a comparison payload."""
+    artifact_id: str
+    dataset_id: Optional[str] = None
+    dataset_name: Optional[str] = None
+    pipeline_stage: Optional[str] = None
+    row_count: Optional[int] = None
+    column_count: Optional[int] = None
+
+
+class ComparableTrainingRunItemResponse(BaseModel):
+    """Single COMPLETED TrainingRun comparison entry."""
+    run_id: UUID
+    run_name: str
+    model_id: Optional[UUID] = None
+    model_name: Optional[str] = None
+    display_name: Optional[str] = None
+    framework: Optional[str] = None
+    version_semver: Optional[str] = None
+    dataset_artifact_id: Optional[UUID] = None
+    dataset_name: Optional[str] = None
+    duration_seconds: Optional[int] = None
+    created_at: datetime
+    default_threshold: float = 0.5
+    recommended_threshold: Optional[float] = None
+    hyperparameters: Optional[Dict[str, Any]] = None
+    preprocessing_config: Optional[Dict[str, Any]] = None
+    selected_features: Optional[List[str]] = None
+    custom_metrics: Optional[Dict[str, Any]] = None
+
+
+class CompareTrainingRunsResponse(BaseModel):
+    """API response schema for POST /api/v1/training/runs/compare (ISS-078)."""
+    same_dataset_artifact: bool
+    dataset_artifacts_summary: Dict[str, ComparableArtifactSummaryResponse] = Field(default_factory=dict)
+    runs: List[ComparableTrainingRunItemResponse] = Field(default_factory=list)
+
+
 __all__ = [
     "RegisterPluggedModelRequest",
     "StartTrainingRunRequest",
@@ -234,6 +288,10 @@ __all__ = [
     "TrainingRunResponse",
     "ArtifactColumnInfo",
     "ArtifactColumnsResponse",
+    "CompareTrainingRunsRequest",
+    "ComparableArtifactSummaryResponse",
+    "ComparableTrainingRunItemResponse",
+    "CompareTrainingRunsResponse",
     "ComputeTargetOptionResponse",
     "ComputeRecommendationResponse",
     "ComputeTargetsResponse",

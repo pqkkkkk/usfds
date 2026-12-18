@@ -40,7 +40,11 @@ from usfds_infra.database import SqliteDatasetArtifactRepository, SqliteDatasetR
 #         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def _seed_feature_engineered_artifact(storage_dir: str, project_id: str | None = None) -> tuple[str, str]:
+def _seed_feature_engineered_artifact(
+    storage_dir: str,
+    project_id: str | None = None,
+    dataset_name: str = "fe_test_ds",
+) -> tuple[str, str]:
     """Seed a synthetic FEATURE_ENGINEERED Dataset + DatasetArtifact into the test SQLite DB and storage."""
     from uuid import UUID
 
@@ -91,7 +95,7 @@ def _seed_feature_engineered_artifact(storage_dir: str, project_id: str | None =
             dataset_id=dataset_id,
             project_id=resolved_project_id,
             user_id=admin_id,
-            dataset_name="fe_test_ds",
+            dataset_name=dataset_name,
         )
         ds_repo.save(dataset)
 
@@ -980,3 +984,297 @@ def test_training_api_persists_preprocessing_and_guards_columns_endpoint(server_
         assert get_res.status_code == 200
         assert get_res.json()["data"]["preprocessing_config"]["scaler"] == "robust"
         assert get_res.json()["data"]["selected_features"] == selected
+
+
+def test_compare_training_runs_happy_path_and_cross_artifact_flag(server_settings):
+    """ISS-078: POST /api/v1/training/runs/compare returns ordered runs and detects cross-artifact mixing."""
+    from uuid import UUID
+    from usfds_core.domain.entities.enums import TrainingRunStatus
+    from usfds_core.domain.entities.model import ModelVersion, TrainingRun
+    from usfds_infra.database import (
+        SqliteModelVersionRepository,
+        SqliteTrainingRunRepository,
+        SqlUserRepository,
+    )
+
+    with TestClient(app) as client:
+        art_a_id, project_id = _seed_feature_engineered_artifact(settings.storage_dir, dataset_name="fe_ds_a")
+        art_b_id, _ = _seed_feature_engineered_artifact(settings.storage_dir, project_id=project_id, dataset_name="fe_ds_b")
+
+        models_res = client.get("/api/v1/training/models", params={"project_id": project_id})
+        models = {m["model_name"]: m for m in models_res.json()["data"]["items"]}
+        xgb_id = UUID(models["xgboost"]["model_id"])
+        rf_id = UUID(models["random_forest"]["model_id"])
+        proj_uuid = UUID(project_id)
+
+        session = dependencies._session_factory()
+        try:
+            admin_id = SqlUserRepository(session).get_by_username("admin").user_id
+            run_repo = SqliteTrainingRunRepository(session)
+            ver_repo = SqliteModelVersionRepository(session)
+
+            r1_id, r2_id, r3_id = uuid4(), uuid4(), uuid4()
+            v1 = ModelVersion(
+                model_id=xgb_id,
+                project_id=proj_uuid,
+                user_id=admin_id,
+                run_id=r1_id,
+                semver="1.0.0",
+                artifact_uri="models/xgb/v1.joblib",
+                framework="xgboost",
+                decision_threshold=0.45,
+            )
+            run_repo.save(
+                TrainingRun(
+                    run_id=r1_id,
+                    project_id=proj_uuid,
+                    user_id=admin_id,
+                    model_id=xgb_id,
+                    version_id=v1.version_id,
+                    run_name="xgb-smote-run",
+                    status=TrainingRunStatus.COMPLETED,
+                    default_threshold=0.5,
+                    recommended_threshold=0.45,
+                    hyperparameters={"n_estimators": 100},
+                    preprocessing_config={"scaler": "none", "resampling": {"method": "smote"}},
+                    selected_features=["amount", "velocity_1h"],
+                    custom_metrics={"pr_auc": 0.85, "roc_auc": 0.94, "best_mcc": 0.72},
+                    duration_seconds=12,
+                )
+            )
+            ver_repo.save(v1)
+            run_repo.link_dataset(run_id=r1_id, dataset_artifact_id=UUID(art_a_id))
+
+            run_repo.save(
+                TrainingRun(
+                    run_id=r2_id,
+                    project_id=proj_uuid,
+                    user_id=admin_id,
+                    model_id=rf_id,
+                    run_name="rf-baseline-run",
+                    status=TrainingRunStatus.COMPLETED,
+                    hyperparameters={"n_estimators": 200},
+                    preprocessing_config={"scaler": "none", "resampling": {"method": "none"}},
+                    custom_metrics={"pr_auc": 0.78, "roc_auc": 0.91, "best_mcc": 0.65},
+                    duration_seconds=8,
+                )
+            )
+            run_repo.link_dataset(run_id=r2_id, dataset_artifact_id=UUID(art_a_id))
+
+            run_repo.save(
+                TrainingRun(
+                    run_id=r3_id,
+                    project_id=proj_uuid,
+                    user_id=admin_id,
+                    model_id=xgb_id,
+                    run_name="xgb-other-artifact-run",
+                    status=TrainingRunStatus.COMPLETED,
+                    hyperparameters={"n_estimators": 150},
+                    custom_metrics={"pr_auc": 0.88, "roc_auc": 0.96},
+                    duration_seconds=15,
+                )
+            )
+            run_repo.link_dataset(run_id=r3_id, dataset_artifact_id=UUID(art_b_id))
+            session.commit()
+        finally:
+            session.close()
+
+        # 1. Mixed artifacts -> same_dataset_artifact=False, order preserved
+        mixed_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": project_id, "run_ids": [str(r2_id), str(r1_id), str(r3_id)]},
+        )
+        assert mixed_res.status_code == 200, mixed_res.text
+        data = mixed_res.json()["data"]
+        assert data["same_dataset_artifact"] is False
+        assert [item["run_id"] for item in data["runs"]] == [str(r2_id), str(r1_id), str(r3_id)]
+        assert len(data["dataset_artifacts_summary"]) == 2
+        assert data["runs"][1]["version_semver"] == "1.0.0"
+        assert data["runs"][1]["preprocessing_config"]["resampling"]["method"] == "smote"
+        assert data["runs"][1]["selected_features"] == ["amount", "velocity_1h"]
+        assert data["runs"][1]["model_name"] == "xgboost"
+
+        # 2. Same artifact pair -> same_dataset_artifact=True
+        same_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": project_id, "run_ids": [str(r1_id), str(r2_id)]},
+        )
+        assert same_res.status_code == 200, same_res.text
+        same_data = same_res.json()["data"]
+        assert same_data["same_dataset_artifact"] is True
+        assert len(same_data["dataset_artifacts_summary"]) == 1
+        assert art_a_id in same_data["dataset_artifacts_summary"]
+
+
+def test_compare_training_runs_enforces_project_own_and_status_guards(server_settings, monkeypatch):
+    """ISS-078 / INV-002 / INV-003: Compare rejects <2 / >8 / non-COMPLETED runs and hides cross-project or non-OWN runs as 404."""
+    from uuid import UUID
+    from usfds_core.domain.entities.enums import TrainingRunStatus
+    from usfds_core.domain.entities.model import TrainingRun
+    from usfds_infra.database import SqliteTrainingRunRepository, SqlUserRepository
+
+    monkeypatch.setattr(server_settings, "auth_mode", "required")
+    monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+    monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+    with TestClient(app) as client:
+        admin_token = client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": "AdminPass123!"},
+        ).json()["data"]["access_token"]
+        admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+        own_role_res = client.post(
+            "/api/v1/rbac/roles",
+            json={"name": "cmp_own_reader", "display_name": "Compare Own Reader", "scope": "PROJECT"},
+            headers=admin_headers,
+        )
+        assert own_role_res.status_code == 201, own_role_res.text
+        own_role_id = own_role_res.json()["data"]["role_id"]
+        perm_res = client.put(
+            f"/api/v1/rbac/roles/{own_role_id}/permissions",
+            json={"grants": [
+                {"permission_code": "project:read", "grant_scope": "PROJECT"},
+                {"permission_code": "training:read", "grant_scope": "OWN"},
+            ]},
+            headers=admin_headers,
+        )
+        assert perm_res.status_code == 200, perm_res.text
+
+        u1_res = client.post(
+            "/api/v1/users",
+            json={"username": "cmp_u1", "password": "UserOne123!", "email": "cmpu1@usfds.local", "full_name": "Cmp U1", "system_roles": ["system_member"]},
+            headers=admin_headers,
+        )
+        assert u1_res.status_code == 201, u1_res.text
+        u1_id = UUID(u1_res.json()["data"]["user_id"])
+
+        u2_res = client.post(
+            "/api/v1/users",
+            json={"username": "cmp_u2", "password": "UserTwo123!", "email": "cmpu2@usfds.local", "full_name": "Cmp U2", "system_roles": ["system_member"]},
+            headers=admin_headers,
+        )
+        assert u2_res.status_code == 201, u2_res.text
+        u2_id = UUID(u2_res.json()["data"]["user_id"])
+
+        proj_a_res = client.post("/api/v1/projects", json={"project_name": "Compare Proj A"}, headers=admin_headers)
+        assert proj_a_res.status_code == 201, proj_a_res.text
+        proj_a = proj_a_res.json()["data"]["project_id"]
+
+        proj_b_res = client.post("/api/v1/projects", json={"project_name": "Compare Proj B"}, headers=admin_headers)
+        assert proj_b_res.status_code == 201, proj_b_res.text
+        proj_b = proj_b_res.json()["data"]["project_id"]
+
+        m1_res = client.post(
+            f"/api/v1/projects/{proj_a}/members",
+            json={"user_id": str(u1_id), "role_id": own_role_id},
+            headers=admin_headers,
+        )
+        assert m1_res.status_code in (200, 201), m1_res.text
+        m2_res = client.post(
+            f"/api/v1/projects/{proj_a}/members",
+            json={"user_id": str(u2_id), "role_id": own_role_id},
+            headers=admin_headers,
+        )
+        assert m2_res.status_code in (200, 201), m2_res.text
+
+        models_res = client.get("/api/v1/training/models", params={"project_id": proj_a}, headers=admin_headers)
+        xgb_id = UUID(next(m["model_id"] for m in models_res.json()["data"]["items"] if m["model_name"] == "xgboost"))
+
+        session = dependencies._session_factory()
+        try:
+            admin_id = SqlUserRepository(session).get_by_username("admin").user_id
+            run_repo = SqliteTrainingRunRepository(session)
+
+            u1_run1, u1_run2, u2_run, failed_run, other_proj_run = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+            for rid, pid, uid, st in [
+                (u1_run1, UUID(proj_a), u1_id, TrainingRunStatus.COMPLETED),
+                (u1_run2, UUID(proj_a), u1_id, TrainingRunStatus.COMPLETED),
+                (u2_run, UUID(proj_a), u2_id, TrainingRunStatus.COMPLETED),
+                (failed_run, UUID(proj_a), u1_id, TrainingRunStatus.FAILED),
+                (other_proj_run, UUID(proj_b), admin_id, TrainingRunStatus.COMPLETED),
+            ]:
+                run_repo.save(
+                    TrainingRun(
+                        run_id=rid,
+                        project_id=pid,
+                        user_id=uid,
+                        model_id=xgb_id,
+                        run_name=f"run-{rid.hex[:6]}",
+                        status=st,
+                        custom_metrics={"pr_auc": 0.8},
+                    )
+                )
+            session.commit()
+        finally:
+            session.close()
+
+        u1_token = client.post(
+            "/api/v1/auth/login",
+            json={"username": "cmp_u1", "password": "UserOne123!"},
+        ).json()["data"]["access_token"]
+        u1_headers = {"Authorization": f"Bearer {u1_token}"}
+
+        # 0. Unauthenticated -> 401
+        unauth_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_a, "run_ids": [str(u1_run1), str(u1_run2)]},
+        )
+        assert unauth_res.status_code == 401
+
+        # 0b. Forbidden on project without membership / training:read -> 403
+        no_perm_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_b, "run_ids": [str(other_proj_run), str(u1_run1)]},
+            headers=u1_headers,
+        )
+        assert no_perm_res.status_code == 403
+
+        # 1. Duplicate collapse -> <2 runs -> 422
+        dup_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_a, "run_ids": [str(u1_run1), str(u1_run1)]},
+            headers=u1_headers,
+        )
+        assert dup_res.status_code == 422
+
+        # 2. >8 runs -> 422
+        too_many_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_a, "run_ids": [str(uuid4()) for _ in range(9)]},
+            headers=u1_headers,
+        )
+        assert too_many_res.status_code == 422
+
+        # 3. FAILED run -> 400
+        failed_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_a, "run_ids": [str(u1_run1), str(failed_run)]},
+            headers=u1_headers,
+        )
+        assert failed_res.status_code == 400
+
+        # 4. Cross-project run -> 404 even when paired before/after a FAILED run (INV-002)
+        cross_proj_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_a, "run_ids": [str(failed_run), str(other_proj_run)]},
+            headers=admin_headers,
+        )
+        assert cross_proj_res.status_code == 404
+
+        # 5. GrantScope.OWN -> other user's run in same project -> 404 (INV-003)
+        own_denied_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_a, "run_ids": [str(u1_run1), str(u2_run)]},
+            headers=u1_headers,
+        )
+        assert own_denied_res.status_code == 404
+
+        # 6. GrantScope.OWN -> own two COMPLETED runs -> 200
+        own_ok_res = client.post(
+            "/api/v1/training/runs/compare",
+            json={"project_id": proj_a, "run_ids": [str(u1_run1), str(u1_run2)]},
+            headers=u1_headers,
+        )
+        assert own_ok_res.status_code == 200, own_ok_res.text
+        assert [r["run_id"] for r in own_ok_res.json()["data"]["runs"]] == [str(u1_run1), str(u1_run2)]

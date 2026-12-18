@@ -98,23 +98,28 @@ sequenceDiagram
 | M2 | `test_model_comparison_view_delta_threshold_diff_and_entry_points` (`usfds-web/src/components/modules/model/ModelComparisonView.test.tsx`) | Mock `compareTrainingRuns` với 2 run khác artifact & khác hyperparams | Đổi Baseline, chuyển sang "Ngưỡng chung", bật "Chỉ hiện khác biệt", mở từ `ModelHubView` & `TrainingRunDetailView` | Hiển thị banner cảnh báo khác artifact, delta tính lại theo Baseline, ẩn tham số giống nhau khi bật lọc | ISS-078 |
 
 ## 6. Milestones & to-do (checkpoints, not stop points: all tests green at each)
-- [ ] **M1 — Compare service & API** (`usfds-core`, `usfds-server`):
-  - [ ] [tests] Viết test M1 trong `usfds-server/tests/test_training_api.py`
-  - [ ] [core] Thêm `compare_training_runs` trong `training_service.py`
-  - [ ] [server] Thêm schemas và route `POST /api/v1/training/runs/compare` trong `training_router.py`
-  - [ ] [verify] `./scripts/test.sh core server`
-- [ ] **M2 — Comparison UI, Charts, Config Diff & Export** (`usfds-web`):
-  - [ ] [tests] Viết test M2 (`comparisonExport.test.ts`, `ModelComparisonView.test.tsx`, cập nhật `ModelHubView.test.tsx` & `TrainingRunDetailView.test.tsx`)
-  - [ ] [web] Cài đặt `comparisonExport.ts`, `useModelComparison.ts`, `ModelComparisonView.tsx` + 3 sub-components, nối route và 2 điểm vào
-  - [ ] [verify] `./scripts/test.sh web`
-- [ ] **M3 — Full regression** (all packages):
-  - [ ] [verify] Chạy full `./scripts/test.sh` và `usfds-review` trước Final Report
+- [x] **M1 — Compare service & API** (`usfds-core`, `usfds-server`):
+  - [x] [tests] Viết test M1 trong `usfds-server/tests/test_training_api.py`
+  - [x] [core] Thêm `compare_training_runs` trong `training_service.py`
+  - [x] [server] Thêm schemas và route `POST /api/v1/training/runs/compare` trong `training_router.py`
+  - [x] [verify] `./scripts/test.sh core server`
+- [x] **M2 — Comparison UI, Charts, Config Diff & Export** (`usfds-web`):
+  - [x] [tests] Viết test M2 (`comparisonExport.test.ts`, `ModelComparisonView.test.tsx`, cập nhật `ModelHubView.test.tsx` & `TrainingRunDetailView.test.tsx`)
+  - [x] [web] Cài đặt `comparisonExport.ts`, `useModelComparison.ts`, `ModelComparisonView.tsx` + 3 sub-components, nối route và 2 điểm vào
+  - [x] [verify] `./scripts/test.sh web`
+- [x] **M3 — Full regression** (all packages):
+  - [x] [verify] Chạy full `./scripts/test.sh` và `usfds-review` trước Final Report
 
 Checkpoint log:
-- —
+- 26-12-18 M1 done: `usfds-core` 332 passed / 15 skipped (`./scripts/test.sh core`) + targeted `compare_training_runs` & `route_security_guard` 8 passed; notes: full `server` suite queued in M3 regression
+- 26-12-18 M2 done: `usfds-web` 43 files / 151 tests passed (`./scripts/test.sh web`), `npm run build` exit 0, `npm run lint` 0 errors; notes: `ModelComparisonView` + 3 panels have 0 `src/api/*` imports (`INV-014`)
+- 26-12-18 M3 done: `./scripts/test.sh` PASS across all 6 packages (`core` 332 passed / 15 skipped, `infra` 117 passed, `server` 121 passed, `worker` 26 passed, `cli` 5 passed, `web` 43 files / 153 tests + 3 pretest passed), `npm run build` exit 0, `npm run lint` 0 errors; `usfds-review` verdict `APPROVE_WITH_NOTES` (all 3 `MAJOR` + clean `MINOR` + test gaps fixed & re-verified)
 
 ## 7. Review hotspots (filled in after implementation)
-- —
+- `usfds-core/src/usfds_core/services/training/training_service.py` & `usfds-server/src/usfds_server/routers/training_router.py` — `compare_training_runs` + `POST /api/v1/training/runs/compare` (`INV-002`, `INV-003`, `404` before `400` order invariance, `P-03` zero Parquet reads).
+- `usfds-web/src/utils/comparisonExport.ts` — `resolveRunMetricsAtThreshold` (aligned `optimal` F1/F2, `shared` grid interpolation + `null` fallback), single-pass `escapeLatexText`, CSV/Markdown escaping.
+- `usfds-web/src/hooks/useModelComparison.ts` & `usfds-web/src/components/modules/model/TrainingRunDetailView.tsx` — stale-async-fetch request counter guards & compare picker error handling.
+- `usfds-web/src/components/modules/model/comparison/{ComparisonChartsPanel,ComparisonKpiTable,ComparisonConfigDiff}.tsx` — Light/Dark `seriesColors` contrast, curve guards, Baseline/Delta, and Config Diff.
 
 ## 8. Open questions
 - —

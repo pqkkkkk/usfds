@@ -45,6 +45,10 @@ from usfds_server.schemas.training_api_schemas import (
     ActivateModelVersionRequest,
     ArtifactColumnInfo,
     ArtifactColumnsResponse,
+    ComparableArtifactSummaryResponse,
+    ComparableTrainingRunItemResponse,
+    CompareTrainingRunsRequest,
+    CompareTrainingRunsResponse,
     ComputeRecommendationResponse,
     ComputeTargetOptionResponse,
     ComputeTargetsResponse,
@@ -924,6 +928,76 @@ def list_training_runs(
             nextCursor=next_cursor,
         ),
         message=f"Retrieved {len(page_items)} training runs",
+    )
+
+
+@router.post(
+    "/runs/compare",
+    response_model=ApiResponse[CompareTrainingRunsResponse],
+    summary="Compare 2 to 8 COMPLETED training runs within a project (ISS-078)",
+)
+def compare_training_runs(
+    payload: CompareTrainingRunsRequest,
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: TrainingOrchestrationService = Depends(get_training_service),
+) -> ApiResponse[CompareTrainingRunsResponse]:
+    owner_filter = authz.resolve_project_list_owner(actor, "training:read", payload.project_id)
+    try:
+        result = service.compare_training_runs(
+            project_id=payload.project_id,
+            run_ids=payload.run_ids,
+            owner_filter=owner_filter,
+        )
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    return ApiResponse.ok(
+        data=CompareTrainingRunsResponse(
+            same_dataset_artifact=result.same_dataset_artifact,
+            dataset_artifacts_summary={
+                k: ComparableArtifactSummaryResponse(
+                    artifact_id=v.artifact_id,
+                    dataset_id=v.dataset_id,
+                    dataset_name=v.dataset_name,
+                    pipeline_stage=v.pipeline_stage,
+                    row_count=v.row_count,
+                    column_count=v.column_count,
+                )
+                for k, v in result.dataset_artifacts_summary.items()
+            },
+            runs=[
+                ComparableTrainingRunItemResponse(
+                    run_id=item.run_id,
+                    run_name=item.run_name,
+                    model_id=item.model_id,
+                    model_name=item.model_name,
+                    display_name=item.display_name,
+                    framework=item.framework,
+                    version_semver=item.version_semver,
+                    dataset_artifact_id=item.dataset_artifact_id,
+                    dataset_name=item.dataset_name,
+                    duration_seconds=item.duration_seconds,
+                    created_at=item.created_at,
+                    default_threshold=item.default_threshold,
+                    recommended_threshold=item.recommended_threshold,
+                    hyperparameters=item.hyperparameters,
+                    preprocessing_config=item.preprocessing_config,
+                    selected_features=item.selected_features,
+                    custom_metrics=item.custom_metrics,
+                )
+                for item in result.runs
+            ],
+        ),
+        message=f"Compared {len(result.runs)} training runs",
     )
 
 

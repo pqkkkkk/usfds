@@ -1,5 +1,6 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
 import {
+	ModelComparisonView,
 	ModelHubView,
 	TrainingWizardView,
 	TrainingRunDetailView,
@@ -22,6 +23,7 @@ export function ModelTrainingPage() {
 					}
 				/>
 				<Route path="runs/:runId" element={<TrainingRunDetailView />} />
+				<Route path="compare" element={<ModelComparisonView />} />
 				<Route path="*" element={<Navigate to="/models" replace />} />
 			</Routes>
 		</div>

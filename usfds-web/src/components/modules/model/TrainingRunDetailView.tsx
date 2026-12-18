@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
 	ArrowLeft,
@@ -12,7 +12,9 @@ import {
 	RotateCcw,
 	Loader2,
 	FileCode2,
+	GitCompare,
 	Star,
+	X,
 } from 'lucide-react';
 import { useTrainingRunDetail } from '../../../hooks/useTrainingRunDetail';
 import { useProject } from '../../../hooks/useProjects';
@@ -21,7 +23,7 @@ import { useActorContext } from '@/hooks/useActorContext';
 import { formatModelVersion } from '@/utils/formatters';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
-import type { ThresholdGridPoint } from '../../../types/model';
+import type { ThresholdGridPoint, TrainingRunResponse } from '../../../types/model';
 import { ActivateModelModal } from './ActivateModelModal';
 import { ModelLineagePanel } from './ModelLineagePanel';
 
@@ -37,16 +39,61 @@ export const TrainingRunDetailView: React.FC = () => {
 	const [selectedThreshold, setSelectedThreshold] = useState<number>(0.5);
 	const [cmDisplayMode, setCmDisplayMode] = useState<'count' | 'percent'>('count');
 	const [isActivateModalOpen, setIsActivateModalOpen] = useState<boolean>(false);
+	const [isCompareModalOpen, setIsCompareModalOpen] = useState<boolean>(false);
+	const [comparableRuns, setComparableRuns] = useState<TrainingRunResponse[]>([]);
+	const [selectedPeerRunIds, setSelectedPeerRunIds] = useState<string[]>([]);
+	const [isLoadingComparable, setIsLoadingComparable] = useState<boolean>(false);
+	const [comparableError, setComparableError] = useState<string | null>(null);
+	const compareModalReqRef = useRef<number>(0);
 
 	const handleInitialThreshold = useCallback((threshold: number) => {
 		setSelectedThreshold(threshold);
 	}, []);
 
-	const { run, model, version, setVersion, isLoading, errorMsg } = useTrainingRunDetail({
-		runId,
-		projectId: currentProject?.project_id,
-		onInitialThreshold: handleInitialThreshold,
-	});
+	const { run, model, version, setVersion, isLoading, errorMsg, loadComparableRuns } =
+		useTrainingRunDetail({
+			runId,
+			projectId: currentProject?.project_id,
+			onInitialThreshold: handleInitialThreshold,
+		});
+
+	const handleOpenCompareModal = async () => {
+		const reqId = ++compareModalReqRef.current;
+		setIsCompareModalOpen(true);
+		setSelectedPeerRunIds([]);
+		setComparableError(null);
+		setIsLoadingComparable(true);
+		try {
+			const peers = await loadComparableRuns();
+			if (reqId === compareModalReqRef.current) {
+				setComparableRuns(peers);
+			}
+		} catch (err: unknown) {
+			if (reqId === compareModalReqRef.current) {
+				const msg =
+					err instanceof Error
+						? err.message
+						: 'Không thể tải danh sách lượt huấn luyện để so sánh.';
+				setComparableError(msg);
+			}
+		} finally {
+			if (reqId === compareModalReqRef.current) {
+				setIsLoadingComparable(false);
+			}
+		}
+	};
+
+	const togglePeerRun = (peerId: string) => {
+		setSelectedPeerRunIds((prev) => {
+			if (prev.includes(peerId)) {
+				return prev.filter((id) => id !== peerId);
+			}
+			if (prev.length >= 7) {
+				return prev;
+			}
+			return [...prev, peerId];
+		});
+	};
 	const canDeployModel = canAccessRecord('deployModel', version?.user_id ?? run?.user_id);
 
 	const customMetrics = useMemo(() => run?.custom_metrics ?? {}, [run]);
@@ -178,6 +225,16 @@ export const TrainingRunDetailView: React.FC = () => {
 							<ArrowLeft className="w-3.5 h-3.5 text-slate-400" />
 							<span>Trung tâm mô hình</span>
 						</button>
+						{run.status === 'COMPLETED' && (
+							<button
+								type="button"
+								onClick={() => void handleOpenCompareModal()}
+								className="px-3 py-1.5 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 text-xs font-medium text-brand-300 transition flex items-center gap-1.5 cursor-pointer"
+							>
+								<GitCompare className="w-3.5 h-3.5" />
+								<span>So sánh với mô hình khác</span>
+							</button>
+						)}
 						{canCreateTraining && (
 							<button
 								type="button"
@@ -949,6 +1006,92 @@ export const TrainingRunDetailView: React.FC = () => {
 					setVersion(updatedVer);
 				}}
 			/>
+
+			{isCompareModalOpen && (
+				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+					<div className="w-full max-w-lg rounded-xl bg-dark-900 border border-dark-700 p-5 space-y-4 shadow-xl">
+						<div className="flex items-center justify-between border-b border-dark-800 pb-3">
+							<div className="flex items-center gap-2 text-sm font-bold text-slate-100">
+								<GitCompare className="w-4 h-4 text-brand-400" />
+								<span>Chọn lượt chạy COMPLETED để so sánh</span>
+							</div>
+							<button
+								type="button"
+								onClick={() => setIsCompareModalOpen(false)}
+								className="text-slate-400 hover:text-slate-200"
+								aria-label="Đóng hộp thoại so sánh"
+							>
+								<X className="w-4 h-4" />
+							</button>
+						</div>
+
+						{isLoadingComparable ? (
+							<div className="py-6 text-center text-xs text-slate-400">
+								Đang tải danh sách lượt huấn luyện...
+							</div>
+						) : comparableError ? (
+							<div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+								{comparableError}
+							</div>
+						) : comparableRuns.length === 0 ? (
+							<div className="py-6 text-center text-xs text-slate-400">
+								Chưa có lượt huấn luyện COMPLETED nào khác trong dự án để so sánh.
+							</div>
+						) : (
+							<div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+								{comparableRuns.map((peer) => {
+									const checked = selectedPeerRunIds.includes(peer.run_id);
+									return (
+										<label
+											key={peer.run_id}
+											className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 hover:border-dark-700 flex items-center justify-between gap-2 text-xs cursor-pointer"
+										>
+											<div className="flex items-center gap-2 min-w-0">
+												<input
+													type="checkbox"
+													checked={checked}
+													onChange={() => togglePeerRun(peer.run_id)}
+													className="rounded border-dark-700 bg-dark-900 text-brand-500"
+												/>
+												<span className="font-semibold text-slate-100 truncate">
+													{peer.run_name}
+												</span>
+											</div>
+											<span className="font-mono text-[11px] text-slate-400 shrink-0">
+												{typeof peer.custom_metrics?.pr_auc === 'number'
+													? `PR-AUC ${peer.custom_metrics.pr_auc.toFixed(4)}`
+													: '—'}
+											</span>
+										</label>
+									);
+								})}
+							</div>
+						)}
+
+						<div className="flex items-center justify-end gap-2 pt-2 border-t border-dark-800">
+							<button
+								type="button"
+								onClick={() => setIsCompareModalOpen(false)}
+								className="px-3 py-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-xs text-slate-300"
+							>
+								Hủy
+							</button>
+							<button
+								type="button"
+								disabled={selectedPeerRunIds.length === 0}
+								onClick={() => {
+									const allIds = [run.run_id, ...selectedPeerRunIds].slice(0, 8);
+									setIsCompareModalOpen(false);
+									navigate(`/models/compare?runs=${allIds.join(',')}`);
+								}}
+								className="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-semibold"
+							>
+								Mở màn hình so sánh ({selectedPeerRunIds.length + 1})
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 };

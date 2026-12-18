@@ -95,6 +95,44 @@ class ModelLineageGraph:
     edges: List[ModelLineageEdge] = field(default_factory=list)
 
 
+@dataclass
+class ComparableArtifactSummary:
+    artifact_id: str
+    dataset_id: Optional[str] = None
+    dataset_name: Optional[str] = None
+    pipeline_stage: Optional[str] = None
+    row_count: Optional[int] = None
+    column_count: Optional[int] = None
+
+
+@dataclass
+class ComparableTrainingRunItem:
+    run_id: UUID
+    run_name: str
+    model_id: Optional[UUID]
+    model_name: Optional[str]
+    display_name: Optional[str]
+    framework: Optional[str]
+    version_semver: Optional[str]
+    dataset_artifact_id: Optional[UUID]
+    dataset_name: Optional[str]
+    duration_seconds: Optional[int]
+    created_at: datetime
+    default_threshold: float
+    recommended_threshold: Optional[float]
+    hyperparameters: Optional[Dict[str, Any]]
+    preprocessing_config: Optional[Dict[str, Any]]
+    selected_features: Optional[List[str]]
+    custom_metrics: Optional[Dict[str, Any]]
+
+
+@dataclass
+class CompareTrainingRunsResult:
+    same_dataset_artifact: bool
+    dataset_artifacts_summary: Dict[str, ComparableArtifactSummary] = field(default_factory=dict)
+    runs: List[ComparableTrainingRunItem] = field(default_factory=list)
+
+
 class TrainingOrchestrationService:
     """Service orchestrating the complete lifecycle of Model Training:
     Pre-dispatch -> Dispatch -> Post-execution Registry Update.
@@ -1245,5 +1283,116 @@ class TrainingOrchestrationService:
             root_run_id=root_run_id,
             nodes=nodes,
             edges=edges,
+        )
+
+    def compare_training_runs(
+        self,
+        project_id: UUID,
+        run_ids: List[UUID],
+        owner_filter: Optional[UUID] = None,
+    ) -> CompareTrainingRunsResult:
+        """Compare 2..8 COMPLETED TrainingRuns in one project using persisted metadata/custom_metrics (P-03, INV-002, INV-003)."""
+        deduped_ids: List[UUID] = list(dict.fromkeys(run_ids))
+        if len(deduped_ids) < 2 or len(deduped_ids) > 8:
+            raise ValueError("Cần từ 2 đến 8 training run hợp lệ để thực hiện so sánh.")
+
+        resolved_runs: List[TrainingRun] = []
+        for run_id in deduped_ids:
+            run = self.training_run_repo.get_by_id(run_id)
+            if run is None or run.project_id != project_id:
+                raise LookupError(f"TrainingRun '{run_id}' not found in project '{project_id}'.")
+            if owner_filter is not None and run.user_id != owner_filter:
+                raise LookupError(f"TrainingRun '{run_id}' not found in project '{project_id}'.")
+            resolved_runs.append(run)
+
+        artifact_summaries: Dict[str, ComparableArtifactSummary] = {}
+        items: List[ComparableTrainingRunItem] = []
+        distinct_artifact_ids: Set[Optional[str]] = set()
+
+        for run in resolved_runs:
+            run_status = run.status.value if hasattr(run.status, "value") else str(run.status)
+            if run_status != TrainingRunStatus.COMPLETED.value:
+                raise ValueError(
+                    f"TrainingRun '{run.run_name}' ({run.run_id}) đang ở trạng thái '{run_status}'; chỉ so sánh được các run đã COMPLETED."
+                )
+
+            model_obj = self.model_repo.get_by_id(run.model_id) if run.model_id is not None else None
+            version_obj = self.model_version_repo.get_by_id(run.version_id) if run.version_id is not None else None
+
+            framework: Optional[str] = version_obj.framework if version_obj is not None else None
+            if framework is None and model_obj is not None:
+                exec_str = (
+                    model_obj.execution_type.value
+                    if hasattr(model_obj.execution_type, "value")
+                    else str(model_obj.execution_type)
+                )
+                if exec_str.upper() == ExecutionType.BUILTIN.value:
+                    spec = get_builtin_spec(model_obj.model_name)
+                    framework = spec.framework if spec is not None else None
+
+            dataset_artifact_id = self.get_run_dataset_artifact_id(run.run_id)
+            artifact_id_key = str(dataset_artifact_id) if dataset_artifact_id is not None else None
+            distinct_artifact_ids.add(artifact_id_key)
+
+            dataset_name: Optional[str] = None
+            if dataset_artifact_id is not None:
+                if artifact_id_key not in artifact_summaries:
+                    artifact = self.dataset_artifact_repo.get_by_id(dataset_artifact_id)
+                    dataset_id_str: Optional[str] = None
+                    stage_str: Optional[str] = None
+                    row_cnt: Optional[int] = None
+                    col_cnt: Optional[int] = None
+                    if artifact is not None:
+                        dataset_id_str = str(artifact.dataset_id)
+                        stage_str = (
+                            artifact.pipeline_stage.value
+                            if hasattr(artifact.pipeline_stage, "value")
+                            else str(artifact.pipeline_stage)
+                        )
+                        row_cnt = artifact.row_count
+                        col_cnt = artifact.column_count
+                        if self.dataset_repo is not None:
+                            dataset = self.dataset_repo.get_by_id(artifact.dataset_id)
+                            if dataset is not None:
+                                dataset_name = dataset.display_name or dataset.dataset_name
+                    artifact_summaries[artifact_id_key] = ComparableArtifactSummary(
+                        artifact_id=artifact_id_key,
+                        dataset_id=dataset_id_str,
+                        dataset_name=dataset_name,
+                        pipeline_stage=stage_str,
+                        row_count=row_cnt,
+                        column_count=col_cnt,
+                    )
+                else:
+                    dataset_name = artifact_summaries[artifact_id_key].dataset_name
+
+            items.append(
+                ComparableTrainingRunItem(
+                    run_id=run.run_id,
+                    run_name=run.run_name,
+                    model_id=run.model_id,
+                    model_name=model_obj.model_name if model_obj is not None else None,
+                    display_name=model_obj.display_name if model_obj is not None else None,
+                    framework=framework,
+                    version_semver=version_obj.semver if version_obj is not None else None,
+                    dataset_artifact_id=dataset_artifact_id,
+                    dataset_name=dataset_name,
+                    duration_seconds=run.duration_seconds,
+                    created_at=run.created_at,
+                    default_threshold=float(run.default_threshold),
+                    recommended_threshold=run.recommended_threshold,
+                    hyperparameters=run.hyperparameters,
+                    preprocessing_config=run.preprocessing_config,
+                    selected_features=run.selected_features,
+                    custom_metrics=run.custom_metrics,
+                )
+            )
+
+        non_null_artifacts = {aid for aid in distinct_artifact_ids if aid is not None}
+        same_artifact = len(non_null_artifacts) == 1 and None not in distinct_artifact_ids
+        return CompareTrainingRunsResult(
+            same_dataset_artifact=same_artifact,
+            dataset_artifacts_summary=artifact_summaries,
+            runs=items,
         )
 

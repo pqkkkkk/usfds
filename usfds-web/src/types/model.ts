@@ -184,7 +184,7 @@ export interface ThresholdGridPoint {
 export interface RocCurveData {
 	fpr: number[];
 	tpr: number[];
-	thresholds: number[];
+	thresholds?: number[];
 }
 
 export interface PrCurveData {
@@ -356,4 +356,44 @@ export interface ModelLineageGraph {
 	root_run_id?: string | null;
 	nodes: ModelLineageNode[];
 	edges: ModelLineageEdge[];
+}
+
+export interface CompareTrainingRunsRequest {
+	project_id: string;
+	run_ids: string[];
+}
+
+export interface ComparableArtifactSummary {
+	artifact_id: string;
+	dataset_id?: string | null;
+	dataset_name?: string | null;
+	pipeline_stage?: string | null;
+	row_count?: number | null;
+	column_count?: number | null;
+}
+
+export interface ComparableTrainingRunItem {
+	run_id: string;
+	run_name: string;
+	model_id?: string | null;
+	model_name?: string | null;
+	display_name?: string | null;
+	framework?: string | null;
+	version_semver?: string | null;
+	dataset_artifact_id?: string | null;
+	dataset_name?: string | null;
+	duration_seconds?: number | null;
+	created_at: string;
+	default_threshold: number;
+	recommended_threshold?: number | null;
+	hyperparameters?: Record<string, unknown> | null;
+	preprocessing_config?: TrainingPreprocessingConfig | null;
+	selected_features?: string[] | null;
+	custom_metrics?: TrainingCustomMetrics | null;
+}
+
+export interface CompareTrainingRunsResponse {
+	same_dataset_artifact: boolean;
+	dataset_artifacts_summary: Record<string, ComparableArtifactSummary>;
+	runs: ComparableTrainingRunItem[];
 }

@@ -3,6 +3,8 @@ import type { ApiResponse, CursorPage } from '@/types';
 import type {
 	ActivateModelVersionRequest,
 	ArtifactColumnsResponse,
+	CompareTrainingRunsRequest,
+	CompareTrainingRunsResponse,
 	ComputeTargetsResponse,
 	ModelLineageGraph,
 	ModelPluginManifest,
@@ -220,6 +222,15 @@ export const trainingApi = {
 		return apiClient.get<ArtifactColumnsResponse>(
 			`/v1/training/artifacts/${artifactId}/columns`,
 			{ project_id: projectId }
+		);
+	},
+
+	compareTrainingRuns: async (
+		payload: CompareTrainingRunsRequest
+	): Promise<ApiResponse<CompareTrainingRunsResponse>> => {
+		return apiClient.post<CompareTrainingRunsResponse>(
+			'/v1/training/runs/compare',
+			payload
 		);
 	},
 };
