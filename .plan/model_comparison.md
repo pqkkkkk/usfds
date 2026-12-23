@@ -1,7 +1,7 @@
 # Plan: Multi-Run Model Comparison & Thesis Export
 
 > **Task ID:** `model_comparison` · **Issues:** ISS-078 · **Spec:** `docs/features/detection/training/suc-spec.md`
-> **Conflict verdict:** NEEDS-SEQUENCING (Đợt 2 — chạy ngay sau khi `training_config_and_preprocessing` merge) · **Status:** Approved (26-12-18)
+> **Conflict verdict:** NEEDS-SEQUENCING (Đợt 2 — chạy ngay sau khi `training_config_and_preprocessing` merge) · **Status:** Done (26-12-23)
 
 ## 1. Context (facts)
 - `TrainingRunDetailView.tsx` (`usfds-web/src/components/modules/model/TrainingRunDetailView.tsx:28-200`) và `ModelHubView.tsx` (`usfds-web/src/components/modules/model/ModelHubView.tsx:40-200`) hiện chỉ xem được kết quả đánh giá của từng `TrainingRun` riêng lẻ, không có màn hình hay API đối chiếu nhiều run cùng lúc.

@@ -1,7 +1,7 @@
 # Plan: Pluggable Multi-Model & Multi-Rule Detection Decision Engine (TASK-107)
 
 > **Task ID:** `detection_decision_engine` · **Issues:** ISS-079 · **Spec:** `docs/features/detection/inference/suc-spec.md` · [Notion TASK-107](https://app.notion.com/p/40db99c6a9508026a2e9f0b74659b212)
-> **Conflict verdict:** PARALLEL-SAFE (Đợt 1 song song với `training_config_and_preprocessing`) · **Status:** Approved (26-12-18)
+> **Conflict verdict:** PARALLEL-SAFE (Đợt 1 song song với `training_config_and_preprocessing`) · **Status:** Done (26-12-23)
 
 ## 1. Context (facts)
 - `BatchInferenceExecutor._evaluate_hybrid_decisions` (`usfds-core/src/usfds_core/services/inference/executor.py:433-639`) và `BatchInferencePayload` (`usfds-core/src/usfds_core/domain/schemas/inference_payload.py:19-42`) chỉ hỗ trợ tối đa 1 `ModelVersion` (`model_version_id`) và đóng cứng logic `BR-DT-07` (`Rule REJECT > Rule REVIEW hoặc model_score >= threshold > ALLOW` tại dòng `545-556`).

@@ -1,7 +1,7 @@
 # Plan: Training Config, Per-Run Preprocessing & Hyperparameters
 
 > **Task ID:** `training_config_and_preprocessing` · **Issues:** ISS-077 · **Spec:** `docs/features/detection/training/suc-spec.md`
-> **Conflict verdict:** PARALLEL-SAFE (Đợt 1 song song với `detection_decision_engine`) · **Status:** Approved (26-12-18)
+> **Conflict verdict:** PARALLEL-SAFE (Đợt 1 song song với `detection_decision_engine`) · **Status:** Done (26-12-18)
 
 ## 1. Context (facts)
 - `BuiltinModelTrainer._fit_and_transform_features` (`usfds-core/src/usfds_core/services/training/models/builtin_trainer.py:192-265`) và `TabularEncoder` (`usfds-core/src/usfds_core/services/training/models/deep/frame_features.py:135-192`) đang đóng cứng `SimpleImputer(median) + StandardScaler + OneHotEncoder(max_categories=32)`, bỏ qua 5 nhóm kỹ thuật tiền xử lý vốn đã có sẵn trong `PreprocessingPipelineBuilder` (`usfds-core/src/usfds_core/services/preprocessing/pipeline_builder.py:38-163`).
