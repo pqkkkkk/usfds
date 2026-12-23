@@ -31,6 +31,14 @@ export interface ChartThemeTokens {
 	graphEdgeNormal: string;
 	graphLabelText: string;
 	graphLabelBg: string;
+	series: readonly string[];
+	primary: string;
+	success: string;
+	warning: string;
+	danger: string;
+	purple: string;
+	cyan: string;
+	muted: string;
 }
 
 const DARK_CHART_TOKENS: ChartThemeTokens = {
@@ -59,6 +67,14 @@ const DARK_CHART_TOKENS: ChartThemeTokens = {
 	graphEdgeNormal: '#475569',
 	graphLabelText: '#F1F5F9',
 	graphLabelBg: '#020617',
+	series: ['#38BDF8', '#10B981', '#F59E0B', '#F43F5E', '#A78BFA', '#94A3B8'],
+	primary: '#3B82F6',
+	success: '#10B981',
+	warning: '#F59E0B',
+	danger: '#F43F5E',
+	purple: '#8B5CF6',
+	cyan: '#06B6D4',
+	muted: '#94A3B8',
 };
 
 const LIGHT_CHART_TOKENS: ChartThemeTokens = {
@@ -87,6 +103,14 @@ const LIGHT_CHART_TOKENS: ChartThemeTokens = {
 	graphEdgeNormal: '#94A3B8',
 	graphLabelText: '#0F172A',
 	graphLabelBg: '#FFFFFF',
+	series: ['#0284C7', '#059669', '#D97706', '#E11D48', '#7C3AED', '#475569'],
+	primary: '#2563EB',
+	success: '#059669',
+	warning: '#D97706',
+	danger: '#E11D48',
+	purple: '#7C3AED',
+	cyan: '#0891B2',
+	muted: '#64748B',
 };
 
 export function resolveStoredTheme(raw: string | null | undefined): ThemeMode {

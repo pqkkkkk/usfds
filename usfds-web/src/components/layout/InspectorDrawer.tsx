@@ -59,8 +59,9 @@ export const InspectorDrawer = ({
       <div 
         ref={drawerRef}
         role="dialog"
+        aria-modal="true"
         aria-label={title}
-        className={`h-full ${widthClasses[width]} bg-dark-900 border-l border-dark-700/80 flex flex-col justify-between shadow-2xl animate-in slide-in-from-right duration-200 z-50`}
+        className={`h-full max-w-full ${widthClasses[width]} bg-dark-900 border-l border-dark-700/80 flex flex-col justify-between shadow-2xl animate-slide-in-right z-50`}
       >
         {/* Drawer Header */}
         <div className="border-b border-dark-700/80 px-5 py-3.5 bg-dark-850 shrink-0">
@@ -77,24 +78,28 @@ export const InspectorDrawer = ({
             </div>
 
             <button
+              type="button"
               onClick={onClose}
               className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-dark-800 rounded-md transition focus-ring"
               aria-label="Đóng bảng chi tiết"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
           {/* Navigation Tabs if provided */}
           {tabs && tabs.length > 0 && (
-            <div className="flex items-center gap-1 mt-3 border-b border-dark-700/60 -mb-3.5 pt-1">
+            <div role="tablist" className="flex items-center gap-1 mt-3 border-b border-dark-700/60 -mb-3.5 pt-1 overflow-x-auto">
               {tabs.map((tab) => {
                 const isActive = activeTab === tab.id;
                 return (
                   <button
                     key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
                     onClick={() => onSelectTab && onSelectTab(tab.id)}
-                    className={`px-3 py-1.5 text-xs font-medium border-b-2 transition ${
+                    className={`px-3 py-1.5 text-xs font-medium border-b-2 transition focus-ring whitespace-nowrap ${
                       isActive
                         ? 'border-brand-500 text-brand-400 font-semibold'
                         : 'border-transparent text-slate-400 hover:text-slate-200'

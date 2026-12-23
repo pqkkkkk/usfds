@@ -113,28 +113,28 @@ export function CaseQueueView({
 			value: formatNumber(kpisQuery.data?.open, 0),
 			subtext: 'Đang chờ chuyên viên phân loại',
 			icon: <Briefcase size={18} aria-hidden="true" />,
-			iconClassName: 'text-sky-400 bg-sky-500/12',
+			iconClassName: 'text-sky-400 bg-sky-500/15',
 		},
 		{
 			label: 'Nghiêm trọng chưa xử lý',
 			value: formatNumber(kpisQuery.data?.critical, 0),
 			subtext: 'Cần điều tra ngay',
 			icon: <AlertTriangle size={18} aria-hidden="true" />,
-			iconClassName: 'text-rose-400 bg-rose-500/12',
+			iconClassName: 'text-rose-400 bg-rose-500/15',
 		},
 		{
 			label: 'Đang xử lý',
 			value: formatNumber(kpisQuery.data?.in_progress, 0),
 			subtext: `Chờ khách hàng: ${formatNumber(kpisQuery.data?.pending_customer, 0)}`,
 			icon: <ClipboardCheck size={18} aria-hidden="true" />,
-			iconClassName: 'text-amber-400 bg-amber-500/12',
+			iconClassName: 'text-amber-400 bg-amber-500/15',
 		},
 		{
 			label: 'Tỷ lệ gian lận đã xác nhận',
 			value: formatPercent(kpisQuery.data?.confirmed_fraud_ratio),
 			subtext: `Tổng đã xử lý: ${formatNumber(kpisQuery.data?.resolved, 0)} hồ sơ`,
 			icon: <CheckCircle2 size={18} aria-hidden="true" />,
-			iconClassName: 'text-emerald-400 bg-emerald-500/12',
+			iconClassName: 'text-emerald-400 bg-emerald-500/15',
 		},
 	];
 
@@ -172,7 +172,13 @@ export function CaseQueueView({
 							<option value="">Tất cả trạng thái</option>
 							{CASE_STATUSES.map((status) => (
 								<option key={status} value={status}>
-									{status}
+									{{
+										OPEN: 'Mới mở',
+										IN_PROGRESS: 'Đang xử lý',
+										PENDING_CUSTOMER: 'Chờ khách hàng',
+										RESOLVED_FRAUD: 'Xác nhận gian lận',
+										RESOLVED_LEGITIMATE: 'Giao dịch hợp lệ',
+									}[status] || status}
 								</option>
 							))}
 						</select>
@@ -184,9 +190,14 @@ export function CaseQueueView({
 							onChange={(event) => handleFilterChange('priority', event.target.value)}
 						>
 							<option value="">Tất cả mức ưu tiên</option>
-							{['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((priority) => (
+							{(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((priority) => (
 								<option key={priority} value={priority}>
-									{priority}
+									{{
+										CRITICAL: 'Nghiêm trọng',
+										HIGH: 'Cao',
+										MEDIUM: 'Trung bình',
+										LOW: 'Thấp',
+									}[priority]}
 								</option>
 							))}
 						</select>
@@ -217,7 +228,7 @@ export function CaseQueueView({
 							<SlidersHorizontal size={13} aria-hidden="true" />
 							<span>Bộ lọc nâng cao</span>
 							{advancedCount > 0 && (
-								<span className="rounded-full bg-brand-600 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-white">
+								<span className="rounded-full bg-brand-600 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
 									{advancedCount}
 								</span>
 							)}

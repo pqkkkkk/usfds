@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
 	Rocket,
 	X,
@@ -40,6 +40,14 @@ const ActivateModelDialogContent: React.FC<Omit<ActivateModelModalProps, 'isOpen
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+	useEffect(() => {
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !isSubmitting) onClose();
+		};
+		window.addEventListener('keydown', handleKeyDown);
+		return () => window.removeEventListener('keydown', handleKeyDown);
+	}, [isSubmitting, onClose]);
+
 	if (!version) {
 		return null;
 	}
@@ -78,8 +86,11 @@ const ActivateModelDialogContent: React.FC<Omit<ActivateModelModalProps, 'isOpen
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="activate-model-modal-title"
+			onClick={(event) => {
+				if (event.target === event.currentTarget && !isSubmitting) onClose();
+			}}
 		>
-			<div className="w-full max-w-lg bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+			<div className="w-full max-w-lg bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-zoom-in">
 				{/* Header */}
 				<div className="flex items-start justify-between p-5 border-b border-dark-800 bg-dark-950/60">
 					<div className="flex items-center gap-3">

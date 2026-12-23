@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Code2, Database, Layers, Wrench } from 'lucide-react';
+import { Code2, Database, Layers } from 'lucide-react';
+import { PageHeader } from '../../layout/PageHeader';
 import {
 	useActorContext,
 	useDatasetDetail,
@@ -114,96 +115,95 @@ export function FeatureManagementModule() {
 	};
 
 	return (
-		<div className="flex-1 overflow-y-auto bg-dark-950 text-slate-100 p-6 space-y-5">
-			<div className="flex flex-wrap items-start justify-between gap-4 border-b border-dark-800 pb-4">
-				<div>
-					<h1 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-						<Wrench className="w-5 h-5 text-brand-400" />
-						<span>Quản lý đặc trưng</span>
-					</h1>
-					<p className="text-xs text-slate-400 mt-1">
-						Kho đặc trưng 2-Tier (DuckDB SQL + Python AST động), kiểm tra độ tương thích theo schema và gói đặc trưng theo domain.
-					</p>
-				</div>
-
-				<div className="flex flex-wrap items-center gap-2">
-					<select
-						value={selectedDatasetId}
-						onChange={(e) => {
-							setSelectedDatasetId(e.target.value);
-							setSelectedArtifactId('');
-						}}
-						aria-label="Chọn tập dữ liệu kiểm tra tương thích"
-						className="bg-dark-900 border border-dark-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-500"
-					>
-						<option value="">Schema chuẩn dự án</option>
-						{datasets.map((ds) => (
-							<option key={ds.dataset_id} value={ds.dataset_id}>
-								{ds.display_name || ds.dataset_name}
-							</option>
-						))}
-					</select>
-
-					{mappedArtifacts.length > 0 && (
+		<div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-dark-950 text-slate-100">
+			<PageHeader
+				title="Quản lý đặc trưng"
+				subtitle="Kho đặc trưng 2-Tier (DuckDB SQL + Python AST động), kiểm tra độ tương thích theo lược đồ và gói đặc trưng theo domain."
+				breadcrumbs={[{ label: 'Quản lý đặc trưng' }]}
+				actions={
+					<div className="flex flex-wrap items-center gap-2">
 						<select
-							value={effectiveArtifactId || ''}
-							onChange={(e) => setSelectedArtifactId(e.target.value)}
-							aria-label="Chọn artifact chạy Preview"
-							className="bg-dark-900 border border-dark-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-brand-500"
+							value={selectedDatasetId}
+							onChange={(e) => {
+								setSelectedDatasetId(e.target.value);
+								setSelectedArtifactId('');
+							}}
+							aria-label="Chọn tập dữ liệu kiểm tra tương thích"
+							className="bg-dark-900 border border-dark-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:border-brand-500 focus-ring"
 						>
-							{mappedArtifacts.map((art) => (
-								<option key={art.artifact_id} value={art.artifact_id}>
-									{art.pipeline_stage} • {art.artifact_id.slice(0, 8)} ({art.row_count ?? 0} dòng)
+							<option value="">Schema chuẩn dự án</option>
+							{datasets.map((ds) => (
+								<option key={ds.dataset_id} value={ds.dataset_id}>
+									{ds.display_name || ds.dataset_name}
 								</option>
 							))}
 						</select>
-					)}
-				</div>
-			</div>
 
+						{mappedArtifacts.length > 0 && (
+							<select
+								value={effectiveArtifactId || ''}
+								onChange={(e) => setSelectedArtifactId(e.target.value)}
+								aria-label="Chọn artifact chạy Preview"
+								className="bg-dark-900 border border-dark-700 rounded-lg px-3 py-1.5 text-xs font-mono text-slate-200 focus:border-brand-500 focus-ring"
+							>
+								{mappedArtifacts.map((art) => (
+									<option key={art.artifact_id} value={art.artifact_id}>
+										{art.pipeline_stage} • {art.artifact_id.slice(0, 8)} ({art.row_count ?? 0} dòng)
+									</option>
+								))}
+							</select>
+						)}
+					</div>
+				}
+			/>
+
+			<div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-5">
 			<div className="flex flex-wrap items-center justify-between gap-3">
-				<div className="inline-flex items-center gap-1 bg-dark-900 border border-dark-800 rounded-xl p-1">
+				<nav aria-label="Thẻ quản lý đặc trưng" className="inline-flex items-center gap-1 bg-dark-900 border border-dark-800 rounded-xl p-1">
 					<button
 						type="button"
+						aria-pressed={activeTab === 'catalog'}
 						onClick={() => setActiveTab('catalog')}
-						className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition ${
+						className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition focus-ring ${
 							activeTab === 'catalog'
 								? 'bg-brand-600 text-white'
 								: 'text-slate-400 hover:text-slate-200'
 						}`}
 					>
-						<Database className="w-3.5 h-3.5" />
+						<Database className="w-3.5 h-3.5" aria-hidden="true" />
 						<span>Danh mục đặc trưng</span>
 					</button>
 
 					{canCreate && (
 						<button
 							type="button"
+							aria-pressed={activeTab === 'builder'}
 							onClick={() => setActiveTab('builder')}
-							className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition ${
+							className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition focus-ring ${
 								activeTab === 'builder'
 									? 'bg-brand-600 text-white'
 									: 'text-slate-400 hover:text-slate-200'
 							}`}
 						>
-							<Code2 className="w-3.5 h-3.5" />
+							<Code2 className="w-3.5 h-3.5" aria-hidden="true" />
 							<span>Trình tạo đặc trưng</span>
 						</button>
 					)}
 
 					<button
 						type="button"
+						aria-pressed={activeTab === 'sets'}
 						onClick={() => setActiveTab('sets')}
-						className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition ${
+						className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition focus-ring ${
 							activeTab === 'sets'
 								? 'bg-brand-600 text-white'
 								: 'text-slate-400 hover:text-slate-200'
 						}`}
 					>
-						<Layers className="w-3.5 h-3.5" />
+						<Layers className="w-3.5 h-3.5" aria-hidden="true" />
 						<span>Gói đặc trưng</span>
 					</button>
-				</div>
+				</nav>
 
 				{compatibilityReport && (
 					<div className="text-xs text-slate-400 font-mono">
@@ -306,6 +306,7 @@ export function FeatureManagementModule() {
 					}}
 				/>
 			)}
+			</div>
 		</div>
 	);
 }

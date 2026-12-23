@@ -115,12 +115,12 @@ export function StatusBadge({ value }: { value: string }) {
 	const isMuted = ['LOW', 'REMOVED'].includes(value);
 
 	const styleClass = isDanger
-		? 'bg-rose-500/12 text-rose-300'
+		? 'bg-rose-500/15 text-rose-300'
 		: isSuccess
-			? 'bg-emerald-500/12 text-emerald-300'
+			? 'bg-emerald-500/15 text-emerald-300'
 			: isMuted
 				? 'bg-dark-800 text-slate-300'
-				: 'bg-amber-500/12 text-amber-300';
+				: 'bg-amber-500/15 text-amber-300';
 
 	const Icon = isDanger
 		? ShieldAlert

@@ -350,6 +350,7 @@ export function ProjectMembersSection({ projectId }: { projectId: string }) {
 					<div className="text-xs text-slate-400">Đang tải danh sách thành viên...</div>
 				) : (
 					<table className="w-full text-left text-xs">
+						<caption className="sr-only">Danh sách thành viên dự án</caption>
 						<thead className="bg-dark-950/60 text-slate-400 border-b border-dark-800">
 							<tr>
 								<th scope="col" className="py-2.5 px-3">Người dùng</th>

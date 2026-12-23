@@ -35,7 +35,7 @@ export const LineageCanvasView = ({
           selectedBorder: 'border-blue-400 ring-2 ring-blue-500/30',
           badge: 'bg-blue-500/20 text-blue-300 border-blue-500/30',
           iconBg: 'bg-blue-500/10 text-blue-400',
-          accent: '#3b82f6',
+          accent: chartTokens.primary,
           icon: Database
         };
       case 'MAPPED':
@@ -44,7 +44,7 @@ export const LineageCanvasView = ({
           selectedBorder: 'border-emerald-400 ring-2 ring-emerald-500/30',
           badge: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
           iconBg: 'bg-emerald-500/10 text-emerald-400',
-          accent: '#10b981',
+          accent: chartTokens.success,
           icon: FileSpreadsheet
         };
       case 'TRAINING_RUN':
@@ -53,7 +53,7 @@ export const LineageCanvasView = ({
           selectedBorder: 'border-amber-400 ring-2 ring-amber-500/30',
           badge: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
           iconBg: 'bg-amber-500/10 text-amber-400',
-          accent: '#f59e0b',
+          accent: chartTokens.warning,
           icon: Cpu
         };
       case 'MODEL_VERSION':
@@ -62,7 +62,7 @@ export const LineageCanvasView = ({
           selectedBorder: 'border-cyan-400 ring-2 ring-cyan-500/30',
           badge: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30',
           iconBg: 'bg-cyan-500/10 text-cyan-400',
-          accent: '#06b6d4',
+          accent: chartTokens.cyan,
           icon: Layers
         };
       case 'FEATURE_ENGINEERED':
@@ -73,7 +73,7 @@ export const LineageCanvasView = ({
           selectedBorder: 'border-purple-400 ring-2 ring-purple-500/30',
           badge: 'bg-purple-500/20 text-purple-300 border-purple-500/30',
           iconBg: 'bg-purple-500/10 text-purple-400',
-          accent: '#8b5cf6',
+          accent: chartTokens.purple,
           icon: Sparkles
         };
     }
@@ -104,7 +104,7 @@ export const LineageCanvasView = ({
             refY="4"
             orient="auto"
           >
-            <polygon points="0 1, 8 4, 0 7" fill="#3b82f6" />
+            <polygon points="0 1, 8 4, 0 7" fill={chartTokens.primary} />
           </marker>
           <marker
             id="arrowhead-emerald"
@@ -114,7 +114,7 @@ export const LineageCanvasView = ({
             refY="4"
             orient="auto"
           >
-            <polygon points="0 1, 8 4, 0 7" fill="#10b981" />
+            <polygon points="0 1, 8 4, 0 7" fill={chartTokens.success} />
           </marker>
         </defs>
 
@@ -142,7 +142,7 @@ export const LineageCanvasView = ({
                 <path
                   d={pathD}
                   fill="none"
-                  stroke="#3b82f6"
+                  stroke={chartTokens.primary}
                   strokeWidth="5"
                   opacity="0.3"
                 />
@@ -151,7 +151,7 @@ export const LineageCanvasView = ({
               <path
                 d={pathD}
                 fill="none"
-                stroke={isEdgeActive ? "#3b82f6" : chartTokens.gridStroke}
+                stroke={isEdgeActive ? chartTokens.primary : chartTokens.gridStroke}
                 strokeWidth={isEdgeActive ? "2.5" : "1.8"}
                 strokeDasharray={isEdgeActive ? "none" : "none"}
                 markerEnd="url(#arrowhead-emerald)"

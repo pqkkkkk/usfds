@@ -392,12 +392,13 @@ export const ComplianceReportCenterTab: React.FC<ComplianceReportCenterTabProps>
 							</h3>
 							<div className="overflow-x-auto">
 								<table className="w-full text-left border-collapse text-xs font-mono">
+									<caption className="sr-only">Nhật ký kiểm toán chuỗi lưu giữ bất biến</caption>
 									<thead>
 										<tr className="border-b border-dark-800 text-[11px] text-slate-400">
-											<th className="py-1.5 px-2">Thời gian (UTC)</th>
-											<th className="py-1.5 px-2">Tác nhân</th>
-											<th className="py-1.5 px-2">Hành động</th>
-											<th className="py-1.5 px-2">Ghi chú / chi tiết</th>
+											<th scope="col" className="py-1.5 px-2">Thời gian (UTC)</th>
+											<th scope="col" className="py-1.5 px-2">Tác nhân</th>
+											<th scope="col" className="py-1.5 px-2">Hành động</th>
+											<th scope="col" className="py-1.5 px-2">Ghi chú / chi tiết</th>
 										</tr>
 									</thead>
 									<tbody className="divide-y divide-dark-800/60">

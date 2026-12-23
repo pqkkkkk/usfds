@@ -54,7 +54,7 @@
 	--tw-dark-900: 11 17 32;
 	--tw-dark-850: 15 23 42;
 	--tw-dark-800: 23 32 48;
-	--tw-dark-750: 23 32 48;
+	--tw-dark-750: 27 37 54;
 	--tw-dark-700: 30 41 59;
 	--tw-dark-600: 51 65 85;
 	--tw-dark-500: 100 116 139;
@@ -148,7 +148,7 @@ html[data-theme="light"] {
 	--tw-dark-900: 255 255 255;
 	--tw-dark-850: 241 245 249;
 	--tw-dark-800: 238 242 247;
-	--tw-dark-750: 203 213 225;
+	--tw-dark-750: 231 236 243;
 	--tw-dark-700: 226 232 240;
 	--tw-dark-600: 148 163 184;
 	--tw-dark-500: 100 116 139;
@@ -252,6 +252,33 @@ html[data-theme="light"] {
 }
 .focus-ring:focus-visible {
 	box-shadow: 0 0 0 2px var(--color-background), 0 0 0 4px var(--color-primary);
+}
+
+@keyframes usfds-fade-in {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+
+@keyframes usfds-zoom-in {
+	from { opacity: 0; transform: scale(0.96); }
+	to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes usfds-slide-in-right {
+	from { transform: translateX(100%); }
+	to { transform: translateX(0); }
+}
+
+.animate-fade-in {
+	animation: usfds-fade-in 150ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.animate-zoom-in {
+	animation: usfds-zoom-in 150ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.animate-slide-in-right {
+	animation: usfds-slide-in-right 200ms cubic-bezier(0.4, 0, 0.2, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

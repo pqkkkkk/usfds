@@ -228,9 +228,36 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 				</div>
 
 				<div className="w-full h-3.5 bg-dark-950 border border-dark-800 rounded-full overflow-hidden flex">
-					<div className="bg-cyan-500 h-full transition-all duration-300" style={{ width: `${aiPct}%` }} title={`Chỉ AI bắt: ${aiPct.toFixed(1)}%`} />
-					<div className="bg-purple-500 h-full transition-all duration-300" style={{ width: `${overlapPct}%` }} title={`Đồng thuận: ${overlapPct.toFixed(1)}%`} />
-					<div className="bg-amber-500 h-full transition-all duration-300" style={{ width: `${rulePct}%` }} title={`Chỉ luật bắt: ${rulePct.toFixed(1)}%`} />
+					<div
+						role="progressbar"
+						aria-valuenow={Math.round(aiPct)}
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-label="Chỉ AI bắt"
+						className="bg-cyan-500 h-full transition-all duration-300"
+						style={{ width: `${aiPct}%` }}
+						title={`Chỉ AI bắt: ${aiPct.toFixed(1)}%`}
+					/>
+					<div
+						role="progressbar"
+						aria-valuenow={Math.round(overlapPct)}
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-label="Đồng thuận AI và luật"
+						className="bg-purple-500 h-full transition-all duration-300"
+						style={{ width: `${overlapPct}%` }}
+						title={`Đồng thuận: ${overlapPct.toFixed(1)}%`}
+					/>
+					<div
+						role="progressbar"
+						aria-valuenow={Math.round(rulePct)}
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-label="Chỉ luật bắt"
+						className="bg-amber-500 h-full transition-all duration-300"
+						style={{ width: `${rulePct}%` }}
+						title={`Chỉ luật bắt: ${rulePct.toFixed(1)}%`}
+					/>
 				</div>
 
 				<div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -396,13 +423,14 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 						</div>
 						<div className="overflow-x-auto">
 							<table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+								<caption className="sr-only">Top giao dịch gian lận lọt lưới toàn hệ thống</caption>
 								<thead>
 									<tr className="border-b border-dark-800 text-[10px] text-slate-400 uppercase">
-										<th className="py-1 px-2">Event ID</th>
-										<th className="py-1 px-2">User</th>
-										<th className="py-1 px-2 text-right">Số tiền</th>
-										<th className="py-1 px-2 text-right">AI Score</th>
-										<th className="py-1 px-2">Thời gian</th>
+										<th scope="col" className="py-1 px-2">Event ID</th>
+										<th scope="col" className="py-1 px-2">User</th>
+										<th scope="col" className="py-1 px-2 text-right">Số tiền</th>
+										<th scope="col" className="py-1 px-2 text-right">AI Score</th>
+										<th scope="col" className="py-1 px-2">Thời gian</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-dark-800/60">
@@ -428,17 +456,18 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 				) : (
 					<div className="overflow-x-auto">
 						<table className="w-full text-left border-collapse">
+							<caption className="sr-only">Bảng xếp hạng hiệu quả các luật nghiệp vụ</caption>
 							<thead>
 								<tr className="border-b border-dark-800 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-									<th className="py-2.5 px-3">Luật</th>
-									<th className="py-2.5 px-3">Hành động</th>
-									<th className="py-2.5 px-3 text-right">Số lần nổ</th>
-									<th className="py-2.5 px-3 text-right">TP / FP</th>
-									<th className="py-2.5 px-3 text-right">Precision</th>
-									<th className="py-2.5 px-3">Tỷ lệ báo giả (FAR)</th>
-									<th className="py-2.5 px-3 text-right">Bắt độc nhất</th>
-									<th className="py-2.5 px-3 text-right">Ngăn chặn ($)</th>
-									<th className="py-2.5 px-3 text-center">Đánh giá</th>
+									<th scope="col" className="py-2.5 px-3">Luật</th>
+									<th scope="col" className="py-2.5 px-3">Hành động</th>
+									<th scope="col" className="py-2.5 px-3 text-right">Số lần nổ</th>
+									<th scope="col" className="py-2.5 px-3 text-right">TP / FP</th>
+									<th scope="col" className="py-2.5 px-3 text-right">Precision</th>
+									<th scope="col" className="py-2.5 px-3">Tỷ lệ báo giả (FAR)</th>
+									<th scope="col" className="py-2.5 px-3 text-right">Bắt độc nhất</th>
+									<th scope="col" className="py-2.5 px-3 text-right">Ngăn chặn ($)</th>
+									<th scope="col" className="py-2.5 px-3 text-center">Đánh giá</th>
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-dark-800/60 text-xs">
@@ -491,7 +520,14 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 												</td>
 												<td className="py-2.5 px-3 w-44">
 													<div className="flex items-center gap-2">
-														<div className="flex-1 h-2 bg-dark-950 rounded-full overflow-hidden">
+														<div
+															role="progressbar"
+															aria-valuenow={Math.round(Math.min(farPct, 100))}
+															aria-valuemin={0}
+															aria-valuemax={100}
+															aria-label={`Tỷ lệ báo giả ${row.rule_code}`}
+															className="flex-1 h-2 bg-dark-950 rounded-full overflow-hidden"
+														>
 															<div
 																className={`h-full rounded-full ${farPct >= 70 ? 'bg-rose-500' : 'bg-amber-400'}`}
 																style={{ width: `${Math.min(farPct, 100)}%` }}
@@ -616,8 +652,8 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 								/>
 								<Legend wrapperStyle={{ fontSize: '11px' }} />
 								<Bar yAxisId="right" dataKey="total_count" name="Số lượng mẫu" fill={chartTokens.inactiveBar} opacity={0.35} radius={[3, 3, 0, 0]} />
-								<Line yAxisId="left" type="monotone" dataKey="ideal_pct" name="Lý tưởng (y = x)" stroke="#94A3B8" strokeDasharray="4 4" dot={false} />
-								<Line yAxisId="left" type="monotone" dataKey="observed_pct" name="Tỷ lệ gian lận thực nghiệm (%)" stroke="#10B981" strokeWidth={2} dot={{ r: 3 }} />
+								<Line yAxisId="left" type="monotone" dataKey="ideal_pct" name="Lý tưởng (y = x)" stroke={chartTokens.muted} strokeDasharray="4 4" dot={false} />
+								<Line yAxisId="left" type="monotone" dataKey="observed_pct" name="Tỷ lệ gian lận thực nghiệm (%)" stroke={chartTokens.success} strokeWidth={2} dot={{ r: 3 }} />
 							</ComposedChart>
 						</ResponsiveContainer>
 					</div>
@@ -662,8 +698,8 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 									}}
 								/>
 								<Legend wrapperStyle={{ fontSize: '11px' }} />
-								<Line type="monotone" dataKey="gain_amount_100" name="% Giá trị gian lận ($)" stroke="#10B981" strokeWidth={2} dot={{ r: 3 }} />
-								<Line type="monotone" dataKey="gain_count_100" name="% Số ca gian lận" stroke="#38BDF8" strokeWidth={2} dot={{ r: 3 }} />
+								<Line type="monotone" dataKey="gain_amount_100" name="% Giá trị gian lận ($)" stroke={chartTokens.success} strokeWidth={2} dot={{ r: 3 }} />
+								<Line type="monotone" dataKey="gain_count_100" name="% Số ca gian lận" stroke={chartTokens.series[0]} strokeWidth={2} dot={{ r: 3 }} />
 							</LineChart>
 						</ResponsiveContainer>
 					</div>
@@ -858,14 +894,15 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 					) : (
 						<div className="overflow-x-auto">
 							<table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+								<caption className="sr-only">So sánh hiệu quả các phiên bản mô hình</caption>
 								<thead>
 									<tr className="border-b border-dark-800 text-[10px] text-slate-400 uppercase">
-										<th className="py-2 px-2.5">Phiên bản mô hình</th>
-										<th className="py-2 px-2.5 text-right">Tổng GD</th>
-										<th className="py-2 px-2.5 text-right">Precision</th>
-										<th className="py-2 px-2.5 text-right">VDR</th>
-										<th className="py-2 px-2.5 text-right">KS</th>
-										<th className="py-2 px-2.5 text-right">Brier</th>
+										<th scope="col" className="py-2 px-2.5">Phiên bản mô hình</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Tổng GD</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Precision</th>
+										<th scope="col" className="py-2 px-2.5 text-right">VDR</th>
+										<th scope="col" className="py-2 px-2.5 text-right">KS</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Brier</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-dark-800/60">
@@ -922,8 +959,8 @@ export const EffectivenessTab: React.FC<EffectivenessTabProps> = ({ data, isLoad
 										}}
 									/>
 									<Legend wrapperStyle={{ fontSize: '11px' }} />
-									<Bar dataKey="baseline_100" name="Giai đoạn chuẩn (%)" fill="#64748B" radius={[3, 3, 0, 0]} />
-									<Bar dataKey="current_100" name="Giai đoạn hiện tại (%)" fill="#F59E0B" radius={[3, 3, 0, 0]} />
+									<Bar dataKey="baseline_100" name="Giai đoạn chuẩn (%)" fill={chartTokens.muted} radius={[3, 3, 0, 0]} />
+									<Bar dataKey="current_100" name="Giai đoạn hiện tại (%)" fill={chartTokens.warning} radius={[3, 3, 0, 0]} />
 								</ComposedChart>
 							</ResponsiveContainer>
 						</div>

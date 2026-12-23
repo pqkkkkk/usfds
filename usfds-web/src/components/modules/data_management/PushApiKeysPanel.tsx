@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertTriangle, Check, Copy, KeyRound, Plus, ShieldOff } from 'lucide-react';
 import { Badge } from '@/components/common/Badge';
@@ -32,6 +32,18 @@ export function PushApiKeysPanel({ projectId, canManage, canCreate = canManage }
 	const [allowDetection, setAllowDetection] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
+
+	useEffect(() => {
+		if (!keys.createdKey) return;
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') {
+				keys.dismissCreatedKey();
+				setCopied(false);
+			}
+		};
+		window.addEventListener('keydown', handleKeyDown);
+		return () => window.removeEventListener('keydown', handleKeyDown);
+	}, [keys.createdKey, keys.dismissCreatedKey]);
 
 	if (!canManage) {
 		return (

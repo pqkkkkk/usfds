@@ -17,6 +17,9 @@ import {
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
+import { Spinner } from '../../common/Spinner';
+import { EmptyState } from '../../common/EmptyState';
+import { Button } from '../../common/Button';
 import type { RuleResponse, RuleStatus } from '../../../types/rule';
 import { useProject } from '../../../hooks/useProjects';
 import { useRuleCatalog } from '../../../hooks/useRuleCatalog';
@@ -220,51 +223,51 @@ export const RuleCatalogView: React.FC = () => {
 							<button
 								type="button"
 								onClick={() => setStatusFilter('ALL')}
-								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer focus-ring ${
 									statusFilter === 'ALL'
 										? 'bg-brand-600 text-white shadow-sm'
 										: 'text-slate-400 hover:text-slate-200'
 								}`}
 							>
-								ALL ({rules.length})
+								Tất cả ({rules.length})
 							</button>
 							<button
 								type="button"
 								onClick={() => setStatusFilter('ACTIVE')}
-								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer focus-ring ${
 									statusFilter === 'ACTIVE'
 										? 'bg-emerald-600 text-white shadow-sm'
 										: 'text-slate-400 hover:text-slate-200'
 								}`}
 							>
-								ACTIVE ({activeCount})
+								Đang hoạt động ({activeCount})
 							</button>
 							<button
 								type="button"
 								onClick={() => setStatusFilter('DRAFT')}
-								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer focus-ring ${
 									statusFilter === 'DRAFT'
 										? 'bg-dark-700 text-slate-100 shadow-sm'
 										: 'text-slate-400 hover:text-slate-200'
 								}`}
 							>
-								DRAFT ({draftCount})
+								Bản nháp ({draftCount})
 							</button>
 							<button
 								type="button"
 								onClick={() => setStatusFilter('INACTIVE')}
-								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer focus-ring ${
 									statusFilter === 'INACTIVE'
-										? 'bg-red-800 text-white shadow-sm'
+										? 'bg-rose-600 text-white shadow-sm'
 										: 'text-slate-400 hover:text-slate-200'
 								}`}
 							>
-								INACTIVE ({inactiveCount})
+								Tạm tắt ({inactiveCount})
 							</button>
 							<button
 								type="button"
 								onClick={() => setStatusFilter('ARCHIVED')}
-								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer ${
+								className={`px-3 py-1 text-xs rounded-md font-medium transition-colors cursor-pointer focus-ring ${
 									statusFilter === 'ARCHIVED'
 										? 'bg-amber-600 text-white shadow-sm'
 										: 'text-slate-400 hover:text-slate-200'
@@ -278,36 +281,58 @@ export const RuleCatalogView: React.FC = () => {
 
 				{/* Rules Table */}
 				<div className="bg-dark-900 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
-					<div className="overflow-x-auto">
-						<table className="w-full text-left text-xs">
-							<thead className="bg-dark-950/80 text-[11px] font-mono uppercase tracking-wider text-slate-400 border-b border-slate-800">
-								<tr>
-									<th className="py-3 px-4">Rule Code &amp; Title</th>
-									<th className="py-3 px-4">Action</th>
-									<th className="py-3 px-4">Chủ sở hữu</th>
-									<th className="py-3 px-4">Updated At</th>
-									<th className="py-3 px-4">Version</th>
-									<th className="py-3 px-4 text-center">Status</th>
-									<th className="py-3 px-4 text-right">Thao tác</th>
-								</tr>
-							</thead>
-							<tbody className="divide-y divide-slate-800/60 text-slate-300">
-								{loading ? (
+					{loading ? (
+						<div className="py-12">
+							<Spinner label="Đang tải danh sách luật nghiệp vụ..." />
+						</div>
+					) : filteredRules.length === 0 ? (
+						<EmptyState
+							title={
+								rules.length === 0
+									? 'Chưa có luật nghiệp vụ nào'
+									: 'Không tìm thấy luật phù hợp'
+							}
+							description={
+								rules.length === 0
+									? 'Khởi tạo luật nghiệp vụ đầu tiên để kết hợp cùng mô hình AI khi phát hiện gian lận.'
+									: 'Thử thay đổi từ khóa tìm kiếm hoặc bộ lọc trạng thái.'
+							}
+							action={
+								rules.length === 0 && canCreateRule ? (
+									<Button onClick={() => navigate('/rules/new')}>
+										<Plus className="w-4 h-4" aria-hidden="true" />
+										<span>Luật nghiệp vụ mới</span>
+									</Button>
+								) : rules.length > 0 ? (
+									<Button
+										variant="secondary"
+										onClick={() => {
+											setSearchTerm('');
+											setStatusFilter('ALL');
+										}}
+									>
+										Đặt lại bộ lọc
+									</Button>
+								) : undefined
+							}
+						/>
+					) : (
+						<div className="overflow-x-auto">
+							<table className="w-full text-left text-xs">
+								<caption className="sr-only">Danh sách luật nghiệp vụ</caption>
+								<thead className="bg-dark-950/80 text-[11px] font-mono uppercase tracking-wider text-slate-400 border-b border-slate-800">
 									<tr>
-										<td colSpan={7} className="py-12 text-center text-slate-500 font-mono">
-											Đang nạp danh sách rules từ project...
-										</td>
+										<th scope="col" className="py-3 px-4">Mã &amp; Tên luật</th>
+										<th scope="col" className="py-3 px-4">Hành động</th>
+										<th scope="col" className="py-3 px-4">Chủ sở hữu</th>
+										<th scope="col" className="py-3 px-4">Cập nhật lúc</th>
+										<th scope="col" className="py-3 px-4">Phiên bản</th>
+										<th scope="col" className="py-3 px-4 text-center">Trạng thái</th>
+										<th scope="col" className="py-3 px-4 text-right">Thao tác</th>
 									</tr>
-								) : filteredRules.length === 0 ? (
-									<tr>
-										<td colSpan={7} className="py-12 text-center text-slate-500 font-mono">
-											{rules.length === 0
-												? 'Chưa có quy tắc nghiệp vụ nào trong dự án này. Nhấn "+ Luật nghiệp vụ mới" để khởi tạo.'
-												: 'Không tìm thấy rule nào phù hợp với bộ lọc.'}
-										</td>
-									</tr>
-								) : (
-									filteredRules.map((rule) => {
+								</thead>
+								<tbody className="divide-y divide-slate-800/60 text-slate-300">
+									{filteredRules.map((rule) => {
 										const action = rule.current_version?.action || 'REVIEW';
 										const versionNum = rule.current_version?.version_number || 1;
 										const canDryRunRule = canAccessRecord('dryRunRule', rule.user_id);
@@ -471,11 +496,11 @@ export const RuleCatalogView: React.FC = () => {
 												</td>
 											</tr>
 										);
-									})
-								)}
-							</tbody>
-						</table>
-					</div>
+									})}
+								</tbody>
+							</table>
+						</div>
+					)}
 					{nextCursor && (
 						<div className="p-3 border-t border-slate-800 flex justify-center bg-dark-950/40">
 							<button

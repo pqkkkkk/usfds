@@ -13,11 +13,13 @@ import { useProject } from '@/hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
 import type { DataMappingConfig, FeatureEngineeringConfig } from '../../../types/dataset';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ShieldCheck,
   Sparkles,
-  Loader2
+  Loader2,
+  X,
 } from 'lucide-react';
 
 export const DataPipelineWorkspace = () => {
@@ -49,6 +51,8 @@ export const DataPipelineWorkspace = () => {
     backButtonText,
     handleStepSelect,
     handleBack,
+    stepNotice,
+    dismissStepNotice,
     saveSchemaMapping,
     isSavingMapping,
     mappingError,
@@ -265,6 +269,26 @@ export const DataPipelineWorkspace = () => {
         branchName={isNewMappingBranch ? 'new-schema-branch' : (activeMappedArtifact ? `branch-${activeMappedArtifact.artifact_id.slice(-6)}` : 'main')}
         forkedFromArtifactId={activeMappedArtifact?.artifact_id || sourceRawArtifact?.artifact_id}
       />
+
+      {stepNotice && (
+        <div
+          role="status"
+          className="mx-6 mt-3 px-4 py-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+            <span>{stepNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissStepNotice}
+            aria-label="Đóng thông báo"
+            className="p-1 rounded-lg text-amber-300 hover:text-amber-200 hover:bg-amber-500/20 transition focus-ring shrink-0"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {datasetDetail?.dataset && currentProjectId && datasetDetail.dataset.dataset_purpose === 'INFERENCE' && (
         <FeedbackReadinessBanner
