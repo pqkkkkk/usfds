@@ -1,36 +1,36 @@
 # Module 4 — Detection Inference & Rule Engine
-<!-- [26-11-27] Created. [26-11-28] English rewrite. [26-11-29] Rule archive lifecycle (ISS-065). [26-12-03] Fixed /api/v1/ path, removed Resolved line, deduplicated BR-DT-07/C3/state-machines to 02, noted prediction_results pandas allowlist status. [26-12-06] Documented auto-registration of uploaded inference files into Dataset(INFERENCE, PENDING_LABELS) for label feedback loop. -->
+<!-- [26-11-27] Created. [26-11-28] English rewrite. [26-11-29] Rule archive lifecycle (ISS-065). [26-12-03] Fixed /api/v1/ path, removed Resolved line, deduplicated BR-DT-07/C3/state-machines to 02, noted prediction_results pandas allowlist status. [26-12-06] Documented auto-registration of uploaded inference files into Dataset(INFERENCE, PENDING_LABELS) for label feedback loop. [26-12-23] ISS-079: Pluggable 3-layer Detection Decision Engine (M1..M5, H1..H4, RuleVersion.risk_weight, EntityBlacklist snapshot, Project default decision policy). -->
 
 ## 1. Responsibility & boundary
 - **Does:**
-  - Manages JsonLogic business rules (`Rule` + immutable `RuleVersion`) and backtests them (`RuleExecutor.backtest_dataframe` via BullMQ `rule_backtest`).
-  - Orchestrates hybrid fraud detection (`InferenceService.start_detection_job` + `BatchInferenceExecutor`): optional `APPROVED` `ModelVersion` + snapshot of `ACTIVE` `RuleVersion`s, decided by `BR-DT-07` (see [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#2-flow-b--inference--investigation--insight)). When scoring an uploaded `input_file_path` (CSV/Parquet), automatically registers a `Dataset(purpose=INFERENCE, training_readiness=PENDING_LABELS)` + `RAW` `DatasetArtifact` (`detection_jobs.target_artifact_id`) to anchor the closed-loop label feedback pipeline. <!-- [26-12-06] -->
+  - Manages JsonLogic business rules (`Rule` + immutable `RuleVersion` with `risk_weight` 0–100) and backtests them (`RuleExecutor.backtest_dataframe` via BullMQ `rule_backtest`). <!-- [26-12-23] -->
+  - Orchestrates hybrid fraud detection (`InferenceService.start_detection_job` + `BatchInferenceExecutor` + pure `DecisionEngine` (`0 pandas`, `0 DB`) in `services/inference/decision_engine/`): $M \ge 0$ `APPROVED` `ModelVersion`s aggregated via `M1..M5`, snapshot of `ACTIVE` `RuleVersion`s, and `ACTIVE` `EntityBlacklist` snapshot (`INV-010` canonical lookup), combined via `H1..H4` (`BR-DT-07`). Supports Project-level default policy (`GET/PUT /api/v1/projects/{id}/decision-policy`, inherited by jobs and `auto_detect`, `P-01`). When scoring an uploaded `input_file_path` (CSV/Parquet), automatically registers a `Dataset(purpose=INFERENCE, training_readiness=PENDING_LABELS)` + `RAW` `DatasetArtifact` (`detection_jobs.target_artifact_id`) to anchor the closed-loop label feedback pipeline. <!-- [26-12-06] [26-12-23] -->
   - Paginates and exports prediction results with DuckDB over `predictions.parquet` (`prediction_results.py`).
   - Triggers warehouse fact write and non-blocking graph/OLAP syncs (best effort) after a job is `COMPLETED`.
-- **Does not:** manage cases; check `EntityBlacklist` during rule evaluation or batch scoring. `BatchInferenceExecutor` never touches the DB (`INV-005`).
+- **Does not:** manage cases directly during batch scoring (`BatchInferenceExecutor` and `DecisionEngine` never touch the DB, reading only point-in-time `EntityBlacklist` snapshots passed in `BatchInferencePayload`, `INV-005`). <!-- [26-12-23] -->
 
 ## 2. Data ownership
 
 | Resource | Owned | Boundary |
 |---|---|---|
-| Rule catalog | `rules`, `rule_versions` | Each `condition` / `action` edit creates a new immutable `RuleVersion`. `ACTIVE` requires locked (`BR-PM-04`) and valid (`BR-PM-05`) `project.raw_schema`. |
-| Detection jobs | `detection_jobs` | Holds `summary_metrics`, `input_path`, `output_path`, `target_artifact_id` (links back to `DatasetArtifact` / auto-registered `INFERENCE` dataset), `score_threshold`, `use_rules`. <!-- [26-12-06] --> |
+| Rule catalog | `rules`, `rule_versions` | Each `condition` / `action` / `risk_weight` edit creates a new immutable `RuleVersion`. `ACTIVE` requires locked (`BR-PM-04`) and valid (`BR-PM-05`) `project.raw_schema`. <!-- [26-12-23] --> |
+| Detection jobs | `detection_jobs` | Holds `summary_metrics`, `input_path`, `output_path`, `target_artifact_id` (links back to `DatasetArtifact` / auto-registered `INFERENCE` dataset), `score_threshold`, `use_rules`, `decision_policy` (`DecisionPolicyConfig` snapshot). <!-- [26-12-06] [26-12-23] --> |
 | Inference files | `datasets/{project_id}/inferences/inputs/{job_id}/...`, `datasets/{project_id}/inferences/{target}/{job_id}/predictions.parquet` | `predictions.parquet` feeds `ProjectWarehouse.write_job_facts` (`C5`) and `CaseService.intake`; uploaded `input_file_path` also links to `RAW` `dataset_artifacts` for label feedback sync. <!-- [26-12-06] --> |
 
 ## 3. Shared contracts
 
-- **`predictions.parquet`:** input columns + `model_score`, `fraud_probability`, `triggered_rules`, `triggered_rule_details`, `raw_attributes`, `rule_action`, `final_action`, `is_flagged`, `prediction` (hybrid decision `BR-DT-07` defined in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#2-flow-b--inference--investigation--insight)).
-- **JsonLogic evaluation payload & validation:** `BatchInferenceExecutor` exposes `mapped.*`, `enriched.*`, and `"model_score"` / `"model": {"score", "fraud_probability"}`; `RuleExecutor._build_payload` exposes `"model_score"` / `"model"` for dry-run parity. `validate_rule_condition` (`BR-PM-05`) accepts canonical mapped columns (bare and `mapped.*`/`mapped_features.*`) plus `model_score` / `model.score` / `model.fraud_probability`.
-- **Artifact dependency on module 3 (`C3` in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#3-shared-contracts-c1c5)):** for model jobs, `InferenceService` looks for `artifact_manifest.json` and companion files in the run folder first, then falls back to `TrainingRun → RunDataset → DatasetArtifact`. Single-pass FE computes `apply_domain_feature_engineers` once (`model_fe_df` + shallow copy `rule_fe_df`).
+- **`predictions.parquet`:** input columns + `model_score`, `fraud_probability`, `triggered_rules`, `triggered_rule_details` (includes `risk_weight`), `raw_attributes`, `rule_action`, `final_action`, `is_flagged`, `prediction`, plus additive Decision Engine trace columns (`model_scores_breakdown`, `rule_risk_score`, `unified_risk_score`, `watchlist_hit`, `decision_trace`) carried into `Case.decision_evidence` (`send-to-investigation`). <!-- [26-12-23] -->
+- **JsonLogic evaluation payload & validation:** `BatchInferenceExecutor` exposes `mapped.*`, `enriched.*`, and `"model_score"` / `"model": {"score", "fraud_probability", "ensemble_score", "<sanitized_model_name>": {"score", "calibrated_score"}}`; `RuleExecutor._build_payload` exposes `"model_score"` / `"model"` for dry-run parity. `validate_rule_condition` (`BR-PM-05`) accepts canonical mapped columns (bare and `mapped.*`/`mapped_features.*`) plus `model_score`, `model.score`, `model.fraud_probability`, `model.ensemble_score`, and `model.<name>.score`/`.calibrated_score`. <!-- [26-12-23] -->
+- **Artifact dependency on module 3 (`C3` in [`02-data-and-lifecycle-flows.md`](../02-data-and-lifecycle-flows.md#3-shared-contracts-c1c5)):** for multi-model jobs, `InferenceService` validates & traces every `DecisionModelEntry` (`INV-002`) and builds per-model `InferenceModelSpec` (`C3`), reusing isolated `InferenceWorkspace` per model and caching domain FE transforms when models share the same `fe_artifact_path`. Single-model/legacy jobs preserve exact `BR-DT-07` parity (`H1`). <!-- [26-12-23] -->
 
 ## 4. State machine & critical flow
 
 ```mermaid
 flowchart LR
-    RAW["Input RAW\n(validate raw_schema)"] --> PREP["Dual-schema rename\n+ fitted FE\n+ rule enriched features"]
-    PREP --> SCORE["Model scoring\n(.zip plugin / .joblib builtin)"]
-    SCORE --> RULE["JsonLogic ACTIVE rules\n(snapshot)"]
-    RULE --> DEC["Hybrid decision\n(BR-DT-07)"]
+    RAW["Input RAW\n(validate raw_schema)"] --> PREP["Per-model dual-schema\n+ cached FE & preprocessing"]
+    PREP --> SCORE["0..N Model scoring + Layer 1\n(M1..M5 Aggregation)"]
+    SCORE --> RULE["Blacklist snapshot + Layer 2\n(JsonLogic rules & risk_weight)"]
+    RULE --> DEC["Layer 3 Hybrid policy\n(H1..H4 + ALLOW gate)"]
     DEC --> OUT["predictions.parquet"]
     OUT -->|"post-completion\nbest effort"| WH["ProjectWarehouse\nwrite_job_facts()"]
 ```

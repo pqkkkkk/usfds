@@ -29,3 +29,4 @@ export * from './useAdminRbac';
 export * from './useMaintenanceStatus';
 export * from './useStorageEnginesAdmin';
 export * from './useModelComparison';
+export * from './useProjectDecisionPolicy';

@@ -13,6 +13,7 @@ class RuleVersion:
     condition: Dict[str, Any]  # JsonLogic expression
     action: RuleAction
     rule_version_id: UUID = field(default_factory=uuid4)
+    risk_weight: float = 25.0
     change_summary: Optional[str] = None
     created_by: Optional[str] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))

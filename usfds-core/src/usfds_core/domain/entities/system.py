@@ -31,6 +31,7 @@ class Project:
     archived_at: Optional[datetime] = None
     base_dataset_id: Optional[UUID] = None
     raw_schema: Optional[Dict[str, Any]] = None
+    default_decision_policy: Optional[Dict[str, Any]] = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 

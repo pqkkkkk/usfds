@@ -132,6 +132,7 @@ def ingest_request(request: CaseIntakeRequest, session: Session, storage: LocalF
 			detection_job_id=request.detection_job_id, model_version_id=request.model_version_id,
 			triggered_rules=[rule.model_dump(mode="json") for rule in transaction.triggered_rules],
 			feature_contributions=[feature.model_dump(mode="json") for feature in transaction.feature_contributions], attributes=transaction.attributes,
+			decision_evidence=transaction.decision_evidence,
 		))
 	try:
 		result = _service(session).intake(cases, actor)

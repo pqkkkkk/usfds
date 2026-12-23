@@ -849,6 +849,21 @@ class TrainingOrchestrationService:
             raise ValueError(f"Model with ID {model_id} not found.")
         return model
 
+    @staticmethod
+    def _job_references_any_version(job: Any, target_version_ids: Set[UUID]) -> bool:
+        if job.model_version_id in target_version_ids:
+            return True
+        policy = getattr(job, "decision_policy", None)
+        if isinstance(policy, dict):
+            for entry in policy.get("models") or []:
+                if isinstance(entry, dict) and entry.get("model_version_id"):
+                    try:
+                        if UUID(str(entry["model_version_id"])) in target_version_ids:
+                            return True
+                    except (ValueError, TypeError):
+                        pass
+        return False
+
     def archive_model(self, model_id: UUID) -> Model:
         """Archive a Model while blocking if active runs/jobs or APPROVED versions exist (ISS-065)."""
         model = self.get_model(model_id)
@@ -893,7 +908,7 @@ class TrainingOrchestrationService:
                 j
                 for pid in project_ids
                 for j in self.detection_job_repo.list_by_project(pid)
-                if j.model_version_id in version_ids
+                if self._job_references_any_version(j, version_ids)
                 and (j.status.value if hasattr(j.status, "value") else str(j.status))
                 in (DetectionJobStatus.PENDING.value, DetectionJobStatus.RUNNING.value)
             ]
@@ -971,7 +986,7 @@ class TrainingOrchestrationService:
             active_jobs = [
                 j
                 for j in self.detection_job_repo.list_by_project(version.project_id)
-                if j.model_version_id == version.version_id
+                if self._job_references_any_version(j, {version.version_id})
                 and (j.status.value if hasattr(j.status, "value") else str(j.status))
                 in (DetectionJobStatus.PENDING.value, DetectionJobStatus.RUNNING.value)
             ]

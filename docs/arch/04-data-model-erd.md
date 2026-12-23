@@ -1,5 +1,5 @@
 # 04 — Data Model (ERD, relations level)
-<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). [26-12-12] ISS-074: system_settings keys/category updated for storage_engine.{olap,graph} & system.maintenance. [26-12-18] ISS-077: training_runs nullable JSON columns preprocessing_config & selected_features (Alembic rev 25b0ae96afa9). -->
+<!-- [26-11-28] Created. [26-11-29] Archive columns (ISS-065). [26-11-30] graph_sync_state, olap_sync_state, custom_reports. [26-12-03] Fixed table count (30), added model_versions.run_id uniqueness, removed INV-012 tag. [26-12-06] ISS-070 ingestion tables & ISS-071 datasets feedback columns, label_feedback_jobs; consolidated system_configs into system_settings (36 tables). [26-12-12] ISS-074: system_settings keys/category updated for storage_engine.{olap,graph} & system.maintenance. [26-12-18] ISS-077: training_runs nullable JSON columns preprocessing_config & selected_features (Alembic rev 25b0ae96afa9). [26-12-23] ISS-079: Detection Decision Engine columns projects.default_decision_policy, detection_jobs.decision_policy, rule_versions.risk_weight, fraud_cases.decision_evidence (Alembic rev c7a9d4e2b801). -->
 
 Relations-level view of the OLTP schema: tables, primary / foreign keys, cardinality, and only the columns that carry a cross-module contract (`project_id`, `user_id`, `status`, versions, artifact references). Full columns and types live in the ORM (`usfds-infra/src/usfds_infra/database/tables/*.py`, `case_models.py`); schema changes go only through Alembic (`INV-006`).
 
@@ -41,6 +41,7 @@ erDiagram
         string status "ACTIVE | ARCHIVED"
         datetime archived_at "nullable"
         json raw_schema "locked by ingestion"
+        json default_decision_policy "nullable, ISS-079"
     }
     project_members {
         string project_id PK
@@ -189,6 +190,7 @@ erDiagram
         string rule_version_id PK
         string rule_id FK
         int version_number "UQ(rule_id, version_number)"
+        float risk_weight "default 25.0, ISS-079"
     }
     detection_jobs {
         string job_id PK
@@ -197,6 +199,7 @@ erDiagram
         string status "DetectionJobStatus"
         string model_version_id "soft"
         string deployment_id "legacy, holds model_version_id"
+        json decision_policy "nullable, ISS-079"
     }
 ```
 
@@ -217,6 +220,7 @@ erDiagram
         string user_id "transaction subject, NOT owner"
         string status "CaseStatus"
         int version "optimistic lock"
+        json decision_evidence "nullable, ISS-079"
     }
     entity_blacklist {
         string blacklist_id PK

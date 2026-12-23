@@ -172,6 +172,7 @@ class SqliteRuleVersionRepository(IRuleVersionRepository):
             version_number=model.version_number,
             condition=model.condition or {},
             action=action_val,
+            risk_weight=float(model.risk_weight) if model.risk_weight is not None else 25.0,
             change_summary=model.change_summary,
             created_by=model.created_by,
             created_at=model.created_at,
@@ -180,6 +181,7 @@ class SqliteRuleVersionRepository(IRuleVersionRepository):
     def save(self, version: RuleVersion) -> RuleVersion:
         model = self.session.get(RuleVersionModel, str(version.rule_version_id))
         action_str = version.action.value if hasattr(version.action, "value") else str(version.action)
+        weight_val = float(version.risk_weight if version.risk_weight is not None else 25.0)
 
         if model is None:
             model = RuleVersionModel(
@@ -188,6 +190,7 @@ class SqliteRuleVersionRepository(IRuleVersionRepository):
                 version_number=version.version_number,
                 condition=version.condition or {},
                 action=action_str,
+                risk_weight=weight_val,
                 change_summary=version.change_summary,
                 created_by=version.created_by,
                 created_at=version.created_at or datetime.now(timezone.utc),
@@ -196,6 +199,7 @@ class SqliteRuleVersionRepository(IRuleVersionRepository):
         else:
             model.condition = version.condition or {}
             model.action = action_str
+            model.risk_weight = weight_val
             model.change_summary = version.change_summary
 
         self.session.flush()

@@ -24,6 +24,7 @@ class ProjectModel(Base, TimestampMixin):
     archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     base_dataset_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     raw_schema: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    default_decision_policy: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "project_name", name="uq_user_project_name"),

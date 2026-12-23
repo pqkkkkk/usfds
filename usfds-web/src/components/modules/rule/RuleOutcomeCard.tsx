@@ -4,18 +4,22 @@ import type { RuleAction } from '../../../types/rule';
 
 interface RuleOutcomeCardProps {
   action: RuleAction;
+  riskWeight?: number;
   description: string;
   changeSummary?: string;
   onChangeAction: (action: RuleAction) => void;
+  onChangeRiskWeight?: (weight: number) => void;
   onChangeDescription: (desc: string) => void;
   onChangeChangeSummary?: (summary: string) => void;
 }
 
 export const RuleOutcomeCard: React.FC<RuleOutcomeCardProps> = ({
   action,
+  riskWeight = 25,
   description,
   changeSummary,
   onChangeAction,
+  onChangeRiskWeight,
   onChangeDescription,
   onChangeChangeSummary,
 }) => {
@@ -97,6 +101,42 @@ export const RuleOutcomeCard: React.FC<RuleOutcomeCardProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Risk Weight (0-100) */}
+        {onChangeRiskWeight && (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg bg-dark-950 border border-slate-800">
+            <div>
+              <label
+                htmlFor="rule-risk-weight-input"
+                className="block text-[11px] font-mono text-slate-300 uppercase tracking-wider"
+              >
+                Trọng số rủi ro (Risk Weight: 0 – 100)
+              </label>
+              <p className="text-[11px] text-slate-400">
+                {action === 'ALLOW'
+                  ? 'Luật ALLOW mang tính miễn trừ, không cộng điểm rủi ro.'
+                  : 'Dùng cho chính sách H2 (Unified Risk Score) và H3 (Matrix 2D).'}
+              </p>
+            </div>
+            <input
+              id="rule-risk-weight-input"
+              aria-label="Trọng số rủi ro"
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              disabled={action === 'ALLOW'}
+              value={action === 'ALLOW' ? 0 : riskWeight}
+              onChange={(e) => {
+                const parsed = parseFloat(e.target.value);
+                if (!Number.isNaN(parsed)) {
+                  onChangeRiskWeight(Math.min(100, Math.max(0, parsed)));
+                }
+              }}
+              className="w-24 bg-dark-900 border border-slate-700 text-slate-100 text-xs font-mono font-bold text-right rounded-lg px-3 py-1.5 focus:border-brand-500 focus:outline-none disabled:opacity-50"
+            />
+          </div>
+        )}
 
         {/* Description (Mô tả quy tắc) */}
         <div>

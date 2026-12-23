@@ -60,6 +60,7 @@ def _to_rule_version_response(version: RuleVersion) -> RuleVersionResponse:
         version_number=version.version_number,
         condition=version.condition,
         action=version.action,
+        risk_weight=float(version.risk_weight) if getattr(version, "risk_weight", None) is not None else 25.0,
         change_summary=version.change_summary,
         created_by=version.created_by,
         created_at=version.created_at,
@@ -117,6 +118,7 @@ def create_rule(
             description=request.description or "",
             condition=request.condition,
             action=request.action,
+            risk_weight=request.risk_weight,
             created_by=actor.username,
             user_id=actor.user_id,
             change_summary=request.change_summary,
@@ -229,6 +231,7 @@ def update_rule(
             description=request.description,
             condition=request.condition,
             action=request.action,
+            risk_weight=request.risk_weight,
             change_summary=request.change_summary,
             created_by=actor.username,
         )

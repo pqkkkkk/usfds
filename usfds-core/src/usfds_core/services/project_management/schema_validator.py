@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
+import re
 from uuid import UUID
 import pandas as pd
 
@@ -467,10 +468,11 @@ class ProjectSchemaValidator:
             str(spec["column_key"]): spec["logical_type"]
             for spec in DEFAULT_SYSTEM_COLUMN_SPECS
         }
-        model_score_vars = {"model_score", "model.score", "model.fraud_probability"}
+        model_score_vars = {"model_score", "model.score", "model.fraud_probability", "model.ensemble_score"}
+        multi_model_var_re = re.compile(r"^model\.[a-zA-Z0-9_]+\.(?:score|calibrated_score)$")
 
         for var_path, parent_op, siblings in var_usages:
-            if var_path in model_score_vars:
+            if var_path in model_score_vars or multi_model_var_re.match(var_path):
                 has_string_literal = any(isinstance(sib, str) for sib in siblings)
                 if has_string_literal and parent_op in ("in", "==", "!="):
                     errors.append(

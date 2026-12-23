@@ -17,6 +17,7 @@ class RuleVersionResponse(BaseModel):
     version_number: int
     condition: Dict[str, Any]
     action: RuleAction
+    risk_weight: float = 25.0
     change_summary: Optional[str] = None
     created_by: Optional[str] = None
     created_at: datetime
@@ -33,6 +34,7 @@ class CreateRuleRequest(BaseModel):
     description: Optional[str] = Field(default="", max_length=1000)
     condition: Dict[str, Any] = Field(..., description="JsonLogic condition tree")
     action: RuleAction = Field(default=RuleAction.REVIEW)
+    risk_weight: float = Field(default=25.0, ge=0.0, le=100.0, description="Normalized risk weight (0..100) for Decision Engine")
     status: RuleStatus = Field(default=RuleStatus.ACTIVE)
     change_summary: Optional[str] = Field(default="Initial version")
     created_by: Optional[str] = None
@@ -43,6 +45,7 @@ class UpdateRuleRequest(BaseModel):
     description: Optional[str] = None
     condition: Optional[Dict[str, Any]] = Field(default=None, description="JsonLogic condition. Triggers new RuleVersion if provided.")
     action: Optional[RuleAction] = Field(default=None, description="Action. Triggers new RuleVersion if provided.")
+    risk_weight: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Risk weight (0..100). Triggers new RuleVersion if changed.")
     change_summary: Optional[str] = Field(default=None, description="Summary of changes in new version")
     created_by: Optional[str] = None
 

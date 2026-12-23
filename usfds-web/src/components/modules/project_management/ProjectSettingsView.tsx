@@ -19,13 +19,21 @@ import {
 	ArrowRight,
 	Calendar,
 	Hash,
+	Sliders,
+	Save,
 } from 'lucide-react';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
 import { useProject } from '../../../hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
+import {
+	useApprovedProjectModels,
+	useProjectDecisionPolicy,
+} from '@/hooks/useProjectDecisionPolicy';
+import type { DecisionPolicyConfig } from '../../../types/detection';
 import type { LogicalDataType } from '../../../types/project';
+import { DecisionPolicyEditor } from '../detection/DecisionPolicyEditor';
 import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectMembersSection } from './ProjectMembersSection';
 
@@ -61,6 +69,46 @@ export const ProjectSettingsView: React.FC = () => {
 	const canArchiveProject = canAccessRecord('archiveProject', currentProject?.user_id, currentProject?.project_id);
 	const canResetSchemaPerm = canAccessRecord('resetProjectSchema', currentProject?.user_id, currentProject?.project_id);
 	const canViewMembers = features.viewProjectMembers.allowed;
+
+	const {
+		policy: projectDefaultPolicy,
+		isLoading: isLoadingPolicy,
+		savePolicy: saveDecisionPolicy,
+		isSaving: isSavingPolicy,
+	} = useProjectDecisionPolicy(currentProject?.project_id);
+	const { data: approvedModels = [], isLoading: isLoadingApprovedModels } =
+		useApprovedProjectModels(currentProject?.project_id);
+	const [editedPolicyDraft, setEditedPolicyDraft] = useState<{
+		projectId: string;
+		policy: DecisionPolicyConfig;
+	} | null>(null);
+
+	const policyDraft =
+		editedPolicyDraft && editedPolicyDraft.projectId === currentProject?.project_id
+			? editedPolicyDraft.policy
+			: projectDefaultPolicy;
+
+	const handlePolicyDraftChange = (next: DecisionPolicyConfig) => {
+		if (!currentProject) return;
+		setEditedPolicyDraft({ projectId: currentProject.project_id, policy: next });
+	};
+
+	const handleSaveDefaultPolicy = async () => {
+		if (!currentProject) return;
+		setErrorMsg(null);
+		setSuccessMsg(null);
+		try {
+			await saveDecisionPolicy(policyDraft);
+			setEditedPolicyDraft(null);
+			setSuccessMsg('Đã lưu chính sách Quyết định Phát hiện mặc định của dự án.');
+		} catch (err: unknown) {
+			setErrorMsg(
+				err instanceof Error
+					? err.message
+					: 'Không thể lưu chính sách quyết định mặc định.'
+			);
+		}
+	};
 
 	const columnEntries = useMemo(() => {
 		const cols = currentProject?.raw_schema?.columns || {};
@@ -529,6 +577,52 @@ export const ProjectSettingsView: React.FC = () => {
 							</table>
 						</div>
 					)}
+				</div>
+
+				{/* Section 2.5: Default Detection Decision Policy */}
+				<div className="bg-dark-900 border border-dark-800 rounded-2xl overflow-hidden shadow-lg">
+					<div className="p-5 border-b border-dark-800 bg-dark-950/60 flex flex-wrap items-center justify-between gap-4">
+						<div>
+							<h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+								<Sliders className="w-4 h-4 text-brand-400" />
+								<span>Chính sách Quyết định Mặc định (Detection Decision Engine)</span>
+							</h3>
+							<p className="text-xs text-slate-400 mt-0.5">
+								Tự động áp dụng cho Auto-Detect (Pull/Push Ingestion) và làm mẫu khởi tạo cho Detection Job Wizard.
+							</p>
+						</div>
+						{canUpdateProject && !isArchived && (
+							<button
+								type="button"
+								disabled={isSavingPolicy || isLoadingPolicy}
+								onClick={handleSaveDefaultPolicy}
+								className="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+							>
+								{isSavingPolicy ? (
+									<Loader2 className="w-3.5 h-3.5 animate-spin" />
+								) : (
+									<Save className="w-3.5 h-3.5" />
+								)}
+								<span>{isSavingPolicy ? 'Đang lưu...' : 'Lưu chính sách mặc định'}</span>
+							</button>
+						)}
+					</div>
+					<div className="p-5">
+						{isLoadingPolicy ? (
+							<div className="py-6 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+								<Loader2 className="w-4 h-4 animate-spin text-brand-400" />
+								<span>Đang tải cấu hình Decision Engine...</span>
+							</div>
+						) : (
+							<DecisionPolicyEditor
+								value={policyDraft}
+								onChange={handlePolicyDraftChange}
+								approvedModels={approvedModels}
+								isLoadingModels={isLoadingApprovedModels}
+								readOnly={!canUpdateProject || isArchived}
+							/>
+						)}
+					</div>
 				</div>
 
 				{/* Section 3: Project Members & Access */}

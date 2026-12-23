@@ -49,6 +49,7 @@ class SqliteProjectRepository(IProjectRepository):
             archived_at=model.archived_at,
             base_dataset_id=UUID(model.base_dataset_id) if model.base_dataset_id else None,
             raw_schema=model.raw_schema,
+            default_decision_policy=model.default_decision_policy,
             created_at=model.created_at,
             updated_at=model.updated_at,
         )
@@ -60,6 +61,7 @@ class SqliteProjectRepository(IProjectRepository):
             if hasattr(project.status, "value")
             else str(project.status) if project.status else ProjectStatus.ACTIVE.value
         )
+        clean_default_policy = self._sanitize_json(project.default_decision_policy)
 
         if model is None:
             model = ProjectModel(
@@ -71,6 +73,7 @@ class SqliteProjectRepository(IProjectRepository):
                 archived_at=project.archived_at,
                 base_dataset_id=str(project.base_dataset_id) if project.base_dataset_id else None,
                 raw_schema=project.raw_schema,
+                default_decision_policy=clean_default_policy,
                 created_at=project.created_at or datetime.now(timezone.utc),
                 updated_at=project.updated_at or datetime.now(timezone.utc),
             )
@@ -82,6 +85,7 @@ class SqliteProjectRepository(IProjectRepository):
             model.archived_at = project.archived_at
             model.base_dataset_id = str(project.base_dataset_id) if project.base_dataset_id else None
             model.raw_schema = project.raw_schema
+            model.default_decision_policy = clean_default_policy
             model.updated_at = project.updated_at or datetime.now(timezone.utc)
 
         self.session.flush()

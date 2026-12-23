@@ -51,6 +51,7 @@ class Case:
 	triggered_rules: list[dict[str, Any]] = field(default_factory=list)
 	feature_contributions: list[dict[str, Any]] = field(default_factory=list)
 	attributes: dict[str, Any] = field(default_factory=dict)
+	decision_evidence: dict[str, Any] | None = None
 	status: CaseStatus = CaseStatus.OPEN
 	priority: RiskLevel = RiskLevel.MEDIUM
 	priority_score: float = 0.0

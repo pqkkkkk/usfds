@@ -1,5 +1,6 @@
 import { apiClient } from './client';
 import type { ApiResponse, CursorPage } from '@/types';
+import type { DecisionPolicyConfig } from '../types/detection';
 import type {
 	CreateProjectRequest,
 	ProjectResponse,
@@ -51,5 +52,19 @@ export const projectApi = {
 
 	unarchiveProject: async (projectId: string): Promise<ApiResponse<ProjectResponse>> => {
 		return apiClient.post<ProjectResponse>(`/v1/projects/${projectId}/unarchive`);
+	},
+
+	getDecisionPolicy: async (projectId: string): Promise<ApiResponse<DecisionPolicyConfig>> => {
+		return apiClient.get<DecisionPolicyConfig>(`/v1/projects/${projectId}/decision-policy`);
+	},
+
+	updateDecisionPolicy: async (
+		projectId: string,
+		policy: DecisionPolicyConfig
+	): Promise<ApiResponse<DecisionPolicyConfig>> => {
+		return apiClient.put<DecisionPolicyConfig>(
+			`/v1/projects/${projectId}/decision-policy`,
+			policy
+		);
 	},
 };

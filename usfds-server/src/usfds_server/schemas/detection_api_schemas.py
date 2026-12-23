@@ -30,6 +30,14 @@ class StartDetectionJobRequest(BaseModel):
 		lt=1.0,
 		description="Model score decision threshold (0.0 < threshold < 1.0). Defaults to ModelVersion.decision_threshold.",
 	)
+	decision_policy: Optional[Dict[str, Any]] = Field(
+		default=None,
+		description="Optional DecisionPolicyConfig for multi-model aggregation & hybrid fusion (falls back to Project default).",
+	)
+	save_as_project_default: bool = Field(
+		default=False,
+		description="If true (requires project:update), persists resolved decision_policy as the Project's default policy.",
+	)
 	job_name: Optional[str] = Field(default=None, max_length=255, description="Human-readable job name")
 	created_by: str = Field(default="system", description="User or actor starting the job")
 
@@ -48,6 +56,7 @@ class DetectionJobResponse(BaseModel):
 	output_path: Optional[str] = None
 	score_threshold: float = 0.5
 	use_rules: bool = True
+	decision_policy: Optional[Dict[str, Any]] = None
 	status: str
 	total_records: Optional[int] = None
 	fraud_records: Optional[int] = None
@@ -69,6 +78,7 @@ class TriggeredRuleDetailResponse(BaseModel):
 	rule_code: str
 	rule_name: str
 	action: str
+	risk_weight: Optional[float] = None
 	matched_clauses: List[str] = Field(default_factory=list)
 
 
@@ -80,6 +90,11 @@ class DetectionTransactionRecordResponse(BaseModel):
 	timestamp: str
 	amount: float
 	model_score: float
+	model_scores_breakdown: List[Dict[str, Any]] = Field(default_factory=list)
+	rule_risk_score: Optional[float] = None
+	unified_risk_score: Optional[float] = None
+	watchlist_hit: Optional[Dict[str, Any]] = None
+	decision_trace: Optional[Dict[str, Any]] = None
 	triggered_rules: List[str] = Field(default_factory=list)
 	triggered_rule_details: List[TriggeredRuleDetailResponse] = Field(default_factory=list)
 	rule_action: str

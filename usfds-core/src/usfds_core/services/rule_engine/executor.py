@@ -319,6 +319,7 @@ class RuleExecutor:
             payload["model"] = {
                 "score": context.model_score,
                 "fraud_probability": context.model_score,
+                "ensemble_score": context.model_score,
             }
 
         # Flat fallback keys so rules can write {"var": "tx_amount"} directly

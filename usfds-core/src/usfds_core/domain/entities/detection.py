@@ -52,6 +52,7 @@ class DetectionJob:
 	model_version_id: Optional[UUID] = None
 	score_threshold: float = 0.5
 	use_rules: bool = True
+	decision_policy: Optional[Dict[str, Any]] = None
 	output_path: Optional[str] = None
 	status: Union[DetectionJobStatus, str] = DetectionJobStatus.PENDING
 	total_records: Optional[int] = None

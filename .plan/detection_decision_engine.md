@@ -151,33 +151,42 @@ erDiagram
 | M4 | `test_detection_wizard_and_result_explorer_multimodel_ui` (`usfds-web/src/components/modules/detection/DetectionJobWizardView.test.tsx`) | Mock 2 `APPROVED` models, rules có `risk_weight` và Project default policy | Chọn 2 models + chế độ `M2` + `H3` Matrix 3×3 và xem kết quả ở `DetectionResultExplorerView` / `CaseWorkbenchView` | Payload gửi đủ `decision_policy`; UI render đúng breakdown từng model, điểm rule và ô ma trận | ISS-079 |
 
 ## 6. Milestones & to-do (checkpoints, not stop points: all tests green at each)
-- [ ] **M1 — Core pluggable Decision Engine & BatchInferenceExecutor** (`usfds-core`):
-  - [ ] [tests] Viết test M1 (`test_decision_engine.py`, `test_rule_engine.py`), xác nhận fail trước khi code
-  - [ ] [core] Tạo `decision_policy.py` và `services/inference/decision_engine/` (0 pandas, 0 DB)
-  - [ ] [core] Cập nhật entities (`rule`, `system`, `detection`, `case`), `inference_payload.py`, `schema_validator.py`, `rule_engine/manager.py`, `executor.py`, `inference_service.py`, `training_service.py`
-  - [ ] [verify] `./scripts/test.sh core`
-- [ ] **M2 — Database migration, repos & ingestion auto_detect** (`usfds-infra`):
-  - [ ] [tests] Viết test M2 (`test_detection_decision_persistence.py`)
-  - [ ] [infra] Tạo 1 Alembic migration, cập nhật ORM tables + repos (`project`, `detection`, `rule`, `case`) + `ingestion/runner.py`
-  - [ ] [verify] `./scripts/test.sh infra`
-- [ ] **M3 — Server API & Worker** (`usfds-server`, `usfds-worker`):
-  - [ ] [tests] Viết test M3 (`test_detection_api.py`, `test_rule_api.py`, `test_investigation_api.py`)
-  - [ ] [server] Cập nhật schemas & routers (`project`, `rule`, `detection`, `investigation`)
-  - [ ] [worker] Kiểm tra/cập nhật `handlers.py` giữ 3-phase DB hygiene (`INV-008`)
-  - [ ] [verify] `./scripts/test.sh server worker`
-- [ ] **M4 — Web UI (Rule weight, Project Settings, Detection Wizard/Results, Case Workbench)** (`usfds-web`):
-  - [ ] [tests] Viết test M4 cho `DetectionJobWizardView`, `DetectionResultExplorerView`, `CaseWorkbenchView`
-  - [ ] [web] Tạo `DecisionPolicyEditor.tsx`, cập nhật `RuleOutcomeCard`, `RuleCatalogView`, `ProjectSettingsView`, `DetectionJobWizardView`, `DetectionResultExplorerView`, `WorkbenchPanels`
-  - [ ] [verify] `./scripts/test.sh web`
-- [ ] **M5 — Doc sync & full regression** (`docs/arch`, all packages):
-  - [ ] [docs] Cập nhật `docs/arch/02-data-and-lifecycle-flows.md`, `04-data-model-erd.md`, `modules/detection-and-rules.md`
-  - [ ] [verify] Chạy full `./scripts/test.sh` và `usfds-review` trước Final Report
+- [x] **M1 — Core pluggable Decision Engine & BatchInferenceExecutor** (`usfds-core`):
+  - [x] [tests] Viết test M1 (`test_decision_engine.py`, `test_rule_engine.py`), xác nhận fail trước khi code
+  - [x] [core] Tạo `decision_policy.py` và `services/inference/decision_engine/` (0 pandas, 0 DB)
+  - [x] [core] Cập nhật entities (`rule`, `system`, `detection`, `case`), `inference_payload.py`, `schema_validator.py`, `rule_engine/manager.py`, `executor.py`, `inference_service.py`, `training_service.py`
+  - [x] [verify] `./scripts/test.sh core`
+- [x] **M2 — Database migration, repos & ingestion auto_detect** (`usfds-infra`):
+  - [x] [tests] Viết test M2 (`test_detection_decision_persistence.py`)
+  - [x] [infra] Tạo 1 Alembic migration, cập nhật ORM tables + repos (`project`, `detection`, `rule`, `case`) + `ingestion/runner.py`
+  - [x] [verify] `./scripts/test.sh infra`
+- [x] **M3 — Server API & Worker** (`usfds-server`, `usfds-worker`):
+  - [x] [tests] Viết test M3 (`test_detection_api.py`, `test_rule_api.py`, `test_investigation_api.py`)
+  - [x] [server] Cập nhật schemas & routers (`project`, `rule`, `detection`, `investigation`)
+  - [x] [worker] Kiểm tra/cập nhật `handlers.py` giữ 3-phase DB hygiene (`INV-008`)
+  - [x] [verify] `./scripts/test.sh server worker`
+- [x] **M4 — Web UI (Rule weight, Project Settings, Detection Wizard/Results, Case Workbench)** (`usfds-web`):
+  - [x] [tests] Viết test M4 cho `DetectionJobWizardView`, `DetectionResultExplorerView`, `CaseWorkbenchView`
+  - [x] [web] Tạo `DecisionPolicyEditor.tsx`, cập nhật `RuleOutcomeCard`, `RuleCatalogView`, `ProjectSettingsView`, `DetectionJobWizardView`, `DetectionResultExplorerView`, `WorkbenchPanels`
+  - [x] [verify] `./scripts/test.sh web`
+- [x] **M5 — Doc sync & full regression** (`docs/arch`, all packages):
+  - [x] [docs] Cập nhật `docs/arch/02-data-and-lifecycle-flows.md`, `04-data-model-erd.md`, `modules/detection-and-rules.md`
+  - [x] [verify] Chạy full `./scripts/test.sh` và `usfds-review` trước Final Report
 
 Checkpoint log:
-- —
+- [26-12-23] M1 PASS — `./scripts/test.sh core`: 336 passed, 15 skipped (inclu. `test_decision_engine.py`, `test_rule_engine.py`, `test_architecture_guards.py`).
+- [26-12-23] M2 PASS — `./scripts/test.sh infra`: 118 passed (`test_detection_decision_persistence.py`, `test_migrations.py`, `test_pg_compat_guard.py`, `test_ingestion_runner_hygiene.py`).
+- [26-12-23] M3 PASS — `./scripts/test.sh server`: 122 passed (`test_detection_api.py`, `test_route_security_guard.py`, `test_auth_and_rbac_api.py`); `./scripts/test.sh worker`: 26 passed.
+- [26-12-23] M4 PASS — `./scripts/test.sh web`: 44 files / 154 tests passed (+ 3/3 pretest layering & theme guards), `npm run build` & `npm run lint` 0 errors.
+- [26-12-23] M5 PASS — Doc-sync (`02`, `04`, `modules/detection-and-rules.md`), independent `usfds-review` (`PASS WITH NOTES` → all 4 `[RISK]` + 2 `[NIT]` fixed), final full regression GREEN: `core` 337 passed / 15 skipped, `infra` 118 passed, `server` 123 passed, `worker` 26 passed, `cli` 5 passed, `web` 44 files / 154 passed.
 
 ## 7. Review hotspots (filled in after implementation)
-- —
+- `usfds-core/src/usfds_core/services/inference/decision_engine/` (`engine.py`, `model_aggregation.py`, `hybrid_policies.py`): 0-pandas / 0-DB pluggable `M1..M5` & `H1..H4` registries, finite float guards, duplicate `var_key` dedup, and `Blacklist -> H1..H4 -> ALLOW exemption` precedence.
+- `usfds-core/src/usfds_core/services/inference/executor.py` (`_prepare_model_fe_dataframe`, `_score_single_model_spec`, `_evaluate_hybrid_decisions`): multi-model `C3` workspace isolation, companion-scoped `fe_cache` key, and additive `predictions.parquet` trace columns (`C5`).
+- `usfds-core/src/usfds_core/services/inference/inference_service.py` (`start_detection_job`, `get_project_decision_policy`, `update_project_decision_policy`): `M2`/`M3` calibrated threshold parity (`0.50`), `Project.default_decision_policy` inheritance (including `auto_detect`), and `INV-002` multi-model lineage validation.
+- `usfds-server/src/usfds_server/routers/detection_router.py` & `project_router.py`: `GrantScope.OWN` `project:update` check (`owner_id=existing_proj.user_id`) on `save_as_project_default=True`, `GET/PUT /api/v1/projects/{project_id}/decision-policy`, and `decision_evidence` extraction in `build_case_intake_from_job`.
+- `usfds-infra/src/usfds_infra/database/migrations/versions/c7a9d4e2b801_add_detection_decision_engine.py`: single-head Alembic migration adding `projects.default_decision_policy`, `detection_jobs.decision_policy`, `rule_versions.risk_weight`, and `fraud_cases.decision_evidence` (SQLite + PostgreSQL compatible).
+- `usfds-web/src/components/modules/detection/DecisionPolicyEditor.tsx` & `hooks/useProjectDecisionPolicy.ts`: pure presentational `M1..M5`/`H1..H4`/3×3 matrix editor (0 `src/api/*` imports, stale non-APPROVED model cleanup, derived draft state without `useEffect`).
 
 ## 8. Open questions
 - —

@@ -42,6 +42,7 @@ export interface RuleVersionResponse {
   version_number: number;
   condition: Record<string, any>;
   action: RuleAction;
+  risk_weight?: number;
   change_summary?: string;
   created_by?: string;
   created_at: string;
@@ -73,6 +74,7 @@ export interface CreateRuleRequest {
   description?: string;
   condition: Record<string, any>;
   action: RuleAction;
+  risk_weight?: number;
   status?: RuleStatus;
   change_summary?: string;
   created_by?: string;
@@ -83,6 +85,7 @@ export interface UpdateRuleRequest {
   description?: string;
   condition?: Record<string, any>;
   action?: RuleAction;
+  risk_weight?: number;
   change_summary?: string;
   created_by?: string;
 }

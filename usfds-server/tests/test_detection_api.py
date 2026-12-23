@@ -482,3 +482,330 @@ def test_detection_export_and_send_to_investigation_use_duckdb_without_full_fram
 	assert sent.json()["data"]["accepted_count"] == 1
 	assert client.post(f"/api/v1/detection/jobs/{job_id}/send-to-investigation", json={"event_ids": ["EV-3"]}).status_code == 400
 	assert client.post(f"/api/v1/detection/jobs/{job_id}/send-to-investigation", json={"event_ids": ["UNKNOWN"]}).status_code == 400
+
+
+def test_project_default_policy_job_override_and_auto_detect(client):
+	from usfds_core.domain.entities.ingestion import IngestionRun
+	from usfds_infra.database import SqlUserRepository
+	from usfds_infra.ingestion.runner import _detection_starter
+	from usfds_server import dependencies
+
+	# 1. Create Project A and Project B
+	proj_a = client.post(
+		"/api/v1/projects",
+		json={"project_name": "Decision Engine E2E A", "description": "Multi-model policy"},
+	).json()["data"]["project_id"]
+	proj_b = client.post(
+		"/api/v1/projects",
+		json={"project_name": "Decision Engine E2E B", "description": "Cross-project isolation"},
+	).json()["data"]["project_id"]
+
+	raw_a, fe_a, _ = _seed_project_and_datasets(proj_a)
+	_, fe_b, _ = _seed_project_and_datasets(proj_b)
+
+	# 2. Rule risk_weight CRUD & versioning
+	r_res = client.post(
+		"/api/v1/rules",
+		json={
+			"project_id": proj_a,
+			"rule_code": "R_DEC_WT",
+			"name": "Weighted Rule",
+			"condition": {">": [{"var": "amount"}, 500.0]},
+			"action": "REVIEW",
+			"risk_weight": 55.0,
+			"status": "ACTIVE",
+		},
+	)
+	assert r_res.status_code == 201, r_res.text
+	rule_data = r_res.json()["data"]
+	assert rule_data["current_version"]["risk_weight"] == pytest.approx(55.0)
+	r_upd = client.put(
+		f"/api/v1/rules/{rule_data['rule_id']}",
+		json={"risk_weight": 65.0, "change_summary": "Raise rule weight"},
+	)
+	assert r_upd.status_code == 200, r_upd.text
+	assert r_upd.json()["data"]["current_version"]["version_number"] == 2
+	assert r_upd.json()["data"]["current_version"]["risk_weight"] == pytest.approx(65.0)
+
+	# 3. Blacklist entity usr_0
+	bl_res = client.post(
+		"/api/v1/blacklist",
+		json={
+			"project_id": proj_a,
+			"entity_type": "USER_ID",
+			"entity_value": "usr_0",
+			"reason": "Known fraud mule account for test",
+		},
+	)
+	assert bl_res.status_code in (200, 201), bl_res.text
+
+	# 4. Train & approve 2 models in Project A and 1 model in Project B
+	models_a = client.get("/api/v1/training/models", params={"project_id": proj_a}).json()["data"]["items"]
+	m_rf = next(m for m in models_a if m["model_name"] == "random_forest")
+	m_xgb = next(m for m in models_a if m["model_name"] == "xgboost")
+
+	def _train_and_approve(proj_id: str, model_id: str, fe_id: str, name: str, thr: float) -> str:
+		r = client.post(
+			"/api/v1/training/runs",
+			json={"project_id": proj_id, "model_id": model_id, "dataset_artifact_id": fe_id, "run_name": name},
+		)
+		assert r.status_code == 201, r.text
+		vid = r.json()["data"]["version_id"]
+		a = client.post(
+			f"/api/v1/training/versions/{vid}/activate",
+			json={"decision_threshold": thr, "description": name},
+		)
+		assert a.status_code == 200, a.text
+		return vid
+
+	v_rf = _train_and_approve(proj_a, m_rf["model_id"], fe_a, "rf-pol", 0.40)
+	v_xgb = _train_and_approve(proj_a, m_xgb["model_id"], fe_a, "xgb-pol", 0.50)
+	v_other = _train_and_approve(proj_b, m_rf["model_id"], fe_b, "rf-other", 0.50)
+
+	# 5. PUT & GET project default decision policy
+	default_policy = {
+		"model_aggregation": "THRESHOLD_CALIBRATED",
+		"hybrid_mode": "UNIFIED_RISK_SCORE",
+		"models": [
+			{"model_version_id": v_rf, "model_name": "random_forest", "weight": 2.0, "threshold": 0.40, "role": "ACTIVE"},
+			{"model_version_id": v_xgb, "model_name": "xgboost", "weight": 1.0, "threshold": 0.50, "role": "ACTIVE"},
+		],
+		"unified_risk": {"formula": "weighted_blend", "alpha": 0.5, "review_threshold": 40.0, "reject_threshold": 75.0},
+		"use_blacklist": True,
+	}
+	put_pol = client.put(f"/api/v1/projects/{proj_a}/decision-policy", json=default_policy)
+	assert put_pol.status_code == 200, put_pol.text
+	get_pol = client.get(f"/api/v1/projects/{proj_a}/decision-policy")
+	assert get_pol.status_code == 200, get_pol.text
+	assert get_pol.json()["data"]["hybrid_mode"] == "UNIFIED_RISK_SCORE"
+	assert len(get_pol.json()["data"]["models"]) == 2
+
+	# Cross-project model must be blocked (INV-002)
+	bad_job = client.post(
+		"/api/v1/detection/jobs",
+		json={
+			"project_id": proj_a,
+			"target_artifact_id": raw_a,
+			"decision_policy": {
+				**default_policy,
+				"models": [{"model_version_id": v_other, "weight": 1.0, "role": "ACTIVE"}],
+			},
+		},
+	)
+	assert bad_job.status_code in (400, 403, 404)
+
+	# 6. Start detection job WITHOUT passing decision_policy -> inherits Project Default Policy
+	job_inherited_res = client.post(
+		"/api/v1/detection/jobs",
+		json={"project_id": proj_a, "target_artifact_id": raw_a, "job_name": "Inherited-Policy-Job"},
+	)
+	assert job_inherited_res.status_code == 201, job_inherited_res.text
+	job_inherited = job_inherited_res.json()["data"]
+	assert job_inherited["status"] == "COMPLETED"
+	assert job_inherited["decision_policy"]["hybrid_mode"] == "UNIFIED_RISK_SCORE"
+	assert len(job_inherited["decision_policy"]["models"]) == 2
+
+	res_list = client.get(
+		f"/api/v1/detection/jobs/{job_inherited['job_id']}/results",
+		params={"project_id": proj_a, "limit": 50},
+	)
+	assert res_list.status_code == 200, res_list.text
+	txs = res_list.json()["data"]["transactions"]
+	row_evt0 = next(t for t in txs if t["event_id"] == "evt_0")
+	assert len(row_evt0["model_scores_breakdown"]) == 2
+	assert row_evt0["watchlist_hit"] is not None
+	assert row_evt0["watchlist_hit"]["entity_value"] == "usr_0"
+	assert row_evt0["final_action"] == "REJECT"
+	assert row_evt0["decision_trace"]["final_action"] == "REJECT"
+
+	# 7. Send to investigation & confirm decision_evidence carried onto Case
+	sent = client.post(
+		f"/api/v1/detection/jobs/{job_inherited['job_id']}/send-to-investigation",
+		json={"event_ids": ["evt_0"]},
+	)
+	assert sent.status_code == 201, sent.text
+	case_id = sent.json()["data"]["created_case_ids"][0]
+	case_data = client.get(f"/api/v1/cases/{case_id}", params={"project_id": proj_a}).json()["data"]
+	assert case_data["decision_evidence"] is not None
+	assert len(case_data["decision_evidence"]["model_scores_breakdown"]) == 2
+	assert case_data["decision_evidence"]["watchlist_hit"]["entity_value"] == "usr_0"
+
+	# 8. Override policy on job + save_as_project_default=True -> updates project default to MATRIX_2D
+	override_policy = {
+		"model_aggregation": "WEIGHTED_AVERAGE",
+		"hybrid_mode": "MATRIX_2D",
+		"models": default_policy["models"],
+		"use_blacklist": True,
+	}
+	job_override_res = client.post(
+		"/api/v1/detection/jobs",
+		json={
+			"project_id": proj_a,
+			"target_artifact_id": raw_a,
+			"decision_policy": override_policy,
+			"save_as_project_default": True,
+			"job_name": "Override-And-Save",
+		},
+	)
+	assert job_override_res.status_code == 201, job_override_res.text
+	assert job_override_res.json()["data"]["decision_policy"]["hybrid_mode"] == "MATRIX_2D"
+	assert client.get(f"/api/v1/projects/{proj_a}/decision-policy").json()["data"]["hybrid_mode"] == "MATRIX_2D"
+
+	# 9. auto_detect via _detection_starter omits model_version_id -> inherits MATRIX_2D default policy
+	with dependencies._session_factory() as sess:
+		actor_id = SqlUserRepository(sess).get_by_username("admin").user_id
+		starter = _detection_starter(sess, dependencies.get_storage(), None)
+		run = IngestionRun(
+			project_id=UUID(proj_a),
+			user_id=actor_id,
+			artifact_id=UUID(raw_a),
+			source_type="PUSH_API",
+			options={"auto_detect": True},
+		)
+		auto_job_id = starter(run)
+		sess.commit()
+	assert auto_job_id is not None
+	auto_job = client.get(f"/api/v1/detection/jobs/{auto_job_id}", params={"project_id": proj_a}).json()["data"]
+	assert auto_job["decision_policy"]["hybrid_mode"] == "MATRIX_2D"
+
+
+def test_decision_policy_rbac_own_scope_and_archived_project(server_settings, monkeypatch):
+	from usfds_core.domain.entities.enums import ProjectStatus, UserStatus
+	from usfds_core.domain.entities.system import User
+	from usfds_infra.database import SqliteProjectRepository, SqlUserRepository
+	from usfds_infra.security import PasswordHasher
+	from usfds_server import dependencies
+
+	monkeypatch.setattr(server_settings, "auth_mode", "required")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_username", "admin")
+	monkeypatch.setattr(server_settings, "bootstrap_admin_password", "AdminPass123!")
+
+	with TestClient(app) as tc:
+		admin_tok = tc.post(
+			"/api/v1/auth/login",
+			json={"username": "admin", "password": "AdminPass123!"},
+		).json()["data"]["access_token"]
+		admin_h = {"Authorization": f"Bearer {admin_tok}"}
+
+		# Role with project:read + project:update at OWN scope + detection:create
+		role_id = tc.post(
+			"/api/v1/rbac/roles",
+			json={"name": "own_policy_mgr", "display_name": "Own Policy", "scope": "PROJECT"},
+			headers=admin_h,
+		).json()["data"]["role_id"]
+		tc.put(
+			f"/api/v1/rbac/roles/{role_id}/permissions",
+			json={
+				"grants": [
+					{"permission_code": "project:read", "grant_scope": "OWN"},
+					{"permission_code": "project:update", "grant_scope": "OWN"},
+					{"permission_code": "detection:create", "grant_scope": "PROJECT"},
+					{"permission_code": "detection:read", "grant_scope": "OWN"},
+				]
+			},
+			headers=admin_h,
+		)
+		ro_role_id = tc.post(
+			"/api/v1/rbac/roles",
+			json={"name": "det_only", "display_name": "Detect Only", "scope": "PROJECT"},
+			headers=admin_h,
+		).json()["data"]["role_id"]
+		tc.put(
+			f"/api/v1/rbac/roles/{ro_role_id}/permissions",
+			json={
+				"grants": [
+					{"permission_code": "project:read", "grant_scope": "PROJECT"},
+					{"permission_code": "detection:create", "grant_scope": "PROJECT"},
+				]
+			},
+			headers=admin_h,
+		)
+
+		u_own_res = tc.post(
+			"/api/v1/users",
+			json={"username": "own_u", "password": "Pass12345!", "email": "own@usfds.local", "full_name": "Own", "system_roles": ["system_member"]},
+			headers=admin_h,
+		)
+		assert u_own_res.status_code == 201, u_own_res.text
+		u_owner_id = u_own_res.json()["data"]["user_id"]
+		u_det_res = tc.post(
+			"/api/v1/users",
+			json={"username": "det_u", "password": "Pass12345!", "email": "det@usfds.local", "full_name": "Det", "system_roles": ["system_member"]},
+			headers=admin_h,
+		)
+		assert u_det_res.status_code == 201, u_det_res.text
+		u_analyst_id = u_det_res.json()["data"]["user_id"]
+
+		own_tok = tc.post("/api/v1/auth/login", json={"username": "own_u", "password": "Pass12345!"}).json()["data"]["access_token"]
+		det_tok = tc.post("/api/v1/auth/login", json={"username": "det_u", "password": "Pass12345!"}).json()["data"]["access_token"]
+		own_h = {"Authorization": f"Bearer {own_tok}"}
+		det_h = {"Authorization": f"Bearer {det_tok}"}
+
+		proj_id = tc.post(
+			"/api/v1/projects",
+			json={"project_name": "RBAC Policy Proj"},
+			headers=admin_h,
+		).json()["data"]["project_id"]
+		raw_id, _, _ = _seed_project_and_datasets(proj_id)
+
+		# Give own_u OWN-scoped project:update (note proj is owned by admin, so 403)
+		tc.post(f"/api/v1/projects/{proj_id}/members", json={"user_id": u_owner_id, "role_id": role_id}, headers=admin_h)
+		tc.post(f"/api/v1/projects/{proj_id}/members", json={"user_id": u_analyst_id, "role_id": ro_role_id}, headers=admin_h)
+
+		# Analyst without project:update -> 403 on PUT /decision-policy & save_as_project_default=True
+		assert tc.put(f"/api/v1/projects/{proj_id}/decision-policy", json={"hybrid_mode": "H1"}, headers=det_h).status_code == 403
+		assert tc.post(
+			"/api/v1/detection/jobs",
+			json={"project_id": proj_id, "target_artifact_id": raw_id, "save_as_project_default": True},
+			headers=det_h,
+		).status_code == 403
+
+		# own_u does NOT own proj_id (admin owns it) -> 403 on save_as_project_default=True
+		assert tc.post(
+			"/api/v1/detection/jobs",
+			json={"project_id": proj_id, "target_artifact_id": raw_id, "save_as_project_default": True},
+			headers=own_h,
+		).status_code == 403
+
+		# Project owned by own_u (via real project creation + role assignment to own_policy_mgr) -> OWN scope project:update SUCCEEDS
+		proj_own = tc.post(
+			"/api/v1/projects",
+			json={"project_name": "RBAC Own Project"},
+			headers=own_h,
+		).json()["data"]["project_id"]
+		raw_own, _, _ = _seed_project_and_datasets(proj_own)
+		pa_role = next(r for r in tc.get("/api/v1/rbac/roles", headers=admin_h).json()["data"] if r["name"] == "project_admin")
+		admin_me = tc.get("/api/v1/auth/me", headers=admin_h).json()["data"]
+		tc.post(f"/api/v1/projects/{proj_own}/members", json={"user_id": admin_me["user_id"], "role_id": pa_role["role_id"]}, headers=admin_h)
+		tc.put(f"/api/v1/projects/{proj_own}/members/{u_owner_id}/roles", json={"role_ids": [role_id]}, headers=admin_h)
+		tc.post(
+			"/api/v1/blacklist",
+			json={"project_id": proj_own, "entity_type": "USER_ID", "entity_value": "usr_0", "reason": "Own test blacklist"},
+			headers=admin_h,
+		)
+		res_own_ok = tc.post(
+			"/api/v1/detection/jobs",
+			json={
+				"project_id": proj_own,
+				"target_artifact_id": raw_own,
+				"decision_policy": {"hybrid_mode": "RULE_AST_ONLY", "use_rules": False, "use_blacklist": True},
+				"save_as_project_default": True,
+			},
+			headers=own_h,
+		)
+		assert res_own_ok.status_code == 201, res_own_ok.text
+
+		# Archived project -> 409 Conflict on PUT /decision-policy
+		with dependencies._session_factory() as sess:
+			p_repo = SqliteProjectRepository(sess)
+			p_obj = p_repo.get_by_id(UUID(proj_id))
+			p_obj.status = ProjectStatus.ARCHIVED
+			p_repo.save(p_obj)
+			sess.commit()
+		res_arch = tc.put(
+			f"/api/v1/projects/{proj_id}/decision-policy",
+			json={"hybrid_mode": "PRIORITY_WATERFALL"},
+			headers=admin_h,
+		)
+		assert res_arch.status_code == 409
+
