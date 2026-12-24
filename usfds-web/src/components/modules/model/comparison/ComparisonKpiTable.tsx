@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, Sliders, Trophy } from 'lucide-react';
 import type { ComparableTrainingRunItem } from '@/types/model';
+import { formatModelVersion } from '@/utils/formatters';
 import {
 	exportComparisonToCsv,
 	exportComparisonToLatex,
@@ -282,7 +283,7 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 										</div>
 										<div className="text-[11px] text-slate-400">
 											{run.display_name || run.model_name || '—'}
-											{run.version_semver ? ` · v${run.version_semver}` : ''}
+											{run.version_semver ? ` · ${formatModelVersion(run.version_semver)}` : ''}
 										</div>
 									</td>
 									<td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">

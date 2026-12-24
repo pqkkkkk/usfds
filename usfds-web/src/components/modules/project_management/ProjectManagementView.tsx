@@ -406,7 +406,7 @@ export const ProjectManagementView: React.FC = () => {
 																	{proj.project_name}
 																</span>
 																{isCurrent && (
-																	<span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-brand-500/20 text-brand-300 border border-brand-500/40">
+																	<span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-brand-500/20 text-brand-300 border border-brand-500/40 whitespace-nowrap shrink-0">
 																		Gần nhất
 																	</span>
 																)}
