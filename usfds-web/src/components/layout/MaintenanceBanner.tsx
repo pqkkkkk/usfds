@@ -30,8 +30,8 @@ export function MaintenanceBanner() {
 	const toneClasses = isFailed
 		? 'border-rose-500/40 bg-rose-950/70 text-rose-200'
 		: isMigrating
-			? 'border-brand-500/40 bg-brand-950/70 text-brand-100'
-			: 'border-amber-500/40 bg-amber-950/70 text-amber-100';
+			? 'border-brand-500/40 bg-brand-950/70 text-brand-200'
+			: 'border-amber-500/40 bg-amber-950/70 text-amber-200';
 
 	const phaseLabel = isFailed
 		? 'Chuyển đổi gặp lỗi — Cần quản trị viên xử lý'

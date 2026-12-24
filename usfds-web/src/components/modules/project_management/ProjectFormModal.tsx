@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
 	FolderPlus,
 	Edit3,
@@ -31,6 +31,14 @@ const ProjectFormDialogContent: React.FC<Omit<ProjectFormModalProps, 'isOpen'>> 
 	const [description, setDescription] = useState(editingProject?.description || '');
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+	useEffect(() => {
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !isSubmitting) onClose();
+		};
+		window.addEventListener('keydown', handleKeyDown);
+		return () => window.removeEventListener('keydown', handleKeyDown);
+	}, [isSubmitting, onClose]);
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault();
@@ -68,8 +76,11 @@ const ProjectFormDialogContent: React.FC<Omit<ProjectFormModalProps, 'isOpen'>> 
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="project-modal-title"
+			onClick={(event) => {
+				if (event.target === event.currentTarget && !isSubmitting) onClose();
+			}}
 		>
-			<div className="w-full max-w-lg bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+			<div className="w-full max-w-lg bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-zoom-in">
 				{/* Modal Header */}
 				<div className="flex items-start justify-between p-5 border-b border-dark-800 bg-dark-950/60">
 					<div className="flex items-center gap-3">

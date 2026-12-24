@@ -246,12 +246,13 @@ export function FeatureCatalogTab({
 					) : (
 						<div className="overflow-x-auto">
 							<table className="w-full text-left border-collapse">
+								<caption className="sr-only">Danh mục đặc trưng trong dự án</caption>
 								<thead>
 									<tr className="border-b border-dark-800 bg-dark-950/60 text-[11px] uppercase tracking-wider text-slate-400">
-										<th className="py-2.5 px-3">Mã / Tên đặc trưng</th>
-										<th className="py-2.5 px-3">Nhóm</th>
-										<th className="py-2.5 px-3">Thực thi</th>
-										<th className="py-2.5 px-3">Tương thích</th>
+										<th scope="col" className="py-2.5 px-3">Mã / Tên đặc trưng</th>
+										<th scope="col" className="py-2.5 px-3">Nhóm</th>
+										<th scope="col" className="py-2.5 px-3">Thực thi</th>
+										<th scope="col" className="py-2.5 px-3">Tương thích</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-dark-800/70 text-xs">

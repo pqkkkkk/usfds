@@ -421,12 +421,13 @@ export function DetectionResultExplorerView() {
 						) : (
 							<div className="max-h-36 overflow-y-auto rounded-lg border border-dark-800 bg-dark-950">
 								<table className="w-full text-left text-xs">
+									<caption className="sr-only">Phân bổ kích hoạt theo luật nghiệp vụ</caption>
 									<thead className="bg-dark-900 text-[10px] font-semibold uppercase text-slate-400 border-b border-dark-800">
 										<tr>
-											<th className="py-2 px-3">Luật</th>
-											<th className="py-2 px-3">Thao tác</th>
-											<th className="py-2 px-3 text-right">Hits</th>
-											<th className="py-2 px-3 text-right">Tỷ lệ trúng</th>
+											<th scope="col" className="py-2 px-3">Luật</th>
+											<th scope="col" className="py-2 px-3">Thao tác</th>
+											<th scope="col" className="py-2 px-3 text-right">Hits</th>
+											<th scope="col" className="py-2 px-3 text-right">Tỷ lệ trúng</th>
 										</tr>
 									</thead>
 									<tbody className="divide-y divide-dark-800/60">
@@ -557,11 +558,13 @@ export function DetectionResultExplorerView() {
 
 					<div className="overflow-x-auto">
 						<table className="w-full text-left border-collapse">
+							<caption className="sr-only">Danh sách giao dịch đã chấm điểm phát hiện gian lận</caption>
 							<thead>
 								<tr className="border-b border-dark-800 bg-dark-950/70 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-									<th className="py-3 px-3 w-9">
+									<th scope="col" className="py-3 px-3 w-9">
 										<input
 											type="checkbox"
+											aria-label="Chọn tất cả giao dịch"
 											checked={
 												transactions.length > 0 &&
 												selectedEventIds.length === transactions.length
@@ -578,14 +581,14 @@ export function DetectionResultExplorerView() {
 											className="rounded border-dark-700 bg-dark-950 text-brand-500"
 										/>
 									</th>
-									<th className="py-3 px-3">Mã sự kiện</th>
-									<th className="py-3 px-3">Người dùng / thực thể</th>
-									<th className="py-3 px-3">Timestamp</th>
-									<th className="py-3 px-3 text-right">Số tiền</th>
-									<th className="py-3 px-3">Điểm mô hình AI</th>
-									<th className="py-3 px-3">Luật đã kích hoạt</th>
-									<th className="py-3 px-3">Final Decision</th>
-									<th className="py-3 px-3 text-right">Điều tra</th>
+									<th scope="col" className="py-3 px-3">Mã sự kiện</th>
+									<th scope="col" className="py-3 px-3">Người dùng / thực thể</th>
+									<th scope="col" className="py-3 px-3">Thời gian</th>
+									<th scope="col" className="py-3 px-3 text-right">Số tiền</th>
+									<th scope="col" className="py-3 px-3">Điểm mô hình AI</th>
+									<th scope="col" className="py-3 px-3">Luật đã kích hoạt</th>
+									<th scope="col" className="py-3 px-3">Quyết định cuối</th>
+									<th scope="col" className="py-3 px-3 text-right">Điều tra</th>
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-dark-800/70 text-xs">
@@ -639,7 +642,14 @@ export function DetectionResultExplorerView() {
 											<td className="py-3 px-3">
 												{hasModel ? (
 													<div className="flex items-center gap-2">
-														<div className="w-20 h-1.5 rounded-full bg-dark-800 overflow-hidden">
+														<div
+															role="progressbar"
+															aria-valuenow={scorePct}
+															aria-valuemin={0}
+															aria-valuemax={100}
+															aria-label={`Điểm mô hình ${tx.event_id}: ${scorePct}%`}
+															className="w-20 h-1.5 rounded-full bg-dark-800 overflow-hidden"
+														>
 															<div
 																style={{ width: `${scorePct}%` }}
 																className={`h-full rounded-full ${

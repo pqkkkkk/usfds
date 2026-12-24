@@ -121,7 +121,14 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 												<span className="text-slate-400 w-12 text-right">{pct.toFixed(1)}%</span>
 											</div>
 										</div>
-										<div className="w-full h-2 bg-dark-800 rounded-full overflow-hidden">
+										<div
+											role="progressbar"
+											aria-valuenow={Math.round(Math.min(pct, 100))}
+											aria-valuemin={0}
+											aria-valuemax={100}
+											aria-label={`${TYPOLOGY_LABELS_VI[item.code] || item.label}: ${pct.toFixed(1)}%`}
+											className="w-full h-2 bg-dark-800 rounded-full overflow-hidden"
+										>
 											<div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.min(pct, 100)}%` }} />
 										</div>
 									</div>
@@ -162,7 +169,14 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 												<span className="text-slate-400 w-12 text-right">{pct.toFixed(1)}%</span>
 											</div>
 										</div>
-										<div className="w-full h-2 bg-dark-800 rounded-full overflow-hidden">
+										<div
+											role="progressbar"
+											aria-valuenow={Math.round(Math.min(pct, 100))}
+											aria-valuemin={0}
+											aria-valuemax={100}
+											aria-label={`${TYPOLOGY_LABELS_VI[item.code] || item.label}: ${pct.toFixed(1)}%`}
+											className="w-full h-2 bg-dark-800 rounded-full overflow-hidden"
+										>
 											<div className="h-full bg-rose-500 rounded-full" style={{ width: `${Math.min(pct, 100)}%` }} />
 										</div>
 									</div>
@@ -204,7 +218,7 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 							<CartesianGrid strokeDasharray="3 3" stroke={chartTokens.gridSubtleStroke} />
 							<XAxis dataKey="label" stroke={chartTokens.axisStroke} tick={{ fontSize: 10 }} interval={1} />
 							<YAxis yAxisId="left" stroke={chartTokens.axisStroke} tick={{ fontSize: 11 }} />
-							<YAxis yAxisId="right" orientation="right" stroke="#F43F5E" tick={{ fontSize: 11 }} unit="%" />
+							<YAxis yAxisId="right" orientation="right" stroke={chartTokens.danger} tick={{ fontSize: 11 }} unit="%" />
 							<Tooltip
 								contentStyle={{
 									backgroundColor: chartTokens.tooltipBg,
@@ -217,7 +231,7 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 							<Legend wrapperStyle={{ fontSize: '12px' }} />
 							<Bar yAxisId="left" dataKey="total_tx_count" name="Tổng giao dịch" radius={[3, 3, 0, 0]}>
 								{hourlyProfile.map((entry) => (
-									<Cell key={`cell-${entry.hour}`} fill={entry.is_peak_risk ? '#F59E0B' : chartTokens.inactiveBar} />
+									<Cell key={`cell-${entry.hour}`} fill={entry.is_peak_risk ? chartTokens.warning : chartTokens.inactiveBar} />
 								))}
 							</Bar>
 							<Line
@@ -225,7 +239,7 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 								type="monotone"
 								dataKey="confirmed_fraud_pct"
 								name="Tỷ lệ gian lận thực tế (%)"
-								stroke="#F43F5E"
+								stroke={chartTokens.danger}
 								strokeWidth={2}
 								dot={{ r: 2.5 }}
 							/>
@@ -234,7 +248,7 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 								type="monotone"
 								dataKey="flagged_rate_pct"
 								name="Tỷ lệ bị gắn cờ (%)"
-								stroke="#F59E0B"
+								stroke={chartTokens.warning}
 								strokeDasharray="4 4"
 								strokeWidth={1.8}
 								dot={false}
@@ -295,15 +309,16 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 				) : (
 					<div className="overflow-x-auto">
 						<table className="w-full text-left border-collapse">
+							<caption className="sr-only">Phân tích chỉ số rủi ro theo phân khúc</caption>
 							<thead>
 								<tr className="border-b border-dark-800 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-									<th className="py-2 px-3">Phân khúc</th>
-									<th className="py-2 px-3 text-right">Tổng GD</th>
-									<th className="py-2 px-3 text-right">Alert Rate</th>
-									<th className="py-2 px-3 text-right">Hit Rate</th>
-									<th className="py-2 px-3 text-right">Detection Rate</th>
-									<th className="py-2 px-3 text-right">Lọt lưới ($)</th>
-									<th className="py-2 px-3 text-right">Lift</th>
+									<th scope="col" className="py-2 px-3">Phân khúc</th>
+									<th scope="col" className="py-2 px-3 text-right">Tổng GD</th>
+									<th scope="col" className="py-2 px-3 text-right">Alert Rate</th>
+									<th scope="col" className="py-2 px-3 text-right">Hit Rate</th>
+									<th scope="col" className="py-2 px-3 text-right">Detection Rate</th>
+									<th scope="col" className="py-2 px-3 text-right">Lọt lưới ($)</th>
+									<th scope="col" className="py-2 px-3 text-right">Lift</th>
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-dark-800/60 text-xs font-mono tabular-nums">
@@ -373,15 +388,16 @@ export const TypologiesPatternsTab: React.FC<TypologiesPatternsTabProps> = ({ da
 					) : (
 						<div className="overflow-x-auto">
 							<table className="w-full text-left border-collapse">
+								<caption className="sr-only">Danh sách đối tượng rủi ro cao nhất</caption>
 								<thead>
 									<tr className="border-b border-dark-800 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-										<th className="py-2 px-2.5">Người dùng</th>
-										<th className="py-2 px-2.5 text-right">Tổng GD</th>
-										<th className="py-2 px-2.5 text-right">Bị gắn cờ</th>
-										<th className="py-2 px-2.5 text-right">Gian lận</th>
-										<th className="py-2 px-2.5 text-right">Phơi nhiễm ($)</th>
-										<th className="py-2 px-2.5 text-right">Điểm cao nhất</th>
-										<th className="py-2 px-2.5 text-center">Danh sách đen</th>
+										<th scope="col" className="py-2 px-2.5">Người dùng</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Tổng GD</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Bị gắn cờ</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Gian lận</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Phơi nhiễm ($)</th>
+										<th scope="col" className="py-2 px-2.5 text-right">Điểm cao nhất</th>
+										<th scope="col" className="py-2 px-2.5 text-center">Danh sách đen</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-dark-800/60 text-xs font-mono tabular-nums">

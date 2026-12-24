@@ -20,6 +20,9 @@ import {
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { MetricStrip } from '../../common/MetricStrip';
+import { Spinner } from '../../common/Spinner';
+import { EmptyState } from '../../common/EmptyState';
+import { Button } from '../../common/Button';
 import { detectionApi } from '@/api';
 import { investigationApi } from '../../../api/investigationApi';
 import { useProject, useActorContext } from '@/hooks';
@@ -31,23 +34,23 @@ const STATUS_BADGE_MAP: Record<
 	{ label: string; className: string; icon: typeof CheckCircle2 }
 > = {
 	COMPLETED: {
-		label: 'COMPLETED',
-		className: 'bg-emerald-500/12 text-emerald-400',
+		label: 'Hoàn tất',
+		className: 'bg-emerald-500/15 text-emerald-400',
 		icon: CheckCircle2,
 	},
 	RUNNING: {
-		label: 'RUNNING',
-		className: 'bg-brand-500/12 text-brand-400',
+		label: 'Đang chạy',
+		className: 'bg-brand-500/15 text-brand-400',
 		icon: RefreshCw,
 	},
 	PENDING: {
-		label: 'PENDING',
-		className: 'bg-amber-500/12 text-amber-400',
+		label: 'Đang chờ',
+		className: 'bg-amber-500/15 text-amber-400',
 		icon: Clock,
 	},
 	FAILED: {
-		label: 'FAILED',
-		className: 'bg-rose-500/12 text-rose-400',
+		label: 'Thất bại',
+		className: 'bg-rose-500/15 text-rose-400',
 		icon: AlertTriangle,
 	},
 };
@@ -192,32 +195,32 @@ export function DetectionJobsHubView() {
 						{
 							label: 'Tổng số phiên phát hiện',
 							value: kpis.totalJobs,
-							subtext: `${kpis.completedJobs} completed scans`,
-							icon: <Layers className="w-4 h-4" />,
-							iconClassName: 'bg-brand-500/12 text-brand-400',
+							subtext: `${kpis.completedJobs} phiên hoàn tất`,
+							icon: <Layers className="w-4 h-4" aria-hidden="true" />,
+							iconClassName: 'bg-brand-500/15 text-brand-400',
 						},
 						{
 							label: 'Số giao dịch đã quét',
 							value: kpis.totalScanned.toLocaleString(),
-							subtext: 'RAW artifacts & uploaded files',
-							icon: <Database className="w-4 h-4" />,
-							iconClassName: 'bg-sky-500/12 text-sky-400',
+							subtext: 'Tập dữ liệu & tệp tải lên',
+							icon: <Database className="w-4 h-4" aria-hidden="true" />,
+							iconClassName: 'bg-sky-500/15 text-sky-400',
 						},
 						{
 							label: 'Bất thường bị gắn cờ',
 							value: kpis.totalFlagged.toLocaleString(),
 							valueClassName: 'text-rose-400',
-							subtext: `Flagged rate: ${kpis.overallFlagRate}%`,
-							icon: <ShieldAlert className="w-4 h-4" />,
-							iconClassName: 'bg-rose-500/12 text-rose-400',
+							subtext: `Tỷ lệ gắn cờ: ${kpis.overallFlagRate}%`,
+							icon: <ShieldAlert className="w-4 h-4" aria-hidden="true" />,
+							iconClassName: 'bg-rose-500/15 text-rose-400',
 						},
 						{
 							label: 'Hồ sơ đã chuyển',
 							value: totalCases,
 							valueClassName: 'text-amber-400',
 							subtext: 'Xem trong hàng đợi điều tra →',
-							icon: <Briefcase className="w-4 h-4" />,
-							iconClassName: 'bg-amber-500/12 text-amber-400',
+							icon: <Briefcase className="w-4 h-4" aria-hidden="true" />,
+							iconClassName: 'bg-amber-500/15 text-amber-400',
 							onClick: () => navigate('/investigation'),
 						},
 					]}
@@ -226,7 +229,7 @@ export function DetectionJobsHubView() {
 				{/* Filter & Search Toolbar */}
 				<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
 					<div className="relative flex-1 max-w-md">
-						<Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+						<Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
 						<input
 							type="text"
 							value={searchQuery}
@@ -237,17 +240,22 @@ export function DetectionJobsHubView() {
 					</div>
 
 					<div className="flex items-center gap-1.5">
-						{(['ALL', 'COMPLETED', 'RUNNING', 'FAILED'] as const).map((st) => (
+						{([
+							{ id: 'ALL', label: 'Tất cả' },
+							{ id: 'COMPLETED', label: 'Hoàn tất' },
+							{ id: 'RUNNING', label: 'Đang chạy' },
+							{ id: 'FAILED', label: 'Thất bại' },
+						] as const).map((st) => (
 							<button
-								key={st}
+								key={st.id}
 								type="button"
-								onClick={() => setStatusFilter(st)}
-								className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${statusFilter === st
+								onClick={() => setStatusFilter(st.id)}
+								className={`px-3 py-1.5 rounded-lg text-xs font-medium transition focus-ring ${statusFilter === st.id
 									? 'bg-brand-600/20 text-brand-300'
 									: 'bg-dark-900 text-slate-400 border border-dark-700/60 hover:text-slate-200'
 									}`}
 							>
-								{st}
+								{st.label}
 							</button>
 						))}
 					</div>
@@ -256,44 +264,56 @@ export function DetectionJobsHubView() {
 				{/* Jobs Table */}
 				<div className="rounded-xl bg-dark-900 border border-dark-700/60 overflow-hidden shadow-sm">
 					{isLoading ? (
-						<div className="p-12 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
-							<RefreshCw className="w-5 h-5 animate-spin text-brand-400" />
-							<span>Đang tải các phiên phát hiện...</span>
+						<div className="py-12">
+							<Spinner label="Đang tải các phiên phát hiện..." />
 						</div>
 					) : filteredJobs.length === 0 ? (
-						<div className="p-12 text-center space-y-3 max-w-md mx-auto">
-							<div className="w-11 h-11 rounded-xl bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-400 mx-auto">
-								<ShieldCheck className="w-5 h-5" />
-							</div>
-							<h3 className="text-sm font-semibold text-slate-200">
-								Chưa có phiên phát hiện nào
-							</h3>
-							<p className="text-xs text-slate-400 leading-relaxed">
-								Khởi tạo một phiên quét phát hiện gian lận mới bằng cách chọn tập dữ liệu ở bước dữ liệu thô hoặc tải trực tiếp tệp giao dịch lên để chấm điểm với AI Model và bộ luật ACTIVE.
-							</p>
-							<button
-								type="button"
-								onClick={() => navigate('/detection/new')}
-								className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-xs font-semibold text-white inline-flex items-center gap-2 transition"
-							>
-								<Play className="w-3.5 h-3.5 fill-current" />
-								Bắt đầu phiên phát hiện đầu tiên
-							</button>
-						</div>
+						<EmptyState
+							icon={<ShieldCheck className="w-5 h-5 text-brand-400" aria-hidden="true" />}
+							title={
+								jobs.length === 0
+									? 'Chưa có phiên phát hiện nào'
+									: 'Không tìm thấy phiên phát hiện phù hợp'
+							}
+							description={
+								jobs.length === 0
+									? 'Khởi tạo một phiên quét phát hiện gian lận mới bằng cách chọn tập dữ liệu ở bước dữ liệu thô hoặc tải trực tiếp tệp giao dịch lên để chấm điểm với mô hình AI và bộ luật đang hoạt động.'
+									: 'Thử điều chỉnh từ khóa tìm kiếm hoặc bộ lọc trạng thái.'
+							}
+							action={
+								jobs.length === 0 && canCreateDetection ? (
+									<Button onClick={() => navigate('/detection/new')}>
+										<Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+										<span>Bắt đầu phiên phát hiện đầu tiên</span>
+									</Button>
+								) : jobs.length > 0 ? (
+									<Button
+										variant="secondary"
+										onClick={() => {
+											setSearchQuery('');
+											setStatusFilter('ALL');
+										}}
+									>
+										Đặt lại bộ lọc
+									</Button>
+								) : undefined
+							}
+						/>
 					) : (
 						<div className="overflow-x-auto">
 							<table className="w-full text-left border-collapse">
+								<caption className="sr-only">Danh sách phiên phát hiện gian lận</caption>
 								<thead>
 									<tr className="border-b border-dark-800 bg-dark-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-										<th className="py-3 px-4">Phiên phát hiện</th>
-										<th className="py-3 px-4">Nguồn đầu vào</th>
-										<th className="py-3 px-4">Hybrid Engine Config</th>
-										<th className="py-3 px-4">Trạng thái</th>
-										<th className="py-3 px-4">Chủ sở hữu</th>
-										<th className="py-3 px-4 text-right">Records</th>
-										<th className="py-3 px-4 text-right">Decision Breakdown</th>
-										<th className="py-3 px-4 text-right">Runtime</th>
-										<th className="py-3 px-4 text-right">Thao tác</th>
+										<th scope="col" className="py-3 px-4">Phiên phát hiện</th>
+										<th scope="col" className="py-3 px-4">Nguồn đầu vào</th>
+										<th scope="col" className="py-3 px-4">Cấu hình kết hợp</th>
+										<th scope="col" className="py-3 px-4">Trạng thái</th>
+										<th scope="col" className="py-3 px-4">Chủ sở hữu</th>
+										<th scope="col" className="py-3 px-4 text-right">Bản ghi</th>
+										<th scope="col" className="py-3 px-4 text-right">Phân bổ quyết định</th>
+										<th scope="col" className="py-3 px-4 text-right">Thời lượng</th>
+										<th scope="col" className="py-3 px-4 text-right">Thao tác</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-dark-800/70 text-xs">
@@ -378,8 +398,8 @@ export function DetectionJobsHubView() {
 															</span>
 														)}
 														<span
-															className={`px-1.5 py-0.2 rounded text-[10px] font-medium ${job.use_rules
-																? 'bg-amber-500/12 text-amber-300'
+															className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${job.use_rules
+																? 'bg-amber-500/15 text-amber-300'
 																: 'bg-dark-800 text-slate-500'
 																}`}
 														>
@@ -418,19 +438,19 @@ export function DetectionJobsHubView() {
 															<div className="flex items-center justify-end gap-1.5 font-mono text-[11px]">
 																<span
 																	title="Chặn ngay (REJECT)"
-																	className="px-1.5 py-0.5 rounded bg-rose-500/12 text-rose-300"
+																	className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300"
 																>
 																	R: {rejectCount}
 																</span>
 																<span
 																	title="Xem xét thủ công (REVIEW)"
-																	className="px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-300"
+																	className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300"
 																>
 																	V: {reviewCount}
 																</span>
 																<span
 																	title="Sạch (ALLOW)"
-																	className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-400"
+																	className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400"
 																>
 																	A: {allowCount}
 																</span>

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
 	UploadCloud,
 	FolderOpen,
@@ -56,6 +56,15 @@ export const ImportCustomModelModal: React.FC<ImportCustomModelModalProps> = ({
 	const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+	useEffect(() => {
+		if (!isOpen) return;
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !isSubmitting) onClose();
+		};
+		window.addEventListener('keydown', handleKeyDown);
+		return () => window.removeEventListener('keydown', handleKeyDown);
+	}, [isOpen, isSubmitting, onClose]);
 
 	if (!isOpen) {
 		return null;
@@ -200,13 +209,16 @@ export const ImportCustomModelModal: React.FC<ImportCustomModelModalProps> = ({
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="import-plugin-modal-title"
+			onClick={(event) => {
+				if (event.target === event.currentTarget && !isSubmitting) onClose();
+			}}
 		>
-			<div className="w-full max-w-2xl bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+			<div className="w-full max-w-2xl bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-zoom-in">
 				{/* Header */}
 				<div className="flex items-start justify-between p-5 border-b border-dark-800 bg-dark-950/60">
 					<div className="flex items-center gap-3">
 						<div className="w-9 h-9 rounded-xl bg-brand-500/15 border border-brand-500/30 flex items-center justify-center text-brand-400">
-							<Code2 className="w-4 h-4" />
+							<Code2 className="w-4 h-4" aria-hidden="true" />
 						</div>
 						<div>
 							<h2 id="import-plugin-modal-title" className="text-sm font-bold text-slate-100">
@@ -221,9 +233,9 @@ export const ImportCustomModelModal: React.FC<ImportCustomModelModalProps> = ({
 						type="button"
 						onClick={onClose}
 						aria-label="Đóng hộp thoại"
-						className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-dark-800 transition"
+						className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-dark-800 transition focus-ring"
 					>
-						<X className="w-4 h-4" />
+						<X className="w-4 h-4" aria-hidden="true" />
 					</button>
 				</div>
 

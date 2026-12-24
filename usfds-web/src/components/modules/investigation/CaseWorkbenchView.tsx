@@ -241,7 +241,7 @@ function CaseWorkbench({
 						type="button"
 						aria-label="Đóng thông báo"
 						onClick={dismissNotice}
-						className="rounded p-1 text-emerald-300 hover:bg-emerald-900/40 hover:text-emerald-100 focus-ring"
+						className="rounded p-1 text-emerald-300 hover:bg-emerald-900/40 hover:text-emerald-200 focus-ring"
 					>
 						<X size={14} aria-hidden="true" />
 					</button>
@@ -288,7 +288,7 @@ function CaseWorkbench({
 								<span>Hành vi &amp; đường cơ sở</span>
 								{anomalyCount > 0 && (
 									<span
-										className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums ${
+										className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
 											activeTab === 'behavior'
 												? 'bg-white/20 text-white'
 												: 'bg-rose-500/20 text-rose-300'
@@ -329,7 +329,7 @@ function CaseWorkbench({
 								<span>Thuộc tính &amp; liên quan</span>
 								{workbench.related_total > 0 && (
 									<span
-										className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold tabular-nums ${
+										className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
 											activeTab === 'details'
 												? 'bg-white/20 text-white'
 												: 'bg-dark-800 text-slate-300'

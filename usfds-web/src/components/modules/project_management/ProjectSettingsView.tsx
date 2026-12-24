@@ -25,6 +25,7 @@ import {
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
+import { ConfirmDialog } from '../../common/ConfirmDialog';
 import { useProject } from '../../../hooks/useProjects';
 import { useActorContext } from '@/hooks/useActorContext';
 import {
@@ -60,6 +61,7 @@ export const ProjectSettingsView: React.FC = () => {
 
 	const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 	const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
+	const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
 	const [colSearch, setColSearch] = useState('');
 	const [isResetting, setIsResetting] = useState(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -161,25 +163,24 @@ export const ProjectSettingsView: React.FC = () => {
 		}
 	};
 
-	const handleResetSchema = async () => {
+	const handleResetSchema = () => {
 		if (!canResetSchema) {
 			return;
 		}
-		if (
-			!window.confirm(
-				`Bạn có chắc muốn mở khóa và đặt lại lược đồ thô của dự án "${currentProject.project_name}"?`
-			)
-		) {
-			return;
-		}
+		setIsResetConfirmOpen(true);
+	};
+
+	const handleConfirmResetSchema = async () => {
 		setIsResetting(true);
 		setErrorMsg(null);
 		setSuccessMsg(null);
 		try {
 			await resetProjectSchema(currentProject.project_id);
 			setSuccessMsg('Đã mở khóa và đặt lại lược đồ thô về trạng thái chưa khóa.');
+			setIsResetConfirmOpen(false);
 		} catch (err: any) {
 			setErrorMsg(err?.message || 'Không thể đặt lại lược đồ thô.');
+			setIsResetConfirmOpen(false);
 		} finally {
 			setIsResetting(false);
 		}
@@ -646,6 +647,17 @@ export const ProjectSettingsView: React.FC = () => {
 				isSubmitting={isMutating}
 				onConfirm={handleConfirmArchiveProject}
 				onCancel={() => setIsArchiveModalOpen(false)}
+			/>
+
+			<ConfirmDialog
+				isOpen={isResetConfirmOpen}
+				title="Mở khóa và đặt lại lược đồ thô"
+				description={`Bạn có chắc muốn mở khóa và đặt lại lược đồ thô của dự án "${currentProject.project_name}"? Dự án sẽ quay về trạng thái chưa khóa lược đồ.`}
+				confirmLabel="Đặt lại lược đồ thô"
+				variant="warning"
+				isSubmitting={isResetting}
+				onConfirm={handleConfirmResetSchema}
+				onCancel={() => setIsResetConfirmOpen(false)}
 			/>
 		</div>
 	);

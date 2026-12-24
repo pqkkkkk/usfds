@@ -26,6 +26,8 @@ export function useDatasetPipeline(
   const artifactIdParam = searchParams.get('artifactId');
 
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [stepNotice, setStepNotice] = useState<string | null>(null);
+  const dismissStepNotice = useCallback(() => setStepNotice(null), []);
 
   // Fetch dataset detail
   const {
@@ -220,9 +222,10 @@ export function useDatasetPipeline(
     // Check if step is locked
     const targetStep = pipelineSteps.find(s => s.id === targetStepId);
     if (targetStep?.state === 'locked') {
-      alert('Bước này chưa sẵn sàng. Vui lòng hoàn thành bước Ánh xạ lược đồ trước.');
+      setStepNotice('Bước này chưa sẵn sàng. Vui lòng hoàn thành bước Ánh xạ lược đồ trước.');
       return;
     }
+    setStepNotice(null);
 
     // Determine which artifactId to keep in URL
     let nextArtifactId = artifactIdParam;
@@ -282,9 +285,10 @@ export function useDatasetPipeline(
       handleStepSelect('step-mapping');
     } else if (currentStepId === 'step-mapping') {
       if (!activeMappedArtifact) {
-        alert('Vui lòng cấu hình và nhấn "Lưu ánh xạ lược đồ" để tạo artifact đã ánh xạ trước khi xem báo cáo kiểm định.');
+        setStepNotice('Vui lòng cấu hình và nhấn "Lưu ánh xạ lược đồ" để tạo artifact đã ánh xạ trước khi xem báo cáo kiểm định.');
         return;
       }
+      setStepNotice(null);
       handleStepSelect('step-validation');
     } else if (currentStepId === 'step-validation') {
       handleStepSelect('step-feature-eng');
@@ -441,6 +445,8 @@ export function useDatasetPipeline(
     isExportModalOpen,
     setIsExportModalOpen,
     exportTargetArtifact,
+    stepNotice,
+    dismissStepNotice,
     refetch,
 
     // Schema Mapping Action & Status

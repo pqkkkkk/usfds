@@ -98,7 +98,7 @@ describe('M3 Feature visibility in Shell & Route Guards', () => {
 		expect(screen.queryByText('Dự án mới')).not.toBeInTheDocument();
 
 		// Omnisearch hides "Quản lý mô hình"
-		await user.click(screen.getByRole('button', { name: /Tìm kiếm tập dữ liệu/i }));
+		await user.click(screen.getByRole('button', { name: /Chuyển nhanh mô-đun|Mở tìm kiếm nhanh mô-đun/i }));
 		expect(screen.getByRole('dialog', { name: 'Tìm kiếm nhanh' })).toBeInTheDocument();
 		expect(screen.queryByText(/Quản lý mô hình/i)).not.toBeInTheDocument();
 

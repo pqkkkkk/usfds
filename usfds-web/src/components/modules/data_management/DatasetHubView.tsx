@@ -16,6 +16,10 @@ import {
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
+import { MetricStrip } from '../../common/MetricStrip';
+import { Spinner } from '../../common/Spinner';
+import { EmptyState } from '../../common/EmptyState';
+import { Button } from '../../common/Button';
 import { ImportDatasetModal } from './ImportDatasetModal';
 import { IngestionOperationsSection } from './IngestionOperationsSection';
 import { CombineDatasetsModal } from './CombineDatasetsModal';
@@ -174,59 +178,37 @@ export const DatasetHubView = () => {
           </div>
         )}
         {/* KPI Metrics Summary */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Card 1: Total Datasets */}
-          <div className="p-4 rounded-2xl bg-dark-900 border border-dark-800 space-y-2">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-[11px] font-bold uppercase tracking-wider">Tổng số tập dữ liệu</span>
-              <Database className="w-4 h-4 text-brand-400" />
-            </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black text-slate-100 font-mono tracking-tight">{metrics.totalDatasetsCount}</span>
-              <span className="text-xs text-slate-400">Tập dữ liệu</span>
-              <span className="text-slate-600">•</span>
-              <span className="text-xs text-brand-400 font-mono font-bold">{metrics.totalArtifactsCount}</span>
-              <span className="text-xs text-slate-400">Artifacts</span>
-            </div>
-          </div>
-
-          {/* Card 2: Model-Ready Feature Sets */}
-          <div className="p-4 rounded-2xl bg-dark-900 border border-dark-800 space-y-2">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-[11px] font-bold uppercase tracking-wider">Tập dữ liệu sẵn sàng cho mô hình</span>
-            </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black text-slate-100 font-mono tracking-tight">{metrics.readyDatasetsCount}</span>
-              <span className="text-xs text-slate-400">Tập dữ liệu đã sẵn sàng</span>
-            </div>
-            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-dark-850">
-              <span className="text-purple-400 font-medium">Đã tiền xử lý</span>
-            </div>
-          </div>
-
-          {/* Card 3: Quality Score */}
-          <div className="p-4 rounded-2xl bg-dark-900 border border-dark-800 space-y-2">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-[11px] font-bold uppercase tracking-wider">Chất lượng dữ liệu trung bình</span>
-              <span className="text-[10px] font-bold font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                OPTIMAL
-              </span>
-            </div>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-black text-emerald-400 font-mono tracking-tight">94.8</span>
-              <span className="text-xs text-slate-400 font-mono">/ 100</span>
-            </div>
-            <div className="space-y-1">
-              <div className="h-1.5 w-full bg-dark-800 rounded-full overflow-hidden">
-                <div className="h-full bg-emerald-500 w-[94.8%] rounded-full shadow-glow-emerald" />
-              </div>
-              <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                <span>98,2% đạt kiểm tra lược đồ</span>
-                <span className="text-emerald-400">0 critical drift</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <MetricStrip
+          aria-label="Thống kê tập dữ liệu"
+          items={[
+            {
+              label: 'Tổng số tập dữ liệu',
+              value: metrics.totalDatasetsCount,
+              subtext: `${metrics.totalArtifactsCount} artifacts · ${metrics.inferenceCount} Inference`,
+              icon: <Database className="w-4 h-4" aria-hidden="true" />,
+              iconClassName: 'bg-brand-500/15 text-brand-400',
+            },
+            {
+              label: 'Tập dữ liệu sẵn sàng cho mô hình',
+              value: metrics.readyDatasetsCount,
+              valueClassName: 'text-purple-400',
+              subtext: metrics.pendingLabelsCount > 0 ? `${metrics.pendingLabelsCount} tập đang chờ nhãn` : 'Đã tiền xử lý',
+              icon: <Layers className="w-4 h-4" aria-hidden="true" />,
+              iconClassName: 'bg-purple-500/15 text-purple-400',
+            },
+            {
+              label: 'Chất lượng dữ liệu trung bình',
+              value: metrics.avgQualityScore !== null ? `${metrics.avgQualityScore.toFixed(1)} / 100` : '—',
+              valueClassName: metrics.avgQualityScore !== null ? 'text-emerald-400' : 'text-slate-400',
+              subtext:
+                metrics.avgQualityScore !== null
+                  ? `Trung bình trên ${metrics.scoredDatasetsCount} tập dữ liệu`
+                  : 'Chưa có điểm đánh giá',
+              icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
+              iconClassName: 'bg-emerald-500/15 text-emerald-400',
+            },
+          ]}
+        />
 
         {/* Filter Bar Controls */}
         <div className="flex flex-col gap-3">
@@ -348,39 +330,71 @@ export const DatasetHubView = () => {
 
         {/* Datasets Catalog Table */}
         <div className="border border-dark-800 rounded-2xl overflow-hidden bg-dark-900/60 shadow-xl">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-dark-800 bg-dark-950 text-[10px] uppercase tracking-wider text-slate-400 font-mono">
-                  <th className="py-3.5 px-4 w-10">
-                    <input
-                      type="checkbox"
-                      aria-label="Chọn tất cả tập dữ liệu"
-                      checked={isAllSelected}
-                      onChange={toggleSelectAll}
-                      className="rounded border-dark-700 text-brand-500 focus:ring-brand-500"
-                    />
-                  </th>
-                  <th className="py-3.5 px-4 font-semibold">Tên Dataset</th>
-                  <th className="py-3.5 px-4 font-semibold">Phân loại dữ liệu</th>
-                  <th className="py-3.5 px-4 font-semibold">PII</th>
-                  <th className="py-3.5 px-4 font-semibold">Giai đoạn mới nhất</th>
-                  <th className="py-3.5 px-4 font-semibold">Điểm chất lượng</th>
-                  <th className="py-3.5 px-4 font-semibold">Artifacts</th>
-                  <th className="py-3.5 px-4 font-semibold">Chủ sở hữu</th>
-                  <th className="py-3.5 px-4 font-semibold">Thời gian tạo</th>
-                  <th className="py-3.5 px-4 font-semibold text-right">Thao tác</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-dark-850">
-                {filteredDatasets.length === 0 ? (
-                  <tr>
-                    <td colSpan={10} className="py-12 text-center text-slate-500">
-                      Không tìm thấy tập dữ liệu nào phù hợp.
-                    </td>
+          {isLoading && filteredDatasets.length === 0 ? (
+            <div className="py-12">
+              <Spinner label="Đang tải danh sách tập dữ liệu..." />
+            </div>
+          ) : filteredDatasets.length === 0 ? (
+            <EmptyState
+              title={
+                searchQuery || selectedStageTab !== 'all' || purposeFilter !== 'all' || readinessFilter !== 'all'
+                  ? 'Không tìm thấy tập dữ liệu phù hợp'
+                  : 'Chưa có tập dữ liệu nào'
+              }
+              description={
+                searchQuery || selectedStageTab !== 'all' || purposeFilter !== 'all' || readinessFilter !== 'all'
+                  ? 'Thử thay đổi từ khóa tìm kiếm hoặc các bộ lọc giai đoạn/nguồn dữ liệu.'
+                  : 'Nhập tập dữ liệu đầu tiên để bắt đầu chuẩn hóa lược đồ, kiểm tra chất lượng và huấn luyện mô hình.'
+              }
+              action={
+                searchQuery || selectedStageTab !== 'all' || purposeFilter !== 'all' || readinessFilter !== 'all' ? (
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedStageTab('all');
+                      setPurposeFilter('all');
+                      setReadinessFilter('all');
+                    }}
+                  >
+                    Đặt lại bộ lọc
+                  </Button>
+                ) : canCreateDataset ? (
+                  <Button onClick={() => setIsImportModalOpen(true)}>
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    <span>Nhập tập dữ liệu đầu tiên</span>
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <caption className="sr-only">Danh sách tập dữ liệu trong dự án</caption>
+                <thead>
+                  <tr className="border-b border-dark-800 bg-dark-950 text-[10px] uppercase tracking-wider text-slate-400 font-mono">
+                    <th scope="col" className="py-3 px-3 w-9">
+                      <input
+                        type="checkbox"
+                        aria-label="Chọn tất cả tập dữ liệu"
+                        checked={isAllSelected}
+                        onChange={toggleSelectAll}
+                        className="rounded border-dark-700 text-brand-500 focus:ring-brand-500"
+                      />
+                    </th>
+                    <th scope="col" className="py-3 px-3 font-semibold">Tên tập dữ liệu</th>
+                    <th scope="col" className="py-3 px-2.5 font-semibold whitespace-nowrap">Phân loại</th>
+                    <th scope="col" className="py-3 px-2.5 font-semibold whitespace-nowrap">PII</th>
+                    <th scope="col" className="py-3 px-2.5 font-semibold whitespace-nowrap">Giai đoạn</th>
+                    <th scope="col" className="py-3 px-2.5 font-semibold whitespace-nowrap">Chất lượng</th>
+                    <th scope="col" className="py-3 px-2.5 font-semibold whitespace-nowrap">Artifacts</th>
+                    <th scope="col" className="py-3 px-2.5 font-semibold whitespace-nowrap">Chủ sở hữu</th>
+                    <th scope="col" className="py-3 px-2.5 font-semibold whitespace-nowrap">Ngày tạo</th>
+                    <th scope="col" className="py-3 px-3 font-semibold text-right whitespace-nowrap">Thao tác</th>
                   </tr>
-                ) : (
-                  filteredDatasets.map((dataset) => {
+                </thead>
+                <tbody className="divide-y divide-dark-850">
+                  {filteredDatasets.map((dataset) => {
                     const isChecked = selectedIds.includes(dataset.dataset_id);
                     const stage = dataset.latest_stage || 'RAW';
                     const score = dataset.quality_score;
@@ -393,7 +407,7 @@ export const DatasetHubView = () => {
                           }`}
                       >
                         {/* Checkbox */}
-                        <td className="py-3.5 px-4" onClick={(e) => e.stopPropagation()}>
+                        <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
                             aria-label={`Chọn tập dữ liệu ${dataset.dataset_name}`}
@@ -404,36 +418,36 @@ export const DatasetHubView = () => {
                         </td>
 
                         {/* Tên Dataset & Description */}
-                        <td className="py-3.5 px-4">
+                        <td className="py-3 px-3 max-w-[230px]">
                           <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-bold text-slate-100 font-mono group-hover:text-brand-300 transition">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-100 font-mono group-hover:text-brand-300 transition truncate">
                                 {dataset.dataset_name}
                               </span>
                               {(dataset.dataset_purpose || 'TRAINING') === 'INFERENCE' && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30 whitespace-nowrap">
                                   Inference
                                 </span>
                               )}
                               {dataset.training_readiness === 'PENDING_LABELS' ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 whitespace-nowrap">
                                   <Clock className="w-3 h-3 text-amber-400" aria-hidden="true" />
                                   Chờ nhãn
                                 </span>
                               ) : (dataset.dataset_purpose || 'TRAINING') === 'INFERENCE' ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap">
                                   <CheckCircle2 className="w-3 h-3 text-emerald-400" aria-hidden="true" />
                                   Sẵn sàng
                                 </span>
                               ) : null}
                               {dataset.latest_feedback_job && (
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-dark-800 text-slate-300 border border-dark-700">
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-dark-800 text-slate-300 border border-dark-700 whitespace-nowrap">
                                   Phản hồi: {FEEDBACK_JOB_STATUS_LABELS[dataset.latest_feedback_job.status] || dataset.latest_feedback_job.status}
                                 </span>
                               )}
                               {dataset.status === 'ARCHIVED' && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                  <Archive className="w-3 h-3 text-amber-400" />
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 whitespace-nowrap">
+                                  <Archive className="w-3 h-3 text-amber-400" aria-hidden="true" />
                                   Đã lưu trữ
                                 </span>
                               )}
@@ -445,27 +459,27 @@ export const DatasetHubView = () => {
                         </td>
 
                         {/* Phân loại dữ liệu */}
-                        <td className="py-3.5 px-4 font-mono">
+                        <td className="py-3 px-2.5 font-mono whitespace-nowrap">
                           <span className="px-2 py-0.5 rounded text-[10px] bg-dark-800 border border-dark-700 text-slate-300">
                             {dataset.data_classification || 'INTERNAL'}
                           </span>
                         </td>
 
                         {/* PII */}
-                        <td className="py-3.5 px-4 font-mono">
+                        <td className="py-3 px-2.5 font-mono whitespace-nowrap">
                           {dataset.contains_pii ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/10 text-rose-300 border border-rose-500/30 text-[10px]">
-                              <ShieldAlert className="w-3 h-3 text-rose-400" />
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-300 border border-rose-500/30 text-[10px]">
+                              <ShieldAlert className="w-3 h-3 text-rose-400" aria-hidden="true" />
                               PII
                             </span>
                           ) : (
-                            <span className="text-[10px] text-slate-500">Không có</span>
+                            <span className="text-[10px] text-slate-500">Không</span>
                           )}
                         </td>
 
                         {/* Stage mới nhất */}
-                        <td className="py-3.5 px-4">
-                          <span className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${stage === 'PRE_PROCESSED' || stage === 'FEATURE_ENGINEERED'
+                        <td className="py-3 px-2.5 whitespace-nowrap">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${stage === 'PRE_PROCESSED' || stage === 'FEATURE_ENGINEERED'
                             ? 'bg-purple-500/15 text-purple-300 border-purple-500/40 shadow-glow-purple'
                             : stage === 'MAPPED'
                               ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
@@ -476,45 +490,46 @@ export const DatasetHubView = () => {
                         </td>
 
                         {/* Quality Score */}
-                        <td className="py-3.5 px-4 font-mono">
+                        <td className="py-3 px-2.5 font-mono whitespace-nowrap">
                           {score !== null && score !== undefined ? (
                             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] text-emerald-300 font-bold">
-                              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                              <CheckCircle2 className="w-3 h-3 text-emerald-400" aria-hidden="true" />
                               <span>{score.toFixed(1)}/100</span>
                             </div>
                           ) : (
-                            <span className="text-[10px] text-slate-500">Không có</span>
+                            <span className="text-[10px] text-slate-500">—</span>
                           )}
                         </td>
 
                         {/* Artifacts Count */}
-                        <td className="py-3.5 px-4 font-mono text-slate-300">
-                          <span className="flex items-center gap-1.5">
-                            <Layers className="w-3.5 h-3.5 text-slate-500" />
-                            {dataset.artifacts_count || 1} versions
+                        <td className="py-3 px-2.5 font-mono text-slate-300 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1">
+                            <Layers className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                            <span>{dataset.artifacts_count || 1} bản</span>
                           </span>
                         </td>
 
                         {/* Chủ sở hữu */}
-                        <td className="py-3.5 px-4">
+                        <td className="py-3 px-2.5 whitespace-nowrap">
                           <OwnerBadge owner={dataset.owner} userId={dataset.user_id} />
                         </td>
 
                         {/* Thời gian tạo */}
-                        <td className="py-3.5 px-4 text-slate-400 text-[11px] font-mono">
-                          {dataset.created_at ? new Date(dataset.created_at).toLocaleDateString() : 'Recent'}
+                        <td className="py-3 px-2.5 text-slate-400 text-[11px] font-mono whitespace-nowrap">
+                          {dataset.created_at ? new Date(dataset.created_at).toLocaleDateString('vi-VN') : '—'}
                         </td>
 
                         {/* Row Actions: Chỉ Delete và Open Detail */}
-                        <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
-                          <div className="flex items-center justify-end gap-2">
+                        <td className="py-3 px-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center justify-end gap-1.5">
                             {/* Open Detail Button */}
                             <button
+                              type="button"
                               onClick={() => navigate(`/datasets/${dataset.dataset_id}`)}
-                              className="px-3 py-1.5 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/40 text-brand-300 text-xs font-semibold transition flex items-center gap-1"
+                              className="px-2.5 py-1 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/40 text-brand-300 text-xs font-semibold transition inline-flex items-center gap-1 whitespace-nowrap focus-ring"
                             >
-                              <span>Mở chi tiết</span>
-                              <ArrowRight className="w-3 h-3" />
+                              <span>Chi tiết</span>
+                              <ArrowRight className="w-3 h-3" aria-hidden="true" />
                             </button>
 
                             {/* Archive / Restore Button */}
@@ -548,11 +563,11 @@ export const DatasetHubView = () => {
                         </td>
                       </tr>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
           {hasNextPage && (
             <div className="p-3 border-t border-dark-800 flex justify-center bg-dark-950/40">
               <button

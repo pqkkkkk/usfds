@@ -139,34 +139,36 @@ export const InsightReportModule: React.FC = () => {
 					{ label: 'Phân tích & Báo cáo', href: '/reports' },
 					{ label: activeTabMeta.label },
 				]}
-				actions={
-					<nav
-						className="inline-flex flex-wrap items-center rounded-lg border border-dark-700 bg-dark-900 p-1 text-xs"
-						aria-label="Thẻ phân tích & báo cáo"
-					>
-						{visibleTabs.map((tab) => {
-							const isActive = effectiveTab === tab.key;
-							return (
-								<button
-									key={tab.key}
-									type="button"
-									onClick={() => handleTabChange(tab.key)}
-									className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
-										isActive
-											? 'bg-brand-600 text-white shadow-sm'
-											: 'text-slate-300 hover:text-slate-100'
-									}`}
-								>
-									{tab.icon}
-									<span>{tab.label}</span>
-								</button>
-							);
-						})}
-					</nav>
-				}
 			/>
 
-			<main className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+			<div className="border-b border-dark-700/80 bg-dark-900/60 px-6 shrink-0">
+				<nav
+					className="flex items-center gap-1 overflow-x-auto -mb-px text-xs"
+					aria-label="Thẻ phân tích & báo cáo"
+				>
+					{visibleTabs.map((tab) => {
+						const isActive = effectiveTab === tab.key;
+						return (
+							<button
+								key={tab.key}
+								type="button"
+								aria-current={isActive ? 'page' : undefined}
+								onClick={() => handleTabChange(tab.key)}
+								className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 font-medium transition-colors cursor-pointer whitespace-nowrap focus-ring ${
+									isActive
+										? 'border-brand-500 text-brand-400 font-semibold'
+										: 'border-transparent text-slate-400 hover:text-slate-200'
+								}`}
+							>
+								{tab.icon}
+								<span>{tab.label}</span>
+							</button>
+						);
+					})}
+				</nav>
+			</div>
+
+			<div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
 				{isProjectLoading ? (
 					<div className="rounded-xl border border-dark-700/80 bg-dark-900 p-6 text-sm text-slate-300">
 						Đang tải ngữ cảnh dự án...
@@ -331,7 +333,7 @@ export const InsightReportModule: React.FC = () => {
 						)}
 					</>
 				)}
-			</main>
+			</div>
 		</div>
 	);
 };

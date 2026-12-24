@@ -504,7 +504,7 @@ export function SystemMetadataAdminTab() {
 														<button
 															type="button"
 															onClick={cancelEdit}
-															className="inline-flex items-center gap-1 px-2 py-1 rounded bg-dark-800 border border-dark-700 text-slate-300 hover:text-white text-xs"
+															className="inline-flex items-center gap-1 px-2 py-1 rounded bg-dark-800 border border-dark-700 text-slate-300 hover:text-slate-100 text-xs"
 														>
 															<X className="w-3 h-3" aria-hidden="true" />
 															Hủy
@@ -516,7 +516,7 @@ export function SystemMetadataAdminTab() {
 															type="button"
 															data-testid={`edit-column-${col.column_key}`}
 															onClick={() => startEdit(col)}
-															className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-dark-800 border border-dark-700 text-slate-300 hover:text-white"
+															className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-dark-800 border border-dark-700 text-slate-300 hover:text-slate-100"
 														>
 															<Edit3 className="w-3 h-3" aria-hidden="true" />
 															Sửa

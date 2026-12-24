@@ -810,13 +810,14 @@ export const SchemaMappingWorkspace = ({
 					<div className="border border-dark-800 rounded-xl overflow-hidden bg-dark-950/70">
 						<div className="overflow-x-auto">
 							<table className="w-full text-left text-xs">
+								<caption className="sr-only">Bảng ánh xạ lược đồ cột dữ liệu</caption>
 								<thead>
 									<tr className="border-b border-dark-800 bg-dark-950 text-[10px] uppercase tracking-wider text-slate-400 font-mono">
-										<th className="py-3 px-4 font-semibold w-1/4">Trường đích chuẩn</th>
-										<th className="py-3 px-4 font-semibold w-1/4">Cột nguồn</th>
-										<th className="py-3 px-4 font-semibold w-1/4">Phân tích / cấu hình</th>
-										<th className="py-3 px-4 font-semibold w-1/6">Giá trị mẫu</th>
-										<th className="py-3 px-4 font-semibold text-center w-12">Thao tác</th>
+										<th scope="col" className="py-3 px-4 font-semibold w-1/4">Trường đích chuẩn</th>
+										<th scope="col" className="py-3 px-4 font-semibold w-1/4">Cột nguồn</th>
+										<th scope="col" className="py-3 px-4 font-semibold w-1/4">Phân tích / cấu hình</th>
+										<th scope="col" className="py-3 px-4 font-semibold w-1/6">Giá trị mẫu</th>
+										<th scope="col" className="py-3 px-4 font-semibold text-center w-12">Thao tác</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-dark-850">
@@ -838,7 +839,7 @@ export const SchemaMappingWorkspace = ({
 													<div className="flex items-center gap-1.5">
 														<span className="font-mono text-xs font-bold text-slate-100">event_id</span>
 														<span className="text-rose-400 font-bold">*</span>
-														<span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
+														<span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
 															STRING
 														</span>
 													</div>
@@ -887,7 +888,7 @@ export const SchemaMappingWorkspace = ({
 													<div className="flex items-center gap-1.5">
 														<span className="font-mono text-xs font-bold text-slate-100">timestamp</span>
 														<span className="text-rose-400 font-bold">*</span>
-														<span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
+														<span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
 															DATETIME
 														</span>
 													</div>
@@ -950,7 +951,7 @@ export const SchemaMappingWorkspace = ({
 													<div className="flex items-center gap-1.5">
 														<span className="font-mono text-xs font-bold text-slate-100">amount</span>
 														<span className="text-rose-400 font-bold">*</span>
-														<span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
+														<span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
 															NUMERIC
 														</span>
 													</div>
@@ -999,7 +1000,7 @@ export const SchemaMappingWorkspace = ({
 													<div className="flex items-center gap-1.5">
 														<span className="font-mono text-xs font-bold text-slate-100">user_id</span>
 														<span className="text-rose-400 font-bold">*</span>
-														<span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
+														<span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
 															STRING
 														</span>
 													</div>
@@ -1048,7 +1049,7 @@ export const SchemaMappingWorkspace = ({
 													<div className="flex items-center gap-1.5">
 														<span className="font-mono text-xs font-bold text-slate-100">label</span>
 														<span className="text-rose-400 font-bold">*</span>
-														<span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
+														<span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
 															NUMERIC (0/1)
 														</span>
 													</div>
@@ -1230,7 +1231,7 @@ export const SchemaMappingWorkspace = ({
 														<div className="flex items-center gap-1.5">
 															<span className="font-mono text-xs font-bold text-slate-100">{col.column_key}</span>
 															<span className="text-rose-400 font-bold">*</span>
-															<span className="px-1.5 py-0.2 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
+															<span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-dark-800 text-slate-400 border border-dark-700">
 																{col.logical_type}
 															</span>
 														</div>

@@ -53,7 +53,7 @@ export function EvidenceTabPanel({
 				<div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200">
 					<AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
 					<div>
-						<p className="font-semibold text-amber-100">Tài khoản mới / Chưa có lịch sử giao dịch</p>
+						<p className="font-semibold text-amber-200">Tài khoản mới / Chưa có lịch sử giao dịch</p>
 						<p className="mt-0.5 text-[11px] text-amber-300/90">
 							Chưa có lịch sử người dùng trong khoảng thời gian đã chọn — đang đối chiếu với đường cơ sở toàn quần thể.
 						</p>
@@ -324,7 +324,7 @@ export function BehaviorBaselineTabPanel({
 				<div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-950/30 px-4 py-3 text-xs text-amber-200">
 					<AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
 					<div>
-						<p className="font-semibold text-amber-100">Tài khoản mới / Chưa có lịch sử giao dịch</p>
+						<p className="font-semibold text-amber-200">Tài khoản mới / Chưa có lịch sử giao dịch</p>
 						<p className="mt-0.5 text-[11px] text-amber-300/90">
 							Chưa có dữ liệu cá nhân trong {days} ngày gần đây. Đang sử dụng đường cơ sở toàn quần thể.
 						</p>

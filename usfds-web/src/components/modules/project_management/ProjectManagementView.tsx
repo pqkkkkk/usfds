@@ -13,20 +13,20 @@ import {
 	Edit3,
 	Database,
 	ShieldCheck,
-	Terminal,
 	ShieldAlert,
 	Eye,
 	ArrowRight,
-	Sun,
-	Moon,
+	Terminal,
 } from 'lucide-react';
 import { useProject } from '../../../hooks/useProjects';
-import { useTheme } from '../../../hooks/useTheme';
 import { useActorContext } from '@/hooks/useActorContext';
 import type { ProjectResponse, ProjectStatus } from '../../../types/project';
-import { UserAccountMenu } from '../../layout/UserAccountMenu';
+import { StandaloneTopbar } from '../../layout/StandaloneTopbar';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import { ArchiveConfirmModal } from '../../common/ArchiveConfirmModal';
+import { MetricStrip } from '../../common/MetricStrip';
+import { EmptyState } from '../../common/EmptyState';
+import { Button } from '../../common/Button';
 import { ProjectFormModal } from './ProjectFormModal';
 import { ProjectSchemaDrawer } from './ProjectSchemaDrawer';
 
@@ -34,7 +34,6 @@ type StatusTab = 'ALL' | ProjectStatus;
 
 export const ProjectManagementView: React.FC = () => {
 	const navigate = useNavigate();
-	const { isLight, toggleTheme } = useTheme();
 	const { features, canAccessRecord } = useActorContext();
 	const canCreateProject = features.createProject.allowed;
 	const {
@@ -136,73 +135,38 @@ export const ProjectManagementView: React.FC = () => {
 	};
 
 	return (
-		<div className="h-screen w-screen overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
-			{/* Standalone Portal Topbar (No Left Sidebar) */}
-			<header className="h-[56px] min-h-[56px] bg-dark-900 border-b border-dark-700/80 px-6 flex items-center justify-between select-none">
-				<div className="flex items-center gap-3">
-					<div className="w-8 h-8 rounded-lg bg-brand-500/10 border border-brand-500/30 flex items-center justify-center text-brand-400 shadow-glow-blue">
-						<ShieldAlert className="w-5 h-5 text-brand-400" />
-					</div>
-					<div className="flex items-center gap-2.5">
-						<span className="font-bold tracking-wider text-sm text-slate-100 font-mono">
-							USFDS
-						</span>
-						<span className="text-dark-700">|</span>
-						<span className="text-xs font-medium text-slate-400">
-							Cổng quản lý dự án
-						</span>
-					</div>
-				</div>
-
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
-						onClick={() => navigate('/__docs')}
-						className="px-3 py-2 rounded-xl bg-dark-850 hover:bg-dark-800 border border-brand-500/30 text-brand-300 hover:text-brand-200 text-xs font-mono font-semibold transition flex items-center gap-1.5"
-						title="Mở bảng điều khiển Review Plan, Issues & Tài liệu"
-					>
-						<Terminal className="w-3.5 h-3.5 text-brand-400" />
-						<span>Tài liệu & Plan</span>
-					</button>
-					<button
-						type="button"
-						onClick={toggleTheme}
-						className="p-2 rounded-xl bg-dark-850 hover:bg-dark-800 border border-dark-700 text-slate-400 hover:text-slate-200 transition"
-						title={isLight ? 'Chuyển sang chế độ tối' : 'Chuyển sang chế độ sáng'}
-						aria-label={isLight ? 'Chuyển sang chế độ tối' : 'Chuyển sang chế độ sáng'}
-					>
-						{isLight ? (
-							<Moon className="w-4 h-4" />
-						) : (
-							<Sun className="w-4 h-4" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => refetchProjects()}
-						disabled={isLoading}
-						className="p-2 rounded-xl bg-dark-850 hover:bg-dark-800 border border-dark-700 text-slate-400 hover:text-slate-200 transition"
-						title="Làm mới danh sách dự án"
-						aria-label="Làm mới danh sách dự án"
-					>
-						<RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-brand-400' : ''}`} />
-					</button>
-					{canCreateProject && (
+		<div className="flex-1 min-h-0 w-full overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
+			<StandaloneTopbar
+				subtitle="Cổng quản lý dự án"
+				rightActions={
+					<>
 						<button
 							type="button"
-							onClick={openCreateModal}
-							className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold shadow-glow-blue transition flex items-center gap-2"
+							onClick={() => refetchProjects()}
+							disabled={isLoading}
+							className="p-1.5 rounded-md text-slate-400 hover:text-slate-100 hover:bg-dark-800 transition focus-ring disabled:opacity-50"
+							title="Làm mới danh sách dự án"
+							aria-label="Làm mới danh sách dự án"
 						>
-							<Plus className="w-4 h-4" />
-							<span>Dự án mới</span>
+							<RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-brand-400' : ''}`} aria-hidden="true" />
 						</button>
-					)}
-					<UserAccountMenu />
-				</div>
-			</header>
+						{canCreateProject && (
+							<Button
+								variant="primary"
+								size="sm"
+								onClick={openCreateModal}
+								leftIcon={<Plus className="w-3.5 h-3.5" aria-hidden="true" />}
+								className="shadow-glow-blue"
+							>
+								Dự án mới
+							</Button>
+						)}
+					</>
+				}
+			/>
 
 			{/* Main Standalone Portal Content */}
-			<div className="flex-1 overflow-y-auto p-6 md:p-8">
+			<div className="flex-1 min-h-0 overflow-y-auto p-6 md:p-8">
 				<div className="max-w-7xl mx-auto space-y-6">
 					{/* Portal Title Banner */}
 					<div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -212,7 +176,7 @@ export const ProjectManagementView: React.FC = () => {
 							</h1>
 							<p className="text-xs text-slate-400 mt-1">
 								Chọn một dự án bên dưới để vào không gian làm việc:
-								Quản lý dữ liệu, Quản lý mô hình, Động cơ luật, Phát hiện & Điều tra.
+								Quản lý dữ liệu, Quản lý mô hình, Động cơ luật, Phát hiện &amp; Điều tra.
 							</p>
 						</div>
 					</div>
@@ -223,14 +187,14 @@ export const ProjectManagementView: React.FC = () => {
 							className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between gap-3"
 						>
 							<div className="flex items-center gap-2.5">
-								<ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+								<ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
 								<span>{actionError || error}</span>
 							</div>
 							{actionError && (
 								<button
 									type="button"
 									onClick={() => setActionError(null)}
-									className="text-[11px] text-rose-300 hover:text-slate-100 underline"
+									className="text-[11px] text-rose-300 hover:text-slate-100 underline focus-ring rounded"
 								>
 									Đóng
 								</button>
@@ -238,69 +202,46 @@ export const ProjectManagementView: React.FC = () => {
 						</div>
 					)}
 
-					{/* KPI Summary Cards */}
-					<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-						<div className="p-4 rounded-2xl bg-dark-900 border border-dark-800 space-y-1.5">
-							<div className="flex items-center justify-between text-slate-400">
-								<span className="text-[11px] font-bold uppercase tracking-wider">
-									Tổng số dự án
-								</span>
-								<Layers className="w-4 h-4 text-brand-400" />
-							</div>
-							<div className="flex items-baseline gap-2">
-								<span className="text-2xl font-black text-slate-100 font-mono">
-									{metrics.totalCount}
-								</span>
-								<span className="text-xs text-slate-400">Dự án</span>
-							</div>
-						</div>
-
-						<div className="p-4 rounded-2xl bg-dark-900 border border-dark-800 space-y-1.5">
-							<div className="flex items-center justify-between text-slate-400">
-								<span className="text-[11px] font-bold uppercase tracking-wider">
-									Dự án hoạt động gần nhất
-								</span>
-								<CheckCircle2 className="w-4 h-4 text-emerald-400" />
-							</div>
-							<div className="text-sm font-bold text-slate-100 truncate">
-								{currentProject ? currentProject.project_name : 'Chưa chọn dự án'}
-							</div>
-							<div className="text-[10px] text-slate-500 font-mono truncate">
-								{currentProject ? currentProject.project_id : '—'}
-							</div>
-						</div>
-
-						<div className="p-4 rounded-2xl bg-dark-900 border border-dark-800 space-y-1.5">
-							<div className="flex items-center justify-between text-slate-400">
-								<span className="text-[11px] font-bold uppercase tracking-wider">
-									Lược đồ thô đã khóa
-								</span>
-								<Lock className="w-4 h-4 text-emerald-400" />
-							</div>
-							<div className="flex items-baseline gap-2">
-								<span className="text-2xl font-black text-emerald-400 font-mono">
-									{metrics.schemaLockedCount}
-								</span>
-								<span className="text-xs text-slate-400">/ {metrics.totalCount} Locked</span>
-							</div>
-						</div>
-
-						<div className="p-4 rounded-2xl bg-dark-900 border border-dark-800 space-y-1.5">
-							<div className="flex items-center justify-between text-slate-400">
-								<span className="text-[11px] font-bold uppercase tracking-wider">
-									Đang hoạt động / Đã lưu trữ
-								</span>
-								<Archive className="w-4 h-4 text-amber-400" />
-							</div>
-							<div className="flex items-baseline gap-2 font-mono">
-								<span className="text-2xl font-black text-slate-100">{metrics.activeCount}</span>
-								<span className="text-xs text-emerald-400">Đang hoạt động</span>
-								<span className="text-slate-600">•</span>
-								<span className="text-sm font-bold text-amber-400">{metrics.archivedCount}</span>
-								<span className="text-xs text-slate-400">Đã lưu trữ</span>
-							</div>
-						</div>
-					</div>
+					<MetricStrip
+						aria-label="Thống kê dự án"
+						items={[
+							{
+								label: 'Tổng số dự án',
+								value: metrics.totalCount,
+								subtext: 'Dự án trong không gian làm việc',
+								icon: <Layers className="w-4 h-4" aria-hidden="true" />,
+								iconClassName: 'bg-brand-500/15 text-brand-400',
+							},
+							{
+								label: 'Dự án hoạt động gần nhất',
+								value: (
+									<span className="text-base font-sans font-bold truncate block">
+										{currentProject ? currentProject.project_name : 'Chưa chọn'}
+									</span>
+								),
+								subtext: currentProject ? currentProject.project_id : '—',
+								subtextClassName: 'font-mono',
+								icon: <CheckCircle2 className="w-4 h-4" aria-hidden="true" />,
+								iconClassName: 'bg-emerald-500/15 text-emerald-400',
+							},
+							{
+								label: 'Lược đồ thô đã khóa',
+								value: metrics.schemaLockedCount,
+								valueClassName: 'text-emerald-400',
+								subtext: `/ ${metrics.totalCount} đã khóa`,
+								subtextClassName: 'font-mono',
+								icon: <Lock className="w-4 h-4" aria-hidden="true" />,
+								iconClassName: 'bg-emerald-500/15 text-emerald-400',
+							},
+							{
+								label: 'Đang hoạt động / Đã lưu trữ',
+								value: `${metrics.activeCount} / ${metrics.archivedCount}`,
+								subtext: `${metrics.activeCount} hoạt động • ${metrics.archivedCount} lưu trữ`,
+								icon: <Archive className="w-4 h-4" aria-hidden="true" />,
+								iconClassName: 'bg-amber-500/15 text-amber-400',
+							},
+						]}
+					/>
 
 					{/* Filter & Search Bar */}
 					<div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -406,24 +347,41 @@ export const ProjectManagementView: React.FC = () => {
 								<tbody className="divide-y divide-dark-850">
 									{filteredProjects.length === 0 ? (
 										<tr>
-											<td colSpan={7} className="py-12 text-center text-slate-400 space-y-3">
-												<div className="text-xs">
-													{projects.length === 0
-														? 'Chưa có dự án nào trong hệ thống. Hãy khởi tạo dự án đầu tiên để bắt đầu.'
-														: 'Không tìm thấy dự án nào khớp với bộ lọc hiện tại.'}
-												</div>
-													{
-														projects.length === 0 && canCreateProject && (
-															<button
-																type="button"
-																onClick={openCreateModal}
-																className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold inline-flex items-center gap-2"
-															>
-																<Plus className="w-4 h-4" />
-																<span>Tạo Dự án Đầu tiên</span>
-															</button>
-														)
+											<td colSpan={7} className="p-4">
+												<EmptyState
+													icon={<Layers className="w-6 h-6 text-slate-400" aria-hidden="true" />}
+													title={
+														projects.length === 0
+															? 'Chưa có dự án nào trong hệ thống'
+															: 'Không tìm thấy dự án phù hợp'
 													}
+													description={
+														projects.length === 0
+															? 'Hãy khởi tạo dự án đầu tiên để bắt đầu quản lý dữ liệu, mô hình và luật.'
+															: 'Thử thay đổi từ khóa tìm kiếm hoặc đặt lại bộ lọc trạng thái.'
+													}
+													action={
+														projects.length === 0 && canCreateProject ? (
+															<Button
+																variant="primary"
+																onClick={openCreateModal}
+																leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+															>
+																Tạo dự án đầu tiên
+															</Button>
+														) : projects.length > 0 ? (
+															<Button
+																variant="secondary"
+																onClick={() => {
+																	setSearchQuery('');
+																	setStatusTab('ALL');
+																}}
+															>
+																Đặt lại bộ lọc
+															</Button>
+														) : undefined
+													}
+												/>
 											</td>
 										</tr>
 									) : (
@@ -449,7 +407,7 @@ export const ProjectManagementView: React.FC = () => {
 																</span>
 																{isCurrent && (
 																	<span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-brand-500/20 text-brand-300 border border-brand-500/40">
-																		RECENT
+																		Gần nhất
 																	</span>
 																)}
 															</div>

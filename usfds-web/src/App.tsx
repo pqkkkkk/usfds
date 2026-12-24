@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Topbar, Sidebar, OmnisearchModal, MaintenanceBanner } from '@/components';
 import { FeatureRouteGuard } from '@/components/layout/FeatureRouteGuard';
@@ -47,6 +47,17 @@ function WorkspaceShell() {
 
 	const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 	const [isOmnisearchOpen, setIsOmnisearchOpen] = useState(false);
+
+	useEffect(() => {
+		const handleGlobalKeyDown = (event: KeyboardEvent) => {
+			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+				event.preventDefault();
+				setIsOmnisearchOpen((prev) => !prev);
+			}
+		};
+		window.addEventListener('keydown', handleGlobalKeyDown);
+		return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+	}, []);
 
 	const defaultModule = useMemo(
 		() => getFirstAllowedModule(actor, currentProject?.project_id),
@@ -100,7 +111,7 @@ function WorkspaceShell() {
 	const pid = currentProject.project_id;
 
 	return (
-		<div className="flex-1 min-h-0 w-full overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
+		<div className="flex-1 min-h-0 min-w-0 w-full overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
 			{/* 1. Workspace Topbar */}
 			<Topbar
 				projects={projects}
@@ -112,7 +123,7 @@ function WorkspaceShell() {
 			/>
 
 			{/* 2. Middle Core Shell: Module-based Sidebar + Main Content Viewport */}
-			<div className="flex-1 flex overflow-hidden">
+			<div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
 				<Sidebar
 					activeModule={activeModule}
 					onSelectModule={handleSelectModule}
@@ -120,7 +131,7 @@ function WorkspaceShell() {
 					onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
 				/>
 
-				<main className="flex-1 flex flex-col overflow-hidden bg-dark-950 relative">
+				<main className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-dark-950 relative">
 					<Routes>
 						<Route
 							path="/datasets/*"
@@ -218,7 +229,7 @@ function AppRoutes() {
 	return (
 		<div className="h-screen w-screen overflow-hidden flex flex-col bg-dark-950 text-slate-100 font-sans">
 			{showMaintenanceBanner && <MaintenanceBanner />}
-			<div className="flex-1 min-h-0 flex flex-col overflow-y-auto">
+			<div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
 				<Routes>
 					<Route path="/login" element={<LoginPage />} />
 					<Route

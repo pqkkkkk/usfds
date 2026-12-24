@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
 	Lock,
 	Unlock,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { LogicalDataType, ProjectResponse } from '../../../types/project';
 import { useActorContext } from '@/hooks/useActorContext';
+import { ConfirmDialog } from '../../common/ConfirmDialog';
 
 interface ProjectSchemaDrawerProps {
 	project: ProjectResponse | null;
@@ -34,9 +35,23 @@ export const ProjectSchemaDrawer: React.FC<ProjectSchemaDrawerProps> = ({
 	onResetSchema,
 }) => {
 	const [isResetting, setIsResetting] = useState(false);
+	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 	const [successMsg, setSuccessMsg] = useState<string | null>(null);
 	const { canAccessRecord } = useActorContext(project?.project_id);
+
+	useEffect(() => {
+		if (!project) {
+			return;
+		}
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !confirmResetOpen && !isResetting) {
+				onClose();
+			}
+		};
+		window.addEventListener('keydown', handleKeyDown);
+		return () => window.removeEventListener('keydown', handleKeyDown);
+	}, [project, confirmResetOpen, isResetting, onClose]);
 
 	if (!project) {
 		return null;
@@ -51,26 +66,24 @@ export const ProjectSchemaDrawer: React.FC<ProjectSchemaDrawerProps> = ({
 		project.detection_jobs_count > 0;
 	const canResetSchema = project.is_schema_locked && !hasDependentResources;
 
-	const handleResetSchema = async () => {
+	const handleResetSchema = () => {
 		if (!canResetSchema) {
 			return;
 		}
-		if (
-			!window.confirm(
-				`Bạn có chắc muốn mở khóa và đặt lại lược đồ thô của dự án "${project.project_name}"?`
-			)
-		) {
-			return;
-		}
+		setConfirmResetOpen(true);
+	};
 
+	const handleConfirmResetSchema = async () => {
 		setIsResetting(true);
 		setErrorMsg(null);
 		setSuccessMsg(null);
 		try {
 			await onResetSchema(project.project_id);
 			setSuccessMsg('Đã mở khóa và đặt lại lược đồ thô thành công.');
+			setConfirmResetOpen(false);
 		} catch (err: any) {
 			setErrorMsg(err?.message || 'Không thể đặt lại lược đồ thô.');
+			setConfirmResetOpen(false);
 		} finally {
 			setIsResetting(false);
 		}
@@ -78,12 +91,20 @@ export const ProjectSchemaDrawer: React.FC<ProjectSchemaDrawerProps> = ({
 
 	return (
 		<div
-			className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs animate-fade-in"
+			className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-sm animate-fade-in"
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="schema-drawer-title"
+			onClick={() => {
+				if (!confirmResetOpen && !isResetting) {
+					onClose();
+				}
+			}}
 		>
-			<div className="w-full max-w-[540px] h-full bg-dark-900 border-l border-dark-700 shadow-2xl flex flex-col overflow-hidden">
+			<div
+				className="w-full max-w-[540px] h-full bg-dark-900 border-l border-dark-700 shadow-2xl flex flex-col overflow-hidden animate-slide-in-right"
+				onClick={(e) => e.stopPropagation()}
+			>
 				{/* Drawer Header */}
 				<div className="flex items-start justify-between p-5 border-b border-dark-800 bg-dark-950">
 					<div className="space-y-1">
@@ -321,6 +342,16 @@ export const ProjectSchemaDrawer: React.FC<ProjectSchemaDrawerProps> = ({
 							</button>
 						</div>
 					</div>
+					<ConfirmDialog
+						isOpen={confirmResetOpen}
+						title="Mở khóa và đặt lại lược đồ thô"
+						description={`Bạn có chắc muốn mở khóa và đặt lại lược đồ thô của dự án "${project.project_name}"? Dự án sẽ quay về trạng thái chưa khóa lược đồ.`}
+						confirmLabel="Đặt lại lược đồ thô"
+						variant="warning"
+						isSubmitting={isResetting}
+						onConfirm={handleConfirmResetSchema}
+						onCancel={() => setConfirmResetOpen(false)}
+					/>
 				</div>
 				);
 };
