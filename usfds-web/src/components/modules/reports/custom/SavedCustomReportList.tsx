@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Trash2 } from 'lucide-react';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import type { SavedCustomReport } from '@/types';
 
 interface SavedCustomReportListProps {
@@ -23,11 +24,7 @@ export const SavedCustomReportList: React.FC<SavedCustomReportListProps> = ({
 	onOpen,
 	onDelete,
 }) => {
-	const handleDelete = (report: SavedCustomReport) => {
-		if (window.confirm(`Xóa báo cáo "${report.name}"? Cấu hình đã lưu sẽ không khôi phục được.`)) {
-			onDelete(report);
-		}
-	};
+	const [pendingDelete, setPendingDelete] = useState<SavedCustomReport | null>(null);
 
 	return (
 		<section className="rounded-xl border border-dark-700/80 bg-dark-900 p-3.5" aria-label="Báo cáo đã lưu">
@@ -56,7 +53,7 @@ export const SavedCustomReportList: React.FC<SavedCustomReportListProps> = ({
 									type="button"
 									onClick={() => onOpen(report)}
 									aria-current={isActive ? 'true' : undefined}
-									className="min-w-0 flex-1 truncate text-left font-medium text-slate-200 hover:text-brand-300 cursor-pointer"
+									className="min-w-0 flex-1 truncate text-left font-medium text-slate-200 hover:text-brand-300 cursor-pointer focus-ring rounded"
 								>
 									{report.name}
 								</button>
@@ -67,8 +64,8 @@ export const SavedCustomReportList: React.FC<SavedCustomReportListProps> = ({
 										aria-label={`Xóa báo cáo ${report.name}`}
 										title="Xóa báo cáo"
 										disabled={isDeleting}
-										onClick={() => handleDelete(report)}
-										className="shrink-0 rounded p-1 text-slate-400 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+										onClick={() => setPendingDelete(report)}
+										className="shrink-0 rounded p-1 text-slate-400 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer focus-ring"
 									>
 										<Trash2 size={13} aria-hidden="true" />
 									</button>
@@ -78,6 +75,25 @@ export const SavedCustomReportList: React.FC<SavedCustomReportListProps> = ({
 					})}
 				</ul>
 			)}
+			<ConfirmDialog
+				isOpen={Boolean(pendingDelete)}
+				title="Xóa báo cáo tùy chỉnh"
+				description={
+					pendingDelete
+						? `Xóa báo cáo "${pendingDelete.name}"? Cấu hình đã lưu sẽ không thể khôi phục.`
+						: ''
+				}
+				confirmLabel="Xóa báo cáo"
+				variant="danger"
+				isSubmitting={isDeleting}
+				onConfirm={() => {
+					if (pendingDelete) {
+						onDelete(pendingDelete);
+						setPendingDelete(null);
+					}
+				}}
+				onCancel={() => setPendingDelete(null)}
+			/>
 		</section>
 	);
 };

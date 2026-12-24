@@ -33,6 +33,70 @@ describe('DatasetHubView', () => {
 		expect((await screen.findAllByText('Quản lý dữ liệu')).length).toBeGreaterThan(0);
 		expect(screen.getByText('Nhập tập dữ liệu')).toBeInTheDocument();
 		expect(screen.getByText('Tổng số tập dữ liệu')).toBeInTheDocument();
+		expect(screen.queryByText(/94\.8/)).not.toBeInTheDocument();
+		expect(screen.queryByText('OPTIMAL')).not.toBeInTheDocument();
+		expect(screen.getByText('Chưa có điểm đánh giá')).toBeInTheDocument();
+	});
+
+	it('test_dataset_hub_renders_real_average_quality_score', async () => {
+		server.use(
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								project_id: 'proj-q',
+								project_name: 'Quality Project',
+								status: 'ACTIVE',
+								is_schema_locked: false,
+								datasets_count: 2,
+								rules_count: 0,
+								models_count: 0,
+								created_at: '2026-12-01T00:00:00Z',
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/datasets`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [
+							{
+								dataset_id: 'ds-q1',
+								project_id: 'proj-q',
+								dataset_name: 'tx_q1',
+								status: 'ACTIVE',
+								latest_stage: 'MAPPED',
+								quality_score: 80,
+								artifacts_count: 2,
+								created_at: '2026-12-01T00:00:00Z',
+							},
+							{
+								dataset_id: 'ds-q2',
+								project_id: 'proj-q',
+								dataset_name: 'tx_q2',
+								status: 'ACTIVE',
+								latest_stage: 'PRE_PROCESSED',
+								quality_score: 90,
+								artifacts_count: 3,
+								created_at: '2026-12-02T00:00:00Z',
+							},
+						],
+						nextCursor: null,
+					},
+				})
+			)
+		);
+
+		renderWithProviders(<DatasetHubView />);
+
+		expect(await screen.findByText('85.0 / 100')).toBeInTheDocument();
+		expect(screen.getByText('Trung bình trên 2 tập dữ liệu')).toBeInTheDocument();
+		expect(screen.queryByText(/94\.8/)).not.toBeInTheDocument();
 	});
 
 	// Covers ISS-036: Browser S3 mode uses presigned upload and does not fabricate ../datasets/ paths.

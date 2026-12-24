@@ -428,9 +428,10 @@ export const TrainingRunDetailView: React.FC = () => {
 												onClick={() =>
 													setSelectedThreshold(recommendedThresholds.best_f1!.threshold)
 												}
-												className="px-2.5 py-1 rounded-lg bg-dark-950 hover:bg-dark-800 border border-dark-700 text-[11px] font-mono text-slate-200 transition"
+												className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-dark-950 hover:bg-dark-800 border border-dark-700 text-[11px] font-mono text-slate-200 transition"
 											>
-												★ Best F1 ({recommendedThresholds.best_f1.threshold.toFixed(2)})
+												<Star className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
+												<span>Best F1 ({recommendedThresholds.best_f1.threshold.toFixed(2)})</span>
 											</button>
 										)}
 										{recommendedThresholds.best_f2 && (
@@ -638,7 +639,7 @@ export const TrainingRunDetailView: React.FC = () => {
 										{/* ROC Polyline */}
 										<polyline
 											fill="none"
-											stroke="#3B82F6"
+											stroke={chartTokens.primary}
 											strokeWidth="2.2"
 											points={renderPolylinePoints(rocCurve.fpr, rocCurve.tpr)}
 										/>
@@ -680,7 +681,7 @@ export const TrainingRunDetailView: React.FC = () => {
 										<line x1="30" y1="195" x2="270" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
 										<polyline
 											fill="none"
-											stroke="#10B981"
+											stroke={chartTokens.success}
 											strokeWidth="2.2"
 											points={renderPolylinePoints(prCurve.recall, prCurve.precision)}
 										/>
@@ -725,7 +726,7 @@ export const TrainingRunDetailView: React.FC = () => {
 										<line x1="30" y1="195" x2="270" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
 										<polyline
 											fill="none"
-											stroke="#F59E0B"
+											stroke={chartTokens.warning}
 											strokeWidth="2.2"
 											points={renderPolylinePoints(prCurveCard.recall, prCurveCard.precision)}
 										/>
@@ -785,13 +786,14 @@ export const TrainingRunDetailView: React.FC = () => {
 							</div>
 							<div className="overflow-x-auto">
 								<table className="w-full text-left border-collapse text-xs">
+									<caption className="sr-only">Chỉ số Precision và Card Precision theo Top-k</caption>
 									<thead>
 										<tr className="border-b border-dark-800 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-											<th className="py-2 px-3">Top-k</th>
-											<th className="py-2 px-3 text-right">P@k (Tổng thể)</th>
-											<th className="py-2 px-3 text-right">P@k (TB/ngày)</th>
-											<th className="py-2 px-3 text-right">CP@k (Tổng thể)</th>
-											<th className="py-2 px-3 text-right">CP@k (TB/ngày)</th>
+											<th scope="col" className="py-2 px-3">Top-k</th>
+											<th scope="col" className="py-2 px-3 text-right">P@k (Tổng thể)</th>
+											<th scope="col" className="py-2 px-3 text-right">P@k (TB/ngày)</th>
+											<th scope="col" className="py-2 px-3 text-right">CP@k (Tổng thể)</th>
+											<th scope="col" className="py-2 px-3 text-right">CP@k (TB/ngày)</th>
 										</tr>
 									</thead>
 									<tbody className="divide-y divide-dark-800/70 font-mono tabular-nums">

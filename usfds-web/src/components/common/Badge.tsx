@@ -16,11 +16,11 @@ export function Badge({
   ...props
 }: BadgeProps) {
   const variantClasses: Record<BadgeVariant, string> = {
-    success: 'bg-emerald-500/12 text-emerald-400',
-    warning: 'bg-amber-500/12 text-amber-400',
-    danger: 'bg-rose-500/12 text-rose-400',
-    info: 'bg-sky-500/12 text-sky-400',
-    purple: 'bg-purple-500/12 text-purple-400',
+    success: 'bg-emerald-500/15 text-emerald-400',
+    warning: 'bg-amber-500/15 text-amber-400',
+    danger: 'bg-rose-500/15 text-rose-400',
+    info: 'bg-sky-500/15 text-sky-400',
+    purple: 'bg-purple-500/15 text-purple-400',
     neutral: 'bg-dark-800 text-slate-300',
   };
 

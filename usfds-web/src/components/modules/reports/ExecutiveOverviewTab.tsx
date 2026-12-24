@@ -315,7 +315,7 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({ data
 								<YAxis
 									yAxisId="right"
 									orientation="right"
-									stroke="#38BDF8"
+									stroke={chartTokens.series[0]}
 									tick={{ fontSize: 11 }}
 									unit="%"
 								/>
@@ -333,7 +333,7 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({ data
 									yAxisId="left"
 									dataKey="confirmed_fraud_amount"
 									name="Ngăn chặn ($)"
-									fill="#10B981"
+									fill={chartTokens.success}
 									radius={[4, 4, 0, 0]}
 								/>
 								{!isFlaggedOnly && (
@@ -341,7 +341,7 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({ data
 										yAxisId="left"
 										dataKey="missed_fraud_amount"
 										name="Lọt lưới ($)"
-										fill="#F43F5E"
+										fill={chartTokens.danger}
 										radius={[4, 4, 0, 0]}
 									/>
 								)}
@@ -349,7 +349,7 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({ data
 									yAxisId="left"
 									dataKey="false_positive_amount"
 									name="Ma sát FP ($)"
-									fill="#F59E0B"
+									fill={chartTokens.warning}
 									radius={[4, 4, 0, 0]}
 								/>
 								<Line
@@ -357,7 +357,7 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({ data
 									type="monotone"
 									dataKey="alert_rate_pct"
 									name="Tỷ lệ cảnh báo (%)"
-									stroke="#38BDF8"
+									stroke={chartTokens.series[0]}
 									strokeWidth={2}
 									dot={{ r: 3 }}
 								/>
@@ -418,7 +418,14 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({ data
 											</span>
 										</div>
 									</div>
-									<div className="w-full h-2 bg-dark-800 rounded-full overflow-hidden">
+									<div
+										role="progressbar"
+										aria-valuenow={Math.round(Math.min(widthPct, 100))}
+										aria-valuemin={0}
+										aria-valuemax={100}
+										aria-label={`${stage.label || 'Bước phễu'}: ${pct.toFixed(1)}%`}
+										className="w-full h-2 bg-dark-800 rounded-full overflow-hidden"
+									>
 										<div
 											className={`h-full rounded-full transition-all duration-300 ${barColors[idx % barColors.length]}`}
 											style={{ width: `${Math.min(widthPct, 100)}%` }}
@@ -525,13 +532,14 @@ export const ExecutiveOverviewTab: React.FC<ExecutiveOverviewTabProps> = ({ data
 						) : (
 							<div className="overflow-x-auto">
 								<table className="w-full text-left border-collapse text-xs font-mono tabular-nums">
+									<caption className="sr-only">Hiệu suất xử lý theo điều tra viên</caption>
 									<thead>
 										<tr className="border-b border-dark-800 text-[10px] text-slate-400 uppercase">
-											<th className="py-1.5 px-2">Điều tra viên</th>
-											<th className="py-1.5 px-2 text-right">Đã xử lý</th>
-											<th className="py-1.5 px-2 text-right">Gian lận %</th>
-											<th className="py-1.5 px-2 text-right">MTTR</th>
-											<th className="py-1.5 px-2 text-right">Quá SLA</th>
+											<th scope="col" className="py-1.5 px-2">Điều tra viên</th>
+											<th scope="col" className="py-1.5 px-2 text-right">Đã xử lý</th>
+											<th scope="col" className="py-1.5 px-2 text-right">Gian lận %</th>
+											<th scope="col" className="py-1.5 px-2 text-right">MTTR</th>
+											<th scope="col" className="py-1.5 px-2 text-right">Quá SLA</th>
 										</tr>
 									</thead>
 									<tbody className="divide-y divide-dark-800/60">

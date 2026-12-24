@@ -43,16 +43,35 @@ export const RuleVersionHistoryModal: React.FC<RuleVersionHistoryModalProps> = (
     }
   }, [isOpen, rule]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !rule) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-      <div className="bg-dark-900 border border-slate-800 w-full max-w-4xl rounded-xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-fade-in"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Lịch sử phiên bản ${rule.rule_code}`}
+        className="bg-dark-900 border border-slate-800 w-full max-w-4xl rounded-xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden animate-zoom-in"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-dark-950/80">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-lg bg-brand-950 border border-brand-800/80 text-brand-400">
-              <History className="w-5 h-5" />
+              <History className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
               <div className="flex items-center gap-2">
@@ -70,9 +89,10 @@ export const RuleVersionHistoryModal: React.FC<RuleVersionHistoryModalProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-dark-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+            aria-label="Đóng"
+            className="p-1.5 rounded-lg hover:bg-dark-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer focus-ring"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
@@ -81,7 +101,7 @@ export const RuleVersionHistoryModal: React.FC<RuleVersionHistoryModalProps> = (
           {/* Left Timeline (40%) */}
           <div className="w-full md:w-2/5 p-4 overflow-y-auto space-y-3 bg-dark-950/40">
             <div className="text-[11px] font-mono text-slate-400 uppercase tracking-wider pb-1">
-              Historical Iterations ({versions.length})
+              Lịch sử các phiên bản ({versions.length})
             </div>
 
             {loading ? (
@@ -113,7 +133,7 @@ export const RuleVersionHistoryModal: React.FC<RuleVersionHistoryModalProps> = (
                         Version {v.version_number}.0
                       </span>
                       {isCurrent && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">
                           Đang hoạt động
                         </span>
                       )}

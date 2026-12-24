@@ -608,15 +608,16 @@ export const RuleDryRunWorkspace: React.FC<RuleDryRunWorkspaceProps> = ({
 						{/* Table Viewport */}
 						<div className="overflow-x-auto">
 							<table className="w-full text-left text-xs">
+								<caption className="sr-only">Kết quả mô phỏng dry run quy tắc</caption>
 								<thead>
 									<tr className="text-[10px] font-mono uppercase text-slate-400 border-b border-slate-800 bg-dark-950/60">
-										<th className="py-2.5 px-3">EVENT_ID</th>
-										<th className="py-2.5 px-3">TIMESTAMP</th>
-										<th className="py-2.5 px-3">AMOUNT</th>
-										<th className="py-2.5 px-3">USER_ID</th>
-										<th className="py-2.5 px-3">GROUND TRUTH</th>
-										<th className="py-2.5 px-3">MATCHED CLAUSES</th>
-										<th className="py-2.5 px-3 text-right">ACTION</th>
+										<th scope="col" className="py-2.5 px-3">EVENT_ID</th>
+										<th scope="col" className="py-2.5 px-3">TIMESTAMP</th>
+										<th scope="col" className="py-2.5 px-3">AMOUNT</th>
+										<th scope="col" className="py-2.5 px-3">USER_ID</th>
+										<th scope="col" className="py-2.5 px-3">GROUND TRUTH</th>
+										<th scope="col" className="py-2.5 px-3">MATCHED CLAUSES</th>
+										<th scope="col" className="py-2.5 px-3 text-right">ACTION</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-slate-800 font-mono text-[11px]">

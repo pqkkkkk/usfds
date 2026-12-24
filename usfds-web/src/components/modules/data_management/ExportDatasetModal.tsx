@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Download,
   X,
@@ -38,6 +38,15 @@ export const ExportDatasetModal = ({
   const [bundleZip, setBundleZip] = useState(true);
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isExporting) onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isExporting, onClose]);
+
   if (!isOpen) return null;
 
   const targetArtifactId = artifact?.artifact_id || 'art-prep-9520';
@@ -67,28 +76,40 @@ export const ExportDatasetModal = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-      <div className="w-full max-w-2xl bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !isExporting) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Xuất tập dữ liệu đã chuẩn hóa & artifact pipeline"
+        className="w-full max-w-2xl bg-dark-900 border border-dark-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] animate-zoom-in"
+      >
         {/* Header */}
         <div className="flex items-start justify-between p-6 border-b border-dark-800 bg-dark-950/60">
           <div className="flex items-center gap-3.5">
             <div className="w-10 h-10 rounded-xl bg-brand-500/15 border border-brand-500/30 flex items-center justify-center text-brand-400">
-              <Download className="w-5 h-5" />
+              <Download className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
                 Xuất tập dữ liệu đã chuẩn hóa & artifact pipeline
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Generate secure offline bundles for offline ML modeling, backtesting, or regulatory auditing.
+                Tạo gói dữ liệu ngoại tuyến an toàn cho huấn luyện ML, kiểm thử ngược hoặc kiểm toán.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-dark-800 transition"
+            aria-label="Đóng"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-dark-800 transition focus-ring"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 

@@ -18,8 +18,6 @@ import { useTheme } from '@/hooks';
 import type { CustomReportColumn, CustomReportResult, CustomReportSpec } from '@/types';
 import { buildChartDataset, formatCustomValue } from '@/utils/customReport';
 
-const SERIES_COLORS = ['#38BDF8', '#10B981', '#F59E0B', '#F43F5E', '#A78BFA', '#94A3B8'];
-
 interface CustomReportChartProps {
 	result?: CustomReportResult;
 	spec?: CustomReportSpec;
@@ -71,7 +69,7 @@ const MeasureChart: React.FC<{
 						<PieChart>
 							<Pie data={data} dataKey={measure.key} nameKey="x" outerRadius="80%" label>
 								{data.map((_, i) => (
-									<Cell key={i} fill={SERIES_COLORS[i % SERIES_COLORS.length]} />
+									<Cell key={i} fill={chartTokens.series[i % chartTokens.series.length]} />
 								))}
 							</Pie>
 							<Tooltip contentStyle={tooltipStyle} formatter={tooltipFormatter} />
@@ -90,7 +88,7 @@ const MeasureChart: React.FC<{
 									type="monotone"
 									dataKey={name}
 									name={seriesLabel(name)}
-									stroke={SERIES_COLORS[i % SERIES_COLORS.length]}
+									stroke={chartTokens.series[i % chartTokens.series.length]}
 									strokeWidth={2}
 									dot={{ r: 3 }}
 									connectNulls
@@ -109,7 +107,7 @@ const MeasureChart: React.FC<{
 									key={name}
 									dataKey={name}
 									name={seriesLabel(name)}
-									fill={SERIES_COLORS[i % SERIES_COLORS.length]}
+									fill={chartTokens.series[i % chartTokens.series.length]}
 									radius={[4, 4, 0, 0]}
 								/>
 							))}
@@ -192,6 +190,7 @@ export const CustomReportChart: React.FC<CustomReportChartProps> = ({ result, sp
 						</summary>
 						<div className="mt-2 overflow-x-auto">
 							<table aria-label="Dữ liệu báo cáo" className="w-full text-left text-xs">
+								<caption className="sr-only">Bảng dữ liệu chi tiết báo cáo tùy chỉnh</caption>
 								<thead>
 									<tr className="border-b border-dark-700 text-[10px] font-medium uppercase tracking-wide text-slate-400">
 										{result.columns.map((col) => (

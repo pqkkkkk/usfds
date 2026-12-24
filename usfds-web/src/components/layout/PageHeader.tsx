@@ -49,17 +49,17 @@ export const PageHeader = ({
 							if (onNavigate) {
 								onNavigate('data-hub');
 							} else {
-								navigate('/datasets');
+								navigate('/projects');
 							}
 						}}
 						className="flex items-center gap-1 hover:text-slate-200 transition focus-ring rounded cursor-pointer"
 					>
-						<Home className="w-3 h-3" />
+						<Home className="w-3 h-3" aria-hidden="true" />
 						<span>USFDS</span>
 					</button>
 					{breadcrumbs.map((crumb, idx) => (
 						<Fragment key={idx}>
-							<ChevronRight className="w-3 h-3 text-slate-600" />
+							<ChevronRight className="w-3 h-3 text-slate-600" aria-hidden="true" />
 							{crumb.onClick ? (
 								<button
 									type="button"
@@ -106,7 +106,7 @@ export const PageHeader = ({
 				</div>
 
 				{subtitle && (
-					<p className="text-xs text-slate-400 line-clamp-1 max-w-3xl">
+					<p className="text-xs text-slate-400 line-clamp-1 max-w-3xl" title={subtitle}>
 						{subtitle}
 					</p>
 				)}

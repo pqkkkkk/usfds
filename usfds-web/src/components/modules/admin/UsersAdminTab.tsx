@@ -291,6 +291,7 @@ export function UsersAdminTab({
 
 			<div className="bg-dark-900 border border-dark-700/80 rounded-xl overflow-x-auto">
 				<table className="w-full text-left text-xs">
+					<caption className="sr-only">Danh sách tài khoản người dùng hệ thống</caption>
 					<thead className="bg-dark-800/70 text-slate-400 border-b border-dark-700">
 						<tr>
 							<th scope="col" className="px-4 py-3">Tên đăng nhập</th>
@@ -389,7 +390,7 @@ export function UsersAdminTab({
 					role="dialog"
 					aria-modal="true"
 					aria-labelledby="assign-system-roles-title"
-					className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+					className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
 				>
 					<form
 						onSubmit={handleSaveSystemRoles}
@@ -473,7 +474,7 @@ export function UsersAdminTab({
 					role="dialog"
 					aria-modal="true"
 					aria-labelledby="reset-password-title"
-					className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+					className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
 				>
 					<form
 						onSubmit={handleConfirmResetPassword}

@@ -315,14 +315,15 @@ export const DataValidationWorkspace = ({
             <div className="border border-dark-800 rounded-xl overflow-hidden bg-dark-950/70">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
+                  <caption className="sr-only">Chỉ số chất lượng theo cột dữ liệu</caption>
                   <thead>
                     <tr className="border-b border-dark-800 bg-dark-950 text-[10px] uppercase tracking-wider text-slate-400 font-mono">
-                      <th className="py-2.5 px-3">Tên trường</th>
-                      <th className="py-2.5 px-3">Kiểu dữ liệu</th>
-                      <th className="py-2.5 px-3">Số giá trị rỗng</th>
-                      <th className="py-2.5 px-3">Tỷ lệ rỗng</th>
-                      <th className="py-2.5 px-3">Giá trị duy nhất</th>
-                      <th className="py-2.5 px-3">Giá trị mẫu</th>
+                      <th scope="col" className="py-2.5 px-3">Tên trường</th>
+                      <th scope="col" className="py-2.5 px-3">Kiểu dữ liệu</th>
+                      <th scope="col" className="py-2.5 px-3">Số giá trị rỗng</th>
+                      <th scope="col" className="py-2.5 px-3">Tỷ lệ rỗng</th>
+                      <th scope="col" className="py-2.5 px-3">Giá trị duy nhất</th>
+                      <th scope="col" className="py-2.5 px-3">Giá trị mẫu</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-dark-850">
@@ -393,10 +394,11 @@ export const DataValidationWorkspace = ({
             <div className="border border-dark-800 rounded-xl overflow-hidden bg-dark-950/70">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs font-mono">
+                  <caption className="sr-only">Xem trước các bản ghi dữ liệu đã ánh xạ</caption>
                   <thead>
                     <tr className="border-b border-dark-800 bg-dark-950 text-[10px] uppercase tracking-wider text-slate-400">
                       {sampleColumns.map((colName) => (
-                        <th key={colName} className="py-2.5 px-3 whitespace-nowrap">
+                        <th scope="col" key={colName} className="py-2.5 px-3 whitespace-nowrap">
                           {colName.toUpperCase()}
                         </th>
                       ))}

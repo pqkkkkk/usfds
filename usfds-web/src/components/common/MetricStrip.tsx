@@ -23,12 +23,20 @@ export function MetricStrip({
 	'aria-label': ariaLabel,
 	className,
 }: MetricStripProps) {
+	const lgColsClass =
+		items.length === 2
+			? 'lg:grid-cols-2'
+			: items.length === 3
+				? 'lg:grid-cols-3'
+				: 'lg:grid-cols-4';
+
 	return (
 		<div
 			role="region"
 			aria-label={ariaLabel}
 			className={cn(
-				'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 rounded-xl bg-dark-900 border border-dark-700/60 divide-y sm:divide-y-0 sm:divide-x divide-dark-800 overflow-hidden',
+				'grid grid-cols-1 sm:grid-cols-2 rounded-xl bg-dark-900 border border-dark-700/60 divide-y sm:divide-y-0 sm:divide-x divide-dark-800 overflow-hidden',
+				lgColsClass,
 				className
 			)}
 		>

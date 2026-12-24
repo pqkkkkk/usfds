@@ -15,8 +15,8 @@ export function Spinner({ className, size = 'md', label }: SpinnerProps) {
   };
 
   return (
-    <div className="flex flex-col items-center justify-center gap-2.5 p-4 text-slate-400">
-      <Loader2 className={cn('animate-spin text-brand-500', sizeClasses[size], className)} />
+    <div role="status" className="flex flex-col items-center justify-center gap-2.5 p-4 text-slate-400">
+      <Loader2 aria-hidden="true" className={cn('animate-spin text-brand-500', sizeClasses[size], className)} />
       {label && <span className="text-xs font-medium text-slate-400">{label}</span>}
     </div>
   );

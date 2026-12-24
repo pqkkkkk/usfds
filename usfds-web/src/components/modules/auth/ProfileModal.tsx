@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { X, User as UserIcon, KeyRound } from 'lucide-react';
 import { authApi } from '@/api/authApi';
@@ -18,6 +18,15 @@ export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
 	const [message, setMessage] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
+
+	useEffect(() => {
+		if (!isOpen) return;
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') onClose();
+		};
+		window.addEventListener('keydown', handleKeyDown);
+		return () => window.removeEventListener('keydown', handleKeyDown);
+	}, [isOpen, onClose]);
 
 	if (!isOpen || !user) {
 		return null;
@@ -60,15 +69,30 @@ export function ProfileModal({ isOpen, onClose }: ProfileModalProps) {
 	};
 
 	return (
-		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-			<div className="w-full max-w-lg bg-dark-900 border border-dark-700 rounded-xl p-5 shadow-2xl space-y-5">
+		<div
+			className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
+			onClick={(event) => {
+				if (event.target === event.currentTarget) onClose();
+			}}
+		>
+			<div
+				role="dialog"
+				aria-modal="true"
+				aria-label={`Hồ sơ cá nhân (${user.username})`}
+				className="w-full max-w-lg bg-dark-900 border border-dark-700 rounded-xl p-5 shadow-2xl space-y-5 animate-zoom-in"
+			>
 				<div className="flex items-center justify-between border-b border-dark-700/80 pb-3">
 					<div className="flex items-center gap-2 text-slate-100 font-semibold text-sm">
-						<UserIcon className="w-4 h-4 text-brand-400" />
+						<UserIcon className="w-4 h-4 text-brand-400" aria-hidden="true" />
 						Hồ sơ cá nhân ({user.username})
 					</div>
-					<button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-200">
-						<X className="w-4 h-4" />
+					<button
+						type="button"
+						onClick={onClose}
+						aria-label="Đóng"
+						className="p-1 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-dark-800 transition focus-ring"
+					>
+						<X className="w-4 h-4" aria-hidden="true" />
 					</button>
 				</div>
 

@@ -696,7 +696,7 @@ export function NetworkGraphExplorer({
 						type="button"
 						onClick={dismissActionFeedback}
 						aria-label="Đóng thông báo"
-						className="rounded p-1 text-emerald-300 hover:bg-emerald-900/40 hover:text-emerald-100 cursor-pointer focus-ring"
+						className="rounded p-1 text-emerald-300 hover:bg-emerald-900/40 hover:text-emerald-200 cursor-pointer focus-ring"
 					>
 						<X size={14} aria-hidden="true" />
 					</button>
@@ -716,7 +716,7 @@ export function NetworkGraphExplorer({
 						type="button"
 						onClick={dismissNotice}
 						aria-label="Đóng thông báo"
-						className="rounded p-1 text-amber-300 hover:bg-amber-900/40 hover:text-amber-100 cursor-pointer focus-ring"
+						className="rounded p-1 text-amber-300 hover:bg-amber-900/40 hover:text-amber-200 cursor-pointer focus-ring"
 					>
 						<X size={14} aria-hidden="true" />
 					</button>
@@ -737,7 +737,7 @@ export function NetworkGraphExplorer({
 								key={key}
 								className={`flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
 									isActive
-										? 'border-rose-400 bg-rose-950/45 text-rose-100 shadow-sm'
+										? 'border-rose-400 bg-rose-950/45 text-rose-200 shadow-sm'
 										: 'border-rose-500/40 bg-rose-950/25 text-rose-200'
 								}`}
 							>
@@ -753,7 +753,7 @@ export function NetworkGraphExplorer({
 									</span>
 									<span>{pattern.summary}</span>
 									{isActive && (
-										<span className="inline-flex items-center gap-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-medium text-rose-100">
+										<span className="inline-flex items-center gap-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-medium text-rose-200">
 											<Sparkles size={10} aria-hidden="true" />
 											<span>Đang tô sáng</span>
 										</span>
@@ -763,7 +763,7 @@ export function NetworkGraphExplorer({
 									<button
 										type="button"
 										onClick={() => selectNodes(pattern.involved_node_ids)}
-										className="rounded border border-rose-400/40 bg-rose-900/40 px-2 py-0.5 text-[11px] font-medium text-rose-100 hover:bg-rose-800/50 cursor-pointer focus-ring"
+										className="rounded border border-rose-400/40 bg-rose-900/40 px-2 py-0.5 text-[11px] font-medium text-rose-200 hover:bg-rose-900/70 cursor-pointer focus-ring"
 									>
 										Chọn cụm ({pattern.involved_node_ids.length})
 									</button>

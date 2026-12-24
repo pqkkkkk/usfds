@@ -63,7 +63,7 @@ export const DatasetLineageExplorer = () => {
         <div
           onClick={() => setSelectedNodeId(node.id)}
           className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs cursor-pointer transition border ${isSelected
-            ? 'bg-brand-500/15 border-brand-500/50 text-white font-medium shadow-sm'
+            ? 'bg-brand-500/15 border-brand-500/50 text-slate-100 font-medium shadow-sm'
             : 'hover:bg-dark-800/60 border-transparent text-slate-300'
             }`}
           style={{ marginLeft: `${depth * 20}px` }}
@@ -97,7 +97,7 @@ export const DatasetLineageExplorer = () => {
           )}
 
           <span className="font-mono truncate">{node.id}</span>
-          <span className={`text-[10px] px-1.5 py-0.2 rounded border ml-auto font-mono ${getStageBadge(node.stage)}`}>
+          <span className={`text-[10px] px-1.5 py-0.5 rounded border ml-auto font-mono ${getStageBadge(node.stage)}`}>
             {node.stage}
           </span>
         </div>

@@ -111,13 +111,14 @@ function renderSyncOverviewTable(title: string, overview: SyncOverviewData) {
 			{overview.projects.length > 0 && (
 				<div className="overflow-x-auto rounded-lg border border-dark-700/80">
 					<table className="w-full text-left text-xs">
+						<caption className="sr-only">Tình trạng đồng bộ động cơ lưu trữ theo dự án</caption>
 						<thead className="bg-dark-800/80 text-slate-400">
 							<tr>
-								<th className="px-3 py-2 font-medium">Dự án</th>
-								<th className="px-3 py-2 font-medium">Trạng thái</th>
-								<th className="px-3 py-2 font-medium text-right">Phiên hoàn tất</th>
+								<th scope="col" className="px-3 py-2 font-medium">Dự án</th>
+								<th scope="col" className="px-3 py-2 font-medium">Trạng thái</th>
+								<th scope="col" className="px-3 py-2 font-medium text-right">Phiên hoàn tất</th>
 								{engineIds.map((eid) => (
-									<th key={eid} className="px-3 py-2 font-medium text-right font-mono">
+									<th scope="col" key={eid} className="px-3 py-2 font-medium text-right font-mono">
 										{eid}
 									</th>
 								))}

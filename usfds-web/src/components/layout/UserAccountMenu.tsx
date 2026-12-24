@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, LogOut, Shield, User as UserIcon } from 'lucide-react';
+import { BookOpen, ChevronDown, LogOut, Shield, User as UserIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useActorContext } from '@/hooks/useActorContext';
@@ -48,7 +48,7 @@ export const UserAccountMenu = () => {
 				<button
 					type="button"
 					onClick={() => setUserMenuOpen((prev) => !prev)}
-					className="flex items-center gap-2 hover:opacity-90 transition"
+					className="flex items-center gap-2 hover:opacity-90 transition focus-ring rounded-md"
 					aria-label="Tài khoản người dùng"
 					aria-expanded={userMenuOpen}
 				>
@@ -59,21 +59,21 @@ export const UserAccountMenu = () => {
 						<span className="text-xs font-medium text-slate-200 leading-tight">{displayName}</span>
 						<span className="text-[10px] text-slate-400">{roleSubtitle}</span>
 					</div>
-					<ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+					<ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
 				</button>
 
 				{userMenuOpen && (
-					<div className="absolute right-0 mt-2 w-52 bg-dark-900 border border-dark-700 rounded-lg shadow-xl py-1 z-50">
+					<div className="absolute right-0 mt-2 w-56 bg-dark-900 border border-dark-700 rounded-lg shadow-xl py-1 z-50 animate-zoom-in">
 						<button
 							type="button"
 							onClick={() => {
 								setUserMenuOpen(false);
 								setIsProfileOpen(true);
 							}}
-							className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-dark-800 flex items-center gap-2"
+							className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-dark-800 flex items-center gap-2 focus-ring"
 						>
-							<UserIcon className="w-3.5 h-3.5 text-slate-400" />
-							Hồ sơ cá nhân
+							<UserIcon className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+							<span>Hồ sơ cá nhân</span>
 						</button>
 						{canAccessAdmin && (
 							<button
@@ -82,12 +82,23 @@ export const UserAccountMenu = () => {
 									setUserMenuOpen(false);
 									navigate('/admin');
 								}}
-								className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-dark-800 flex items-center gap-2"
+								className="w-full px-3 py-2 text-left text-xs text-slate-200 hover:bg-dark-800 flex items-center gap-2 focus-ring"
 							>
-								<Shield className="w-3.5 h-3.5 text-brand-400" />
-								Quản trị hệ thống
+								<Shield className="w-3.5 h-3.5 text-brand-400" aria-hidden="true" />
+								<span>Quản trị hệ thống</span>
 							</button>
 						)}
+						<button
+							type="button"
+							onClick={() => {
+								setUserMenuOpen(false);
+								navigate('/__docs');
+							}}
+							className="w-full px-3 py-2 text-left text-xs text-slate-300 hover:bg-dark-800 flex items-center gap-2 focus-ring"
+						>
+							<BookOpen className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+							<span>Tài liệu &amp; Plan</span>
+						</button>
 						{authMode === 'required' && (
 							<button
 								type="button"
@@ -96,10 +107,10 @@ export const UserAccountMenu = () => {
 									await logout();
 									navigate('/login', { replace: true });
 								}}
-								className="w-full px-3 py-2 text-left text-xs text-red-400 hover:bg-dark-800 flex items-center gap-2 border-t border-dark-800"
+								className="w-full px-3 py-2 text-left text-xs text-red-400 hover:bg-dark-800 flex items-center gap-2 border-t border-dark-800 focus-ring"
 							>
-								<LogOut className="w-3.5 h-3.5" />
-								Đăng xuất
+								<LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+								<span>Đăng xuất</span>
 							</button>
 						)}
 					</div>

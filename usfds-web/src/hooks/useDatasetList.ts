@@ -114,6 +114,15 @@ export function useDatasetList(projectId?: string) {
     const inferenceCount = datasets.filter(d => (d.dataset_purpose || 'TRAINING') === 'INFERENCE').length;
     const pendingLabelsCount = datasets.filter(d => d.training_readiness === 'PENDING_LABELS').length;
     const totalArtifactsCount = datasets.reduce((sum, d) => sum + (d.artifacts_count || 1), 0);
+    const scoredDatasets = datasets.filter(
+      (d): d is typeof d & { quality_score: number } =>
+        typeof d.quality_score === 'number' && !Number.isNaN(d.quality_score)
+    );
+    const scoredDatasetsCount = scoredDatasets.length;
+    const avgQualityScore =
+      scoredDatasetsCount > 0
+        ? scoredDatasets.reduce((sum, d) => sum + d.quality_score, 0) / scoredDatasetsCount
+        : null;
 
     return {
       totalDatasetsCount,
@@ -123,6 +132,8 @@ export function useDatasetList(projectId?: string) {
       inferenceCount,
       pendingLabelsCount,
       totalArtifactsCount,
+      scoredDatasetsCount,
+      avgQualityScore,
     };
   }, [datasets]);
 
