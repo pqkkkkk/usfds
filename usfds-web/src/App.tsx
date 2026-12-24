@@ -96,7 +96,7 @@ function WorkspaceShell() {
 		navigate(targetRoute);
 	};
 
-	if (authLoading || isLoading) {
+	if (authLoading || (isLoading && !currentProject)) {
 		return (
 			<div className="h-screen w-screen flex items-center justify-center bg-dark-950 text-xs text-slate-400">
 				Đang tải không gian làm việc...

@@ -457,11 +457,11 @@ export function DetectionJobWizardView() {
 											</h3>
 											<p className="text-[11px] text-slate-400 mt-0.5">
 												Chỉ artifact tập dữ liệu ở giai đoạn{' '}
-												<code className="text-sky-400 font-mono">RAW</code> are eligible for end-to-end batch detection.
+												<code className="text-sky-400 font-mono">RAW</code> mới đủ điều kiện chạy phát hiện theo lô đầu cuối.
 											</p>
 										</div>
-										<span className="text-[11px] font-mono text-slate-400">
-											{rawArtifactsList.length} RAW artifact(s) available
+										<span className="text-[11px] font-mono text-slate-400 whitespace-nowrap">
+											{rawArtifactsList.length} artifact RAW khả dụng
 										</span>
 									</div>
 
@@ -598,7 +598,7 @@ export function DetectionJobWizardView() {
 											Nhấp để duyệt hoặc kéo thả tệp lô giao dịch
 										</p>
 										<p className="text-[11px] text-slate-500 mt-1">
-											Supported formats: <code className="font-mono text-slate-300">.csv</code>,{' '}
+											Định dạng hỗ trợ: <code className="font-mono text-slate-300">.csv</code>,{' '}
 											<code className="font-mono text-slate-300">.parquet</code>,{' '}
 											<code className="font-mono text-slate-300">.json</code>
 										</p>

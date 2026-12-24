@@ -410,11 +410,11 @@ export function DetectionJobsHubView() {
 													</div>
 												</td>
 
-												<td className="py-3.5 px-4">
+												<td className="py-3.5 px-4 whitespace-nowrap">
 													<span
-														className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[10px] font-semibold ${statusInfo.className}`}
+														className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[10px] font-semibold whitespace-nowrap ${statusInfo.className}`}
 													>
-														<StatusIcon className="w-3 h-3" />
+														<StatusIcon className="w-3 h-3 shrink-0" />
 														{statusInfo.label}
 													</span>
 												</td>
@@ -423,11 +423,11 @@ export function DetectionJobsHubView() {
 													<OwnerBadge owner={job.owner} userId={job.user_id} />
 												</td>
 
-												<td className="py-3.5 px-4 text-right font-mono text-slate-200">
+												<td className="py-3.5 px-4 text-right font-mono text-slate-200 whitespace-nowrap">
 													{job.total_records != null ? job.total_records.toLocaleString() : '—'}
 												</td>
 
-												<td className="py-3.5 px-4 text-right">
+												<td className="py-3.5 px-4 text-right whitespace-nowrap">
 													{job.status === 'FAILED' ? (
 														<div className="text-[11px] text-rose-400 font-mono flex items-center justify-end gap-1">
 															<AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -435,22 +435,22 @@ export function DetectionJobsHubView() {
 														</div>
 													) : (
 														<>
-															<div className="flex items-center justify-end gap-1.5 font-mono text-[11px]">
+															<div className="flex items-center justify-end gap-1.5 font-mono text-[11px] whitespace-nowrap">
 																<span
 																	title="Chặn ngay (REJECT)"
-																	className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300"
+																	className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 whitespace-nowrap"
 																>
 																	R: {rejectCount}
 																</span>
 																<span
 																	title="Xem xét thủ công (REVIEW)"
-																	className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300"
+																	className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 whitespace-nowrap"
 																>
 																	V: {reviewCount}
 																</span>
 																<span
 																	title="Sạch (ALLOW)"
-																	className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400"
+																	className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 whitespace-nowrap"
 																>
 																	A: {allowCount}
 																</span>
@@ -462,14 +462,14 @@ export function DetectionJobsHubView() {
 													)}
 												</td>
 
-												<td className="py-3.5 px-4 text-right font-mono text-slate-400">
+												<td className="py-3.5 px-4 text-right font-mono text-slate-400 whitespace-nowrap">
 													{job.execution_time_seconds != null
 														? `${job.execution_time_seconds.toFixed(2)}s`
 														: '—'}
 												</td>
 
 												<td
-													className="py-3.5 px-4 text-right"
+													className="py-3.5 px-4 text-right whitespace-nowrap"
 													onClick={(e) => e.stopPropagation()}
 												>
 													<button
@@ -477,10 +477,10 @@ export function DetectionJobsHubView() {
 														onClick={() =>
 															navigate(`/detection/jobs/${job.job_id}`)
 														}
-														className="px-2.5 py-1.5 rounded-lg bg-dark-800 hover:bg-brand-600 text-slate-200 hover:text-white text-[11px] font-medium inline-flex items-center gap-1 transition"
+														className="px-2.5 py-1.5 rounded-lg bg-dark-800 hover:bg-brand-600 text-slate-200 hover:text-white text-[11px] font-medium inline-flex items-center gap-1 transition whitespace-nowrap"
 													>
 														Xem kết quả
-														<ArrowUpRight className="w-3.5 h-3.5" />
+														<ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
 													</button>
 												</td>
 											</tr>

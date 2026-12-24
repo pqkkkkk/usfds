@@ -60,16 +60,16 @@ export const RuleClauseRow: React.FC<RuleClauseRowProps> = ({
 
   return (
     <div className="p-3 rounded-lg bg-dark-900/90 border border-slate-800 hover:border-slate-700 transition-colors flex flex-wrap lg:flex-nowrap items-center justify-between gap-3 group">
-      <div className="flex flex-wrap items-center gap-2.5 flex-1">
+      <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
         {/* Index label (e.g. 1.1, 2.1) */}
         <span className="text-[11px] font-mono text-slate-500 w-6 shrink-0">{indexLabel}</span>
 
         {/* Field selector */}
-        <div className="relative min-w-[200px] flex-1 sm:flex-none">
+        <div className="relative min-w-[200px] max-w-full sm:max-w-[320px] flex-1">
           <select
             value={clause.field}
             onChange={(e) => handleFieldChange(e.target.value)}
-            className="w-full bg-dark-950 border border-slate-800 text-slate-200 text-xs font-mono rounded-md px-2.5 py-1.5 focus:border-brand-500 focus:outline-none cursor-pointer"
+            className="w-full max-w-full truncate bg-dark-950 border border-slate-800 text-slate-200 text-xs font-mono rounded-md px-2.5 py-1.5 focus:border-brand-500 focus:outline-none cursor-pointer"
           >
             {!hasCurrentFieldInList && clause.field && (
               <option value={clause.field}>{clause.field} (custom)</option>

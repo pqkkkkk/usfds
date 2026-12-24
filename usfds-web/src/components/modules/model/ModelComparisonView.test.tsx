@@ -91,7 +91,7 @@ function registerCompareHandlers() {
 		model_name: 'random_forest',
 		display_name: 'Random Forest Classifier',
 		framework: 'sklearn',
-		version_semver: '1.0.0',
+		version_semver: 'v1',
 		dataset_artifact_id: 'art-2',
 		dataset_name: 'fraud_fe_v2',
 		duration_seconds: 9,
@@ -258,6 +258,9 @@ describe('ModelComparisonView & entry points (ISS-078)', () => {
 		).toBeInTheDocument();
 		expect(screen.getAllByText('XGBoost SMOTE').length).toBeGreaterThanOrEqual(1);
 		expect(screen.getAllByText('Random Forest Baseline').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText(/XGBoost Classifier · v1\.0\.0/)).toBeInTheDocument();
+		expect(screen.getByText(/Random Forest Classifier · v1$/)).toBeInTheDocument();
+		expect(screen.queryByText(/vv1/)).not.toBeInTheDocument();
 
 		// Default Baseline is run-1 (PR-AUC 0.8600 vs run-2 0.8000 -> -0.0600)
 		expect(screen.getByText('-0.0600')).toBeInTheDocument();

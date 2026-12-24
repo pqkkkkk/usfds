@@ -608,7 +608,16 @@ export const ProjectSettingsView: React.FC = () => {
 							</button>
 						)}
 					</div>
-					<div className="p-5">
+					<div className="p-5 space-y-4">
+						{successMsg && successMsg.includes('chính sách') && (
+							<div
+								role="status"
+								className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2"
+							>
+								<CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+								<span>{successMsg}</span>
+							</div>
+						)}
 						{isLoadingPolicy ? (
 							<div className="py-6 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
 								<Loader2 className="w-4 h-4 animate-spin text-brand-400" />
