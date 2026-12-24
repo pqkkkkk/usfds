@@ -44,6 +44,7 @@ class TransactionSnapshot(BaseModel):
 	triggered_rules: list[TriggeredRuleSnapshot] = Field(default_factory=list)
 	feature_contributions: list[FeatureContribution] = Field(default_factory=list)
 	attributes: dict[str, Any] = Field(default_factory=dict)
+	decision_evidence: dict[str, Any] | None = None
 
 	@field_validator("event_id", "user_id")
 	@classmethod
@@ -94,6 +95,7 @@ class CaseResponse(BaseModel):
 	triggered_rule_codes: list[str]
 	feature_contributions: list[dict[str, Any]]
 	attributes: dict[str, Any]
+	decision_evidence: dict[str, Any] | None = None
 	status: CaseStatus
 	priority: RiskLevel
 	priority_score: float

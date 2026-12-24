@@ -15,16 +15,26 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from usfds_core.domain.schemas.decision_policy import (
+	BlacklistEntrySnapshot,
+	DecisionModelEntry,
+	DecisionPolicyConfig,
+	HybridDecisionMode,
+	ModelAggregationMode,
+	ModelRole,
+)
 from usfds_core.domain.schemas.inference_payload import (
 	ActiveRuleSnapshot,
 	BatchInferencePayload,
 	BatchInferenceResult,
+	InferenceModelSpec,
 )
 from usfds_core.domain.schemas.preprocessing_config import NON_ML_COLUMNS, SystemColumn
 from usfds_core.domain.schemas.system_metadata import (
 	DEFAULT_SYSTEM_COLUMN_ALIASES,
 	resolve_canonical_column,
 )
+from usfds_core.services.inference.decision_engine import DecisionEngine
 from usfds_core.services.inference.scoring_service import ModelScorer
 from usfds_core.services.inference.workspace import InferenceWorkspace
 from usfds_core.services.rule_engine.executor import JsonLogicEvaluator, RuleExecutor, _to_json_primitive
@@ -430,6 +440,171 @@ class BatchInferenceExecutor:
             pass
         return {}
 
+    def _prepare_model_fe_dataframe(
+        self,
+        raw_df: pd.DataFrame,
+        column_mapping: Dict[str, str],
+        fe_artifact_path: Optional[str],
+        model_artifact_uri: Optional[str],
+        has_model: bool,
+        workspace: InferenceWorkspace,
+        fe_cache: Dict[Tuple[str, Tuple[Tuple[str, str], ...]], pd.DataFrame],
+    ) -> pd.DataFrame:
+        cache_scope = str(fe_artifact_path) if fe_artifact_path else f"companion:{model_artifact_uri or ''}"
+        cache_key = (cache_scope, tuple(sorted((column_mapping or {}).items())))
+        if cache_key in fe_cache:
+            return fe_cache[cache_key]
+
+        fitted_engineers = None
+        if fe_artifact_path:
+            try:
+                fe_bytes = self._read_bytes(fe_artifact_path)
+                fe_local = workspace.artifacts_dir / f"fe_{abs(hash(cache_key))}.joblib"
+                fe_local.write_bytes(fe_bytes)
+                fitted_engineers = joblib.load(fe_local)
+            except FileNotFoundError:
+                if model_artifact_uri:
+                    fitted_engineers = self._try_load_companion_feature_engineers(model_artifact_uri, workspace)
+        elif model_artifact_uri:
+            fitted_engineers = self._try_load_companion_feature_engineers(model_artifact_uri, workspace)
+
+        prepared_df = (
+            prepare_and_validate_input(raw_df, column_mapping)
+            if (has_model or column_mapping)
+            else raw_df.copy()
+        )
+        fe_df = apply_domain_feature_engineers(prepared_df, fitted_engineers)
+        fe_cache[cache_key] = fe_df
+        return fe_df
+
+    def _score_single_model_spec(
+        self,
+        spec: InferenceModelSpec,
+        raw_df: pd.DataFrame,
+        job_id: Any,
+        model_idx: int,
+        fe_cache: Dict[Tuple[str, Tuple[Tuple[str, str], ...]], pd.DataFrame],
+    ) -> np.ndarray:
+        sub_ws = InferenceWorkspace(
+            inference_id=f"{job_id}_m{model_idx}",
+            deployment_id=spec.model_version_id,
+        )
+        sub_ws.initialize()
+        try:
+            eff_mapping: Dict[str, str] = dict(spec.column_mapping or {})
+            if not eff_mapping and spec.model_artifact_uri:
+                eff_mapping = self._try_load_companion_column_mapping(spec.model_artifact_uri)
+
+            model_fe_df = self._prepare_model_fe_dataframe(
+                raw_df=raw_df,
+                column_mapping=eff_mapping,
+                fe_artifact_path=spec.fe_artifact_path,
+                model_artifact_uri=spec.model_artifact_uri,
+                has_model=True,
+                workspace=sub_ws,
+                fe_cache=fe_cache,
+            )
+
+            manifest = load_artifact_manifest_from_storage(self.file_storage, spec.model_artifact_uri)
+            artifact_format = resolve_artifact_format(spec.model_artifact_uri, manifest)
+
+            effective_non_ml = list(spec.non_ml_columns or [])
+            if manifest and isinstance(manifest.get("non_ml_columns"), list):
+                for col in manifest["non_ml_columns"]:
+                    if col and col not in effective_non_ml:
+                        effective_non_ml.append(str(col))
+
+            dataset_pipeline = None
+            ds_prep_uri = spec.dataset_prep_artifact_path
+            if ds_prep_uri and Path(ds_prep_uri).name == "preprocessor.joblib":
+                ds_prep_uri = None
+            if not ds_prep_uri and spec.prep_artifact_path and Path(spec.prep_artifact_path).name != "preprocessor.joblib":
+                ds_prep_uri = spec.prep_artifact_path
+            if ds_prep_uri:
+                try:
+                    ds_bytes = self._read_bytes(ds_prep_uri)
+                    ds_local = sub_ws.artifacts_dir / "dataset_fitted_pipeline.joblib"
+                    ds_local.write_bytes(ds_bytes)
+                    dataset_pipeline = joblib.load(ds_local)
+                except Exception:
+                    dataset_pipeline = None
+            if dataset_pipeline is None:
+                comp_ds_name = (manifest or {}).get("companions", {}).get("fitted_pipeline", "fitted_pipeline.joblib")
+                dataset_pipeline = self._try_load_companion_dataset_pipeline(
+                    spec.model_artifact_uri, sub_ws, filename=comp_ds_name
+                )
+
+            model_bytes = self._read_bytes(spec.model_artifact_uri)
+            threshold = float(spec.decision_threshold or 0.5)
+
+            if artifact_format == "plugin_bundle_zip":
+                plugin_fe_df = (
+                    apply_dataset_pipeline(model_fe_df, dataset_pipeline)
+                    if dataset_pipeline is not None
+                    else model_fe_df
+                )
+                _, fraud_probs = execute_plugin_bundle_inference(
+                    feature_engineered_df=plugin_fe_df,
+                    bundle_bytes=model_bytes,
+                    workspace=sub_ws,
+                    threshold=threshold,
+                )
+                return validate_probabilities(fraud_probs, len(raw_df))
+
+            if artifact_format == FRAME_MODEL_ARTIFACT_FORMAT:
+                from usfds_core.services.training.models.deep import networks  # noqa: F401
+
+                with open(sub_ws.model_path, "wb") as f:
+                    f.write(model_bytes)
+                frame_model = joblib.load(sub_ws.model_path)
+                frame_df = (
+                    apply_dataset_pipeline(model_fe_df, dataset_pipeline)
+                    if dataset_pipeline is not None
+                    else model_fe_df
+                )
+                label_cols = {SystemColumn.LABEL.value} | {
+                    alias.lower() for alias in DEFAULT_SYSTEM_COLUMN_ALIASES.get(SystemColumn.LABEL.value, [])
+                }
+                frame_df = frame_df.drop(columns=[c for c in frame_df.columns if str(c).lower() in label_cols])
+                return validate_probabilities(frame_model.predict_proba_frame(frame_df), len(frame_df))
+
+            local_model_path = (
+                sub_ws.artifacts_dir / Path(spec.model_artifact_uri).name
+                if artifact_format == "xgboost_json"
+                else sub_ws.model_path
+            )
+            with open(local_model_path, "wb") as f:
+                f.write(model_bytes)
+            model = load_model_by_format(local_model_path, artifact_format)
+
+            preprocessing_pipeline = None
+            model_prep_uri = spec.model_prep_artifact_path
+            if not model_prep_uri and spec.prep_artifact_path and Path(spec.prep_artifact_path).name == "preprocessor.joblib":
+                model_prep_uri = spec.prep_artifact_path
+            if model_prep_uri:
+                prep_bytes = self._read_bytes(model_prep_uri)
+                with open(sub_ws.fitted_pipeline_path, "wb") as f:
+                    f.write(prep_bytes)
+                preprocessing_pipeline = joblib.load(sub_ws.fitted_pipeline_path)
+            else:
+                preprocessing_pipeline = self._try_load_companion_preprocessor(
+                    spec.model_artifact_uri, sub_ws
+                )
+
+            X = run_feature_transformations(
+                model_fe_df,
+                None,
+                preprocessing_pipeline,
+                model,
+                dataset_pipeline=dataset_pipeline,
+                extra_non_ml_columns=effective_non_ml,
+                apply_domain_fe=False,
+            )
+            _, fraud_probs = ModelScorer.predict_with_probabilities(model, X, threshold=threshold)
+            return validate_probabilities(fraud_probs, len(raw_df))
+        finally:
+            sub_ws.cleanup()
+
     def _evaluate_hybrid_decisions(
         self,
         raw_df: pd.DataFrame,
@@ -439,44 +614,83 @@ class BatchInferenceExecutor:
         threshold: float,
         use_rules: bool,
         active_rules: list[ActiveRuleSnapshot],
+        decision_policy: Optional[DecisionPolicyConfig] = None,
+        model_scores_by_id: Optional[Dict[str, np.ndarray]] = None,
+        blacklist_entries: Optional[list[BlacklistEntrySnapshot]] = None,
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
-        """Evaluates active rules and combines with model_scores according to BR-DT-07:
-        REJECT (Rule REJECT) > REVIEW (Rule REVIEW or model_score >= threshold) > ALLOW.
-        """
+        """Evaluates blacklist pre-screening, multi-model Layer 1 aggregation, weighted JsonLogic rules, and Layer 3 fusion."""
         total_records = len(enriched_df)
         raw_records = raw_df.to_dict(orient="records")
         enriched_records = enriched_df.to_dict(orient="records")
 
-        # Resolve amount column for Amount at Risk calculation
         amount_col: Optional[str] = None
         for cand in ("amount", "tx_amount", "transaction_amount", "amt", "Amount"):
-            if cand in enriched_df.columns:
-                amount_col = cand
-                break
-            if cand in raw_df.columns:
+            if cand in enriched_df.columns or cand in raw_df.columns:
                 amount_col = cand
                 break
 
         id_col: Optional[str] = None
         for cand in ("event_id", "transaction_id", "tx_id", "id"):
-            if cand in enriched_df.columns:
-                id_col = cand
-                break
-            if cand in raw_df.columns:
+            if cand in enriched_df.columns or cand in raw_df.columns:
                 id_col = cand
                 break
 
+        effective_policy = decision_policy
+        scores_lookup = dict(model_scores_by_id or {})
+        if effective_policy is None:
+            fallback_entries: list[DecisionModelEntry] = []
+            if has_model:
+                default_mid = next(iter(scores_lookup.keys()), "00000000-0000-0000-0000-000000000001")
+                if default_mid not in scores_lookup:
+                    scores_lookup[default_mid] = model_scores
+                from uuid import UUID as _UUID
+
+                try:
+                    parsed_mid = _UUID(str(default_mid))
+                except Exception:
+                    parsed_mid = _UUID("00000000-0000-0000-0000-000000000001")
+                scores_lookup[str(parsed_mid)] = scores_lookup.get(default_mid, model_scores)
+                fallback_entries.append(
+                    DecisionModelEntry(
+                        model_version_id=parsed_mid,
+                        weight=1.0,
+                        threshold=float(threshold),
+                        role=ModelRole.ACTIVE,
+                    )
+                )
+            effective_policy = DecisionPolicyConfig(
+                models=fallback_entries,
+                model_aggregation=ModelAggregationMode.WEIGHTED_AVERAGE,
+                hybrid_mode=HybridDecisionMode.PRIORITY_WATERFALL,
+                use_rules=use_rules,
+                use_blacklist=bool(blacklist_entries),
+                ml_decision_threshold=float(threshold) if has_model else None,
+            )
+
+        engine = DecisionEngine(
+            policy=effective_policy,
+            active_rules=active_rules if use_rules else (),
+            blacklist_entries=blacklist_entries or (),
+        )
+
         rule_hit_counts: Dict[str, int] = {r.rule_code: 0 for r in active_rules}
+        ensemble_scores_col: list[float] = []
         triggered_rules_col: list[str] = []
         triggered_details_col: list[str] = []
         raw_attributes_col: list[str] = []
         rule_action_col: list[str] = []
         final_action_col: list[str] = []
         is_flagged_col: list[int] = []
+        model_breakdown_col: list[str] = []
+        rule_risk_score_col: list[float] = []
+        unified_risk_score_col: list[float] = []
+        watchlist_hit_col: list[Optional[str]] = []
+        decision_trace_col: list[str] = []
 
         reject_count = 0
         review_count = 0
         allow_count = 0
+        watchlist_hit_count = 0
         amount_at_risk = 0.0
 
         for idx in range(total_records):
@@ -485,96 +699,79 @@ class BatchInferenceExecutor:
 
             clean_raw: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in raw_row.items()}
             clean_enr: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in enr_row.items()}
-
             merged_features = {**clean_raw, **clean_enr}
             raw_attributes_col.append(json.dumps(clean_raw, default=str, allow_nan=False))
+
             tx_id = str(
                 merged_features.get(id_col)
                 if id_col and merged_features.get(id_col) is not None
                 else idx + 1
             )
-            m_score = float(model_scores[idx]) if idx < len(model_scores) else 0.0
 
-            eval_payload: Dict[str, Any] = {
-                **merged_features,
-                "transaction_id": tx_id,
-                "model_score": m_score,
-                "raw": clean_raw,
-                "raw_features": clean_raw,
-                "mapped": clean_enr,
-                "mapped_features": clean_enr,
-                "enriched": clean_enr,
-                "enriched_features": clean_enr,
-                "model": {"score": m_score, "fraud_probability": m_score},
+            row_model_scores: Dict[str, float] = {
+                mid: float(arr[idx]) if idx < len(arr) else 0.0
+                for mid, arr in scores_lookup.items()
             }
+            if not row_model_scores and has_model and len(effective_policy.models) == 1:
+                row_model_scores[str(effective_policy.models[0].model_version_id)] = (
+                    float(model_scores[idx]) if idx < len(model_scores) else 0.0
+                )
 
-            row_triggered_codes: list[str] = []
-            row_triggered_details: list[Dict[str, Any]] = []
-            highest_rule_action = "ALLOW"
+            row_res = engine.evaluate_row(
+                row_features=merged_features,
+                raw_row=clean_raw,
+                model_scores_by_id=row_model_scores,
+                tx_id=tx_id,
+            )
 
-            if use_rules and active_rules:
-                for r in active_rules:
-                    try:
-                        matched = bool(JsonLogicEvaluator.evaluate(r.condition, eval_payload))
-                    except Exception:
-                        matched = False
-                    if matched:
-                        row_triggered_codes.append(r.rule_code)
-                        rule_hit_counts[r.rule_code] = rule_hit_counts.get(r.rule_code, 0) + 1
-                        clauses = RuleExecutor._extract_matched_clauses(r.condition, eval_payload)
-                        if not clauses:
-                            clauses = [f"{r.rule_code} condition matched"]
-                        r_act = str(r.action).upper()
-                        row_triggered_details.append(
-                            {
-                                "rule_id": r.rule_id,
-                                "rule_version_id": r.rule_version_id,
-                                "version_number": r.version_number,
-                                "rule_code": r.rule_code,
-                                "rule_name": r.rule_name,
-                                "action": r_act,
-                                "trigger_reason": " AND ".join(clauses),
-                                "matched_clauses": clauses,
-                            }
-                        )
-                        if r_act == "REJECT":
-                            highest_rule_action = "REJECT"
-                        elif r_act == "REVIEW" and highest_rule_action != "REJECT":
-                            highest_rule_action = "REVIEW"
+            for r_code in row_res.triggered_rule_codes:
+                rule_hit_counts[r_code] = rule_hit_counts.get(r_code, 0) + 1
 
-            # Decision aggregation (BR-DT-07):
-            # REJECT (from Rule REJECT) > REVIEW (from Rule REVIEW or model_score >= threshold) > ALLOW
-            if highest_rule_action == "REJECT":
-                final_action = "REJECT"
+            if row_res.final_action == "REJECT":
                 reject_count += 1
-            elif highest_rule_action == "REVIEW" or (has_model and m_score >= threshold):
-                final_action = "REVIEW"
+            elif row_res.final_action == "REVIEW":
                 review_count += 1
             else:
-                final_action = "ALLOW"
                 allow_count += 1
 
-            flagged = 1 if final_action in ("REJECT", "REVIEW") else 0
+            if row_res.watchlist_hit is not None:
+                watchlist_hit_count += 1
+
+            flagged = 1 if row_res.final_action in ("REJECT", "REVIEW") else 0
             if flagged and amount_col and merged_features.get(amount_col) is not None:
                 try:
                     amount_at_risk += float(merged_features[amount_col])
                 except (ValueError, TypeError):
                     pass
 
-            triggered_rules_col.append(json.dumps(row_triggered_codes))
-            triggered_details_col.append(json.dumps(row_triggered_details))
-            rule_action_col.append(highest_rule_action)
-            final_action_col.append(final_action)
+            ensemble_scores_col.append(row_res.model_score)
+            triggered_rules_col.append(json.dumps(row_res.triggered_rule_codes))
+            triggered_details_col.append(json.dumps(row_res.triggered_rule_details, default=str))
+            rule_action_col.append(row_res.rule_action)
+            final_action_col.append(row_res.final_action)
             is_flagged_col.append(flagged)
+            model_breakdown_col.append(json.dumps(row_res.model_scores_breakdown, default=str))
+            rule_risk_score_col.append(row_res.rule_risk_score)
+            unified_risk_score_col.append(
+                float(row_res.unified_risk_score)
+                if row_res.unified_risk_score is not None
+                else float("nan")
+            )
+            watchlist_hit_col.append(
+                json.dumps(row_res.watchlist_hit, default=str)
+                if row_res.watchlist_hit is not None
+                else None
+            )
+            decision_trace_col.append(json.dumps(row_res.decision_trace, default=str))
 
         result_df = enriched_df.copy()
-        # Preserve any raw columns that were renamed so users can inspect both raw and canonical columns
         for col in raw_df.columns:
             if col not in result_df.columns:
                 result_df[col] = raw_df[col].values
 
-        result_df["model_score"] = np.round(model_scores, 6)
-        result_df["fraud_probability"] = np.round(model_scores, 6)
+        ensemble_arr = np.asarray(ensemble_scores_col, dtype=float)
+        result_df["model_score"] = np.round(ensemble_arr, 6)
+        result_df["fraud_probability"] = np.round(ensemble_arr, 6)
         result_df["triggered_rules"] = triggered_rules_col
         result_df["triggered_rule_details"] = triggered_details_col
         result_df["raw_attributes"] = raw_attributes_col
@@ -582,10 +779,14 @@ class BatchInferenceExecutor:
         result_df["final_action"] = final_action_col
         result_df["is_flagged"] = is_flagged_col
         result_df["prediction"] = is_flagged_col
+        result_df["model_scores_breakdown"] = model_breakdown_col
+        result_df["rule_risk_score"] = np.asarray(rule_risk_score_col, dtype=float)
+        result_df["unified_risk_score"] = np.asarray(unified_risk_score_col, dtype=float)
+        result_df["watchlist_hit"] = pd.Series(watchlist_hit_col, dtype=object)
+        result_df["decision_trace"] = decision_trace_col
 
-        # Build score distribution histogram (10 bins: 0.0-0.1, ..., 0.9-1.0)
         bins = np.linspace(0.0, 1.0, 11)
-        clipped_scores = np.clip(model_scores, 0.0, 1.0)
+        clipped_scores = np.clip(ensemble_arr, 0.0, 1.0)
         counts, _ = np.histogram(clipped_scores, bins=bins)
         flagged_arr = np.asarray(is_flagged_col, dtype=int) if len(is_flagged_col) > 0 else np.zeros(len(clipped_scores), dtype=int)
 
@@ -613,6 +814,7 @@ class BatchInferenceExecutor:
                 "rule_code": r.rule_code,
                 "rule_name": r.rule_name,
                 "action": str(r.action).upper(),
+                "risk_weight": float(getattr(r, "risk_weight", 25.0) or 0.0),
                 "version_number": r.version_number,
                 "hit_count": rule_hit_counts.get(r.rule_code, 0),
                 "hit_rate": round(rule_hit_counts.get(r.rule_code, 0) / max(1, total_records), 4),
@@ -626,11 +828,18 @@ class BatchInferenceExecutor:
             "reject_count": reject_count,
             "review_count": review_count,
             "allow_count": allow_count,
+            "watchlist_hit_count": watchlist_hit_count,
             "amount_at_risk": round(amount_at_risk, 2),
             "has_model": has_model,
+            "model_count": len(effective_policy.models),
             "use_rules": use_rules,
             "active_rules_count": len(active_rules) if use_rules else 0,
             "score_threshold": threshold,
+            "decision_policy_summary": {
+                "model_aggregation": effective_policy.model_aggregation.value,
+                "hybrid_mode": effective_policy.hybrid_mode.value,
+                "use_blacklist": effective_policy.use_blacklist,
+            },
             "rule_trigger_breakdown": rule_breakdown,
             "score_distribution": score_distribution,
         }
@@ -648,33 +857,7 @@ class BatchInferenceExecutor:
         try:
             workspace.initialize()
 
-            # 1. Optional Feature Engineering transformers
-            fitted_engineers = None
-            if payload.fe_artifact_path:
-                logger.info(f"Downloading feature engineers from {payload.fe_artifact_path}...")
-                try:
-                    fe_bytes = self._read_bytes(payload.fe_artifact_path)
-                    with open(workspace.fitted_engineers_path, "wb") as f:
-                        f.write(fe_bytes)
-                    fitted_engineers = joblib.load(workspace.fitted_engineers_path)
-                except FileNotFoundError:
-                    logger.warning(
-                        f"Feature engineers file not found at {payload.fe_artifact_path}; trying companion artifact..."
-                    )
-                    if payload.model_artifact_uri:
-                        fitted_engineers = self._try_load_companion_feature_engineers(
-                            payload.model_artifact_uri, workspace
-                        )
-            elif payload.model_artifact_uri:
-                fitted_engineers = self._try_load_companion_feature_engineers(
-                    payload.model_artifact_uri, workspace
-                )
-
-            effective_column_mapping: Dict[str, str] = dict(payload.column_mapping or {})
-            if not effective_column_mapping and payload.model_artifact_uri:
-                effective_column_mapping = self._try_load_companion_column_mapping(payload.model_artifact_uri)
-
-            # 2. Download and read input batch dataset
+            # 1. Download and read input batch dataset
             logger.info(f"Downloading input batch dataset from {payload.input_path}...")
             input_bytes = self._read_bytes(payload.input_path)
             buffer = io.BytesIO(input_bytes)
@@ -690,21 +873,68 @@ class BatchInferenceExecutor:
                 raise ValueError("Input batch dataset is empty.")
 
             threshold = getattr(payload, "decision_threshold", 0.5) or 0.5
-            has_model = bool(payload.model_artifact_uri)
+            fe_cache: Dict[Tuple[str, Tuple[Tuple[str, str], ...]], pd.DataFrame] = {}
 
-            # 3. Input preparation & schema validation (Dual-Schema)
-            if has_model or effective_column_mapping:
-                prepared_df = prepare_and_validate_input(raw_df, effective_column_mapping)
+            # 2. Resolve 0..N model specs (preserving backward-compatible single model path)
+            model_specs: list[InferenceModelSpec] = list(payload.models or [])
+            if not model_specs and payload.model_artifact_uri:
+                from uuid import UUID as _UUID
+
+                model_specs = [
+                    InferenceModelSpec(
+                        model_version_id=payload.model_version_id or _UUID("00000000-0000-0000-0000-000000000001"),
+                        model_artifact_uri=payload.model_artifact_uri,
+                        fe_artifact_path=payload.fe_artifact_path,
+                        dataset_prep_artifact_path=payload.dataset_prep_artifact_path,
+                        prep_artifact_path=payload.prep_artifact_path,
+                        model_prep_artifact_path=payload.model_prep_artifact_path,
+                        non_ml_columns=list(payload.non_ml_columns or []),
+                        column_mapping=dict(payload.column_mapping or {}),
+                        decision_threshold=float(threshold),
+                        weight=1.0,
+                        role="ACTIVE",
+                    )
+                ]
+
+            has_model = len(model_specs) > 0
+            primary_column_mapping: Dict[str, str] = dict(payload.column_mapping or {})
+            primary_fe_path = payload.fe_artifact_path
+            primary_model_uri = payload.model_artifact_uri
+            if model_specs:
+                if not primary_column_mapping:
+                    primary_column_mapping = dict(model_specs[0].column_mapping or {})
+                if not primary_column_mapping and model_specs[0].model_artifact_uri:
+                    primary_column_mapping = self._try_load_companion_column_mapping(
+                        model_specs[0].model_artifact_uri
+                    )
+                if not primary_fe_path:
+                    primary_fe_path = model_specs[0].fe_artifact_path
+                if not primary_model_uri:
+                    primary_model_uri = model_specs[0].model_artifact_uri
+
+            # 3. Prepare base feature dataframe for rule evaluation + compile extra enriched.* features
+            base_fe_df = self._prepare_model_fe_dataframe(
+                raw_df=raw_df,
+                column_mapping=primary_column_mapping,
+                fe_artifact_path=primary_fe_path,
+                model_artifact_uri=primary_model_uri,
+                has_model=has_model,
+                workspace=workspace,
+                fe_cache=fe_cache,
+            )
+            rule_fe_df = base_fe_df.copy(deep=False)
+
+            resolved_policy: Optional[DecisionPolicyConfig] = None
+            if payload.decision_policy:
+                resolved_policy = DecisionPolicyConfig.model_validate(payload.decision_policy)
+                effective_use_rules = bool(resolved_policy.use_rules and payload.use_rules)
+                if resolved_policy.use_rules != effective_use_rules:
+                    resolved_policy = resolved_policy.model_copy(update={"use_rules": effective_use_rules})
             else:
-                prepared_df = raw_df.copy()
+                effective_use_rules = bool(payload.use_rules)
 
-            # Apply domain feature engineers ONCE and shallow-copy for rules (`ISS-049`)
-            model_fe_df = apply_domain_feature_engineers(prepared_df, fitted_engineers)
-            rule_fe_df = model_fe_df.copy(deep=False)
-
-            # 3.1 Auto-compile any missing enriched.* features referenced by ACTIVE rules (Rule-only or cross-set parity)
             feature_warnings: list[str] = []
-            if payload.use_rules and payload.active_rules and payload.rule_feature_definitions:
+            if effective_use_rules and payload.active_rules and payload.rule_feature_definitions:
                 from usfds_core.services.features.compiler import materialize_rule_enriched_features
                 from usfds_core.services.project_management.schema_validator import ProjectSchemaValidator
 
@@ -720,123 +950,35 @@ class BatchInferenceExecutor:
                         payload.rule_feature_definitions,
                     )
 
-            # 4. Branch between AI Model Scoring (.zip plugin / .joblib / .json builtin) and Rule-Only Mode
-            if has_model and payload.model_artifact_uri:
-                logger.info(f"Downloading model artifact from {payload.model_artifact_uri}...")
-                manifest = load_artifact_manifest_from_storage(self.file_storage, payload.model_artifact_uri)
-                artifact_format = resolve_artifact_format(payload.model_artifact_uri, manifest)
+            # 4. Score all models
+            model_scores_by_id: Dict[str, np.ndarray] = {}
+            for idx, spec in enumerate(model_specs):
+                model_scores_by_id[str(spec.model_version_id)] = self._score_single_model_spec(
+                    spec=spec,
+                    raw_df=raw_df,
+                    job_id=payload.job_id,
+                    model_idx=idx,
+                    fe_cache=fe_cache,
+                )
 
-                effective_non_ml = list(payload.non_ml_columns or [])
-                if manifest and isinstance(manifest.get("non_ml_columns"), list):
-                    for col in manifest["non_ml_columns"]:
-                        if col and col not in effective_non_ml:
-                            effective_non_ml.append(str(col))
+            primary_scores = (
+                model_scores_by_id[str(model_specs[0].model_version_id)]
+                if model_specs
+                else np.zeros(len(rule_fe_df), dtype=float)
+            )
 
-                # Load dataset-level PRE_PROCESSED pipeline (`fitted_pipeline.joblib`) FIRST
-                dataset_pipeline = None
-                ds_prep_uri = payload.dataset_prep_artifact_path
-                if ds_prep_uri and Path(ds_prep_uri).name == "preprocessor.joblib":
-                    ds_prep_uri = None
-                if not ds_prep_uri and payload.prep_artifact_path and Path(payload.prep_artifact_path).name != "preprocessor.joblib":
-                    ds_prep_uri = payload.prep_artifact_path
-                if ds_prep_uri:
-                    try:
-                        ds_bytes = self._read_bytes(ds_prep_uri)
-                        ds_local = workspace.artifacts_dir / "dataset_fitted_pipeline.joblib"
-                        ds_local.write_bytes(ds_bytes)
-                        dataset_pipeline = joblib.load(ds_local)
-                    except Exception:
-                        dataset_pipeline = None
-                if dataset_pipeline is None:
-                    comp_ds_name = (manifest or {}).get("companions", {}).get("fitted_pipeline", "fitted_pipeline.joblib")
-                    dataset_pipeline = self._try_load_companion_dataset_pipeline(
-                        payload.model_artifact_uri, workspace, filename=comp_ds_name
-                    )
-
-                model_bytes = self._read_bytes(payload.model_artifact_uri)
-
-                if artifact_format == "plugin_bundle_zip":
-                    plugin_fe_df = (
-                        apply_dataset_pipeline(model_fe_df, dataset_pipeline)
-                        if dataset_pipeline is not None
-                        else model_fe_df
-                    )
-                    preds, fraud_probs = execute_plugin_bundle_inference(
-                        feature_engineered_df=plugin_fe_df,
-                        bundle_bytes=model_bytes,
-                        workspace=workspace,
-                        threshold=threshold,
-                    )
-                elif artifact_format == FRAME_MODEL_ARTIFACT_FORMAT:
-                    # Built-in frame model (ISS-068): owns its preprocessing and scores the whole
-                    # FEATURE_ENGINEERED batch with identifiers kept; the label never reaches it.
-                    # Import torch through networks first: clear error when the `dl` extra is missing, and the
-                    # macOS xgboost-before-torch / single-thread workaround applies before unpickling.
-                    from usfds_core.services.training.models.deep import networks  # noqa: F401
-
-                    with open(workspace.model_path, "wb") as f:
-                        f.write(model_bytes)
-                    frame_model = joblib.load(workspace.model_path)
-                    frame_df = (
-                        apply_dataset_pipeline(model_fe_df, dataset_pipeline)
-                        if dataset_pipeline is not None
-                        else model_fe_df
-                    )
-                    label_cols = {SystemColumn.LABEL.value} | {
-                        alias.lower() for alias in DEFAULT_SYSTEM_COLUMN_ALIASES.get(SystemColumn.LABEL.value, [])
-                    }
-                    frame_df = frame_df.drop(columns=[c for c in frame_df.columns if str(c).lower() in label_cols])
-                    fraud_probs = validate_probabilities(frame_model.predict_proba_frame(frame_df), len(frame_df))
-                    preds = (fraud_probs >= threshold).astype(int)
-                else:
-                    local_model_path = (
-                        workspace.artifacts_dir / Path(payload.model_artifact_uri).name
-                        if artifact_format == "xgboost_json"
-                        else workspace.model_path
-                    )
-                    with open(local_model_path, "wb") as f:
-                        f.write(model_bytes)
-                    model = load_model_by_format(local_model_path, artifact_format)
-
-                    # Load model-owned preprocessor (`preprocessor.joblib`) SECOND
-                    preprocessing_pipeline = None
-                    model_prep_uri = payload.model_prep_artifact_path
-                    if not model_prep_uri and payload.prep_artifact_path and Path(payload.prep_artifact_path).name == "preprocessor.joblib":
-                        model_prep_uri = payload.prep_artifact_path
-                    if model_prep_uri:
-                        logger.info(f"Downloading model preprocessing pipeline from {model_prep_uri}...")
-                        prep_bytes = self._read_bytes(model_prep_uri)
-                        with open(workspace.fitted_pipeline_path, "wb") as f:
-                            f.write(prep_bytes)
-                        preprocessing_pipeline = joblib.load(workspace.fitted_pipeline_path)
-                    else:
-                        preprocessing_pipeline = self._try_load_companion_preprocessor(
-                            payload.model_artifact_uri, workspace
-                        )
-
-                    X = run_feature_transformations(
-                        model_fe_df,
-                        None,
-                        preprocessing_pipeline,
-                        model,
-                        dataset_pipeline=dataset_pipeline,
-                        extra_non_ml_columns=effective_non_ml,
-                        apply_domain_fe=False,
-                    )
-                    preds, fraud_probs = ModelScorer.predict_with_probabilities(model, X, threshold=threshold)
-            else:
-                fraud_probs = np.zeros(len(rule_fe_df), dtype=float)
-                preds = np.zeros(len(rule_fe_df), dtype=int)
-
-            # 5. Evaluate Active Rules & Aggregate Final Decision (REJECT / REVIEW / ALLOW)
+            # 5. Evaluate Blacklist + Layer 1 Multi-Model + Layer 2 Rules + Layer 3 Hybrid Policy
             result_df, summary_metrics = self._evaluate_hybrid_decisions(
                 raw_df=raw_df,
                 enriched_df=rule_fe_df,
-                model_scores=fraud_probs,
+                model_scores=primary_scores,
                 has_model=has_model,
                 threshold=threshold,
-                use_rules=payload.use_rules,
+                use_rules=effective_use_rules,
                 active_rules=payload.active_rules or [],
+                decision_policy=resolved_policy,
+                model_scores_by_id=model_scores_by_id,
+                blacklist_entries=payload.blacklist_entries or [],
             )
             if feature_warnings:
                 summary_metrics["feature_warnings"] = feature_warnings

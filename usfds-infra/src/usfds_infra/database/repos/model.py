@@ -394,6 +394,8 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
             default_threshold=record.default_threshold,
             recommended_threshold=record.recommended_threshold,
             hyperparameters=record.hyperparameters,
+            preprocessing_config=record.preprocessing_config,
+            selected_features=record.selected_features,
             custom_metrics=record.custom_metrics,
             compute_target=record.compute_target,
             external_job_id=record.external_job_id,
@@ -418,6 +420,8 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
         )
 
         clean_hyperparameters = self._sanitize_json(run.hyperparameters)
+        clean_preprocessing_config = self._sanitize_json(run.preprocessing_config)
+        clean_selected_features = self._sanitize_json(run.selected_features)
         clean_custom_metrics = self._sanitize_json(run.custom_metrics)
         clean_compute_metadata = self._sanitize_json(run.compute_metadata)
 
@@ -438,6 +442,8 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
                 default_threshold=run.default_threshold,
                 recommended_threshold=run.recommended_threshold,
                 hyperparameters=clean_hyperparameters,
+                preprocessing_config=clean_preprocessing_config,
+                selected_features=clean_selected_features,
                 custom_metrics=clean_custom_metrics,
                 compute_target=run.compute_target,
                 external_job_id=run.external_job_id,
@@ -464,6 +470,8 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
             record.default_threshold = run.default_threshold
             record.recommended_threshold = run.recommended_threshold
             record.hyperparameters = clean_hyperparameters
+            record.preprocessing_config = clean_preprocessing_config
+            record.selected_features = clean_selected_features
             record.custom_metrics = clean_custom_metrics
             record.compute_target = run.compute_target
             record.external_job_id = run.external_job_id

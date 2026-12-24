@@ -12,20 +12,25 @@ from usfds_core.domain.entities.enums import ModelStatus, ModelVersionStatus
 from usfds_core.domain.entities.model import Model, ModelVersion, TrainingRun
 from usfds_core.domain.exceptions import ResourceConflictError
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest
+from usfds_core.domain.schemas.preprocessing_config import NON_ML_COLUMNS
 from usfds_core.domain.schemas.training_config import TrainingRunConfig
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.access_logic import effective_scope
 from usfds_core.services.auth.authz_service import AuthzService
+from usfds_core.services.data_management.duckdb_io import inspect_parquet_columns, is_duckdb_datetime_type
+from usfds_core.services.training.models.builtin_catalog import resolve_model_training_metadata
 from usfds_core.services.training.training_service import (
     ModelLineageGraph,
     TrainingOrchestrationService,
 )
+from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.job_queue import JOB_PLUGIN_DRY_RUN, QUEUE_TRAINING
 from usfds_server.config import settings
 from usfds_server.dependencies import (
     get_actor_context,
     get_authz_service,
     get_job_queue,
+    get_storage,
     get_training_service,
 )
 from usfds_server.providers.auth import get_user_repo
@@ -38,6 +43,12 @@ from usfds_server.schemas.pagination import (
 )
 from usfds_server.schemas.training_api_schemas import (
     ActivateModelVersionRequest,
+    ArtifactColumnInfo,
+    ArtifactColumnsResponse,
+    ComparableArtifactSummaryResponse,
+    ComparableTrainingRunItemResponse,
+    CompareTrainingRunsRequest,
+    CompareTrainingRunsResponse,
     ComputeRecommendationResponse,
     ComputeTargetOptionResponse,
     ComputeTargetsResponse,
@@ -73,6 +84,7 @@ def _to_model_response(
         if hasattr(model.status, "value")
         else str(model.status) if model.status else ModelStatus.ACTIVE.value
     )
+    capabilities, default_prep = resolve_model_training_metadata(exec_type_str, model.model_name)
     return ModelResponse(
         model_id=model.model_id,
         project_id=model.project_id,
@@ -85,6 +97,8 @@ def _to_model_response(
         entrypoint_uri=model.entrypoint_uri,
         hyperparameter_schema=model.hyperparameter_schema,
         default_hyperparameters=model.default_hyperparameters,
+        training_capabilities=capabilities,
+        default_preprocessing_config=default_prep,
         risk_level=risk_str,
         github_repo=model.github_repo,
         status=status_str,
@@ -160,6 +174,8 @@ def _to_training_run_response(
         default_threshold=run.default_threshold,
         recommended_threshold=run.recommended_threshold,
         hyperparameters=run.hyperparameters,
+        preprocessing_config=run.preprocessing_config,
+        selected_features=run.selected_features,
         custom_metrics=run.custom_metrics,
         compute_target=run.compute_target,
         external_job_id=run.external_job_id,
@@ -848,6 +864,8 @@ def start_training_run(
             dataset_artifact_id=request.dataset_artifact_id,
             project_id=request.project_id,
             hyperparameters=request.hyperparameters,
+            preprocessing_config=request.preprocessing_config,
+            selected_features=request.selected_features,
             compute_target=request.compute_target,
             run_name=request.run_name,
         )
@@ -910,6 +928,167 @@ def list_training_runs(
             nextCursor=next_cursor,
         ),
         message=f"Retrieved {len(page_items)} training runs",
+    )
+
+
+@router.post(
+    "/runs/compare",
+    response_model=ApiResponse[CompareTrainingRunsResponse],
+    summary="Compare 2 to 8 COMPLETED training runs within a project (ISS-078)",
+)
+def compare_training_runs(
+    payload: CompareTrainingRunsRequest,
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: TrainingOrchestrationService = Depends(get_training_service),
+) -> ApiResponse[CompareTrainingRunsResponse]:
+    owner_filter = authz.resolve_project_list_owner(actor, "training:read", payload.project_id)
+    try:
+        result = service.compare_training_runs(
+            project_id=payload.project_id,
+            run_ids=payload.run_ids,
+            owner_filter=owner_filter,
+        )
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    return ApiResponse.ok(
+        data=CompareTrainingRunsResponse(
+            same_dataset_artifact=result.same_dataset_artifact,
+            dataset_artifacts_summary={
+                k: ComparableArtifactSummaryResponse(
+                    artifact_id=v.artifact_id,
+                    dataset_id=v.dataset_id,
+                    dataset_name=v.dataset_name,
+                    pipeline_stage=v.pipeline_stage,
+                    row_count=v.row_count,
+                    column_count=v.column_count,
+                )
+                for k, v in result.dataset_artifacts_summary.items()
+            },
+            runs=[
+                ComparableTrainingRunItemResponse(
+                    run_id=item.run_id,
+                    run_name=item.run_name,
+                    model_id=item.model_id,
+                    model_name=item.model_name,
+                    display_name=item.display_name,
+                    framework=item.framework,
+                    version_semver=item.version_semver,
+                    dataset_artifact_id=item.dataset_artifact_id,
+                    dataset_name=item.dataset_name,
+                    duration_seconds=item.duration_seconds,
+                    created_at=item.created_at,
+                    default_threshold=item.default_threshold,
+                    recommended_threshold=item.recommended_threshold,
+                    hyperparameters=item.hyperparameters,
+                    preprocessing_config=item.preprocessing_config,
+                    selected_features=item.selected_features,
+                    custom_metrics=item.custom_metrics,
+                )
+                for item in result.runs
+            ],
+        ),
+        message=f"Compared {len(result.runs)} training runs",
+    )
+
+
+@router.get(
+    "/artifacts/{artifact_id}/columns",
+    response_model=ApiResponse[ArtifactColumnsResponse],
+    summary="Inspect selectable ML columns of a training DatasetArtifact (ISS-077)",
+)
+def get_training_artifact_columns(
+    artifact_id: UUID,
+    project_id: UUID = Query(..., description="Project ID"),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    service: TrainingOrchestrationService = Depends(get_training_service),
+    storage: IFileStorage = Depends(get_storage),
+) -> ApiResponse[ArtifactColumnsResponse]:
+    authz.require_project_permission(actor, "training:create", project_id, action="create")
+    artifact = service.dataset_artifact_repo.get_by_id(artifact_id)
+    if artifact is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"DatasetArtifact '{artifact_id}' not found in project '{project_id}'.",
+        )
+    if service.dataset_repo is not None:
+        dataset = service.dataset_repo.get_by_id(artifact.dataset_id)
+        if dataset is None or dataset.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"DatasetArtifact '{artifact_id}' not found in project '{project_id}'.",
+            )
+        authz.require_project_permission(
+            actor, "dataset:read", project_id, owner_id=dataset.user_id
+        )
+
+    output_paths = artifact.output_paths or {}
+    train_path = output_paths.get("train") or output_paths.get("train_enriched")
+    if not train_path or not storage.exists(train_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Training parquet file for artifact '{artifact_id}' not found.",
+        )
+
+    non_ml: set[str] = {str(c).lower() for c in NON_ML_COLUMNS}
+    curr = artifact
+    visited = set()
+    while curr is not None and curr.artifact_id not in visited:
+        visited.add(curr.artifact_id)
+        vr = curr.validation_report or {}
+        if isinstance(vr, dict):
+            raw_non_ml = vr.get("non_ml_columns") or vr.get("dropped_identifier_columns")
+            if isinstance(raw_non_ml, list):
+                non_ml.update(str(c).lower() for c in raw_non_ml if c)
+                break
+        curr = (
+            service.dataset_artifact_repo.get_by_id(curr.parent_artifact_id)
+            if curr.parent_artifact_id
+            else None
+        )
+
+    with storage.open_local_path(train_path) as local_path:
+        raw_cols = inspect_parquet_columns(local_path)
+
+    col_items: List[ArtifactColumnInfo] = []
+    for c in raw_cols:
+        name = str(c["name"])
+        dtype = str(c["duckdb_type"])
+        is_non_ml = name.lower() in non_ml or is_duckdb_datetime_type(dtype)
+        col_items.append(
+            ArtifactColumnInfo(
+                name=name,
+                duckdb_type=dtype,
+                logical_type=str(c["logical_type"]),
+                is_non_ml=is_non_ml,
+                is_selectable=not is_non_ml,
+            )
+        )
+
+    stage_str = (
+        artifact.pipeline_stage.value
+        if hasattr(artifact.pipeline_stage, "value")
+        else str(artifact.pipeline_stage)
+    )
+    return ApiResponse.ok(
+        data=ArtifactColumnsResponse(
+            artifact_id=artifact.artifact_id,
+            dataset_id=artifact.dataset_id,
+            pipeline_stage=stage_str,
+            columns=col_items,
+            non_ml_columns=sorted(non_ml),
+        ),
+        message="Artifact columns retrieved successfully",
     )
 
 

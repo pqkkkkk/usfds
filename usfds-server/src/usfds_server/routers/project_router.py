@@ -1,6 +1,6 @@
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 
 from usfds_core.domain.entities.auth import ActorContext, BaseQueryFilter, ProjectActorContext
 from usfds_core.domain.entities.enums import ProjectStatus
@@ -10,8 +10,9 @@ from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.access_logic import effective_scope
 from usfds_core.services.auth.auth_service import AuthService
 from usfds_core.services.auth.authz_service import AuthzService
+from usfds_core.services.inference.inference_service import InferenceService
 from usfds_core.services.project_management.project_service import ProjectManagementService
-from usfds_server.dependencies import get_actor_context, get_auth_service, get_authz_service, get_project_management_service
+from usfds_server.dependencies import get_actor_context, get_auth_service, get_authz_service, get_inference_service, get_project_management_service
 from usfds_server.providers.auth import get_user_repo
 from usfds_server.schemas.auth_schemas import (
     AddProjectMemberRequest,
@@ -59,6 +60,7 @@ def _to_project_response(
         is_schema_locked=project.is_schema_locked,
         base_dataset_id=project.base_dataset_id,
         raw_schema=project.raw_schema,
+        default_decision_policy=project.default_decision_policy,
         datasets_count=stats.get("datasets_count", 0),
         rules_count=stats.get("rules_count", 0),
         detection_jobs_count=stats.get("detection_jobs_count", 0),
@@ -541,6 +543,63 @@ def remove_project_member(
         return ApiResponse.ok(data=removed, message="Member role removed")
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get(
+    "/{project_id}/decision-policy",
+    response_model=ApiResponse[Dict[str, Any]],
+    summary="Get the default Detection Decision Engine policy configured for this project",
+)
+def get_project_decision_policy(
+    project_id: UUID,
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    pm_service: ProjectManagementService = Depends(get_project_management_service),
+    inference_service: InferenceService = Depends(get_inference_service),
+) -> ApiResponse[Dict[str, Any]]:
+    authz.require_project_scope(actor, "project:read", project_id)
+    try:
+        existing, _ = pm_service.get_project_with_stats(project_id)
+        authz.require_project_permission(actor, "project:read", project_id, owner_id=existing.user_id)
+        policy = inference_service.get_project_decision_policy(project_id)
+        return ApiResponse.ok(data=policy, message="Decision policy retrieved successfully")
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        err_msg = str(e)
+        code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=err_msg)
+
+
+@router.put(
+    "/{project_id}/decision-policy",
+    response_model=ApiResponse[Dict[str, Any]],
+    summary="Update the default Detection Decision Engine policy for this project",
+)
+def update_project_decision_policy(
+    project_id: UUID,
+    request: Dict[str, Any] = Body(...),
+    actor: ActorContext = Depends(get_actor_context),
+    authz: AuthzService = Depends(get_authz_service),
+    pm_service: ProjectManagementService = Depends(get_project_management_service),
+    inference_service: InferenceService = Depends(get_inference_service),
+) -> ApiResponse[Dict[str, Any]]:
+    authz.require_project_scope(actor, "project:update", project_id)
+    try:
+        existing, _ = pm_service.get_project_with_stats(project_id)
+        authz.require_project_permission(
+            actor, "project:update", project_id, owner_id=existing.user_id, action="mutate"
+        )
+        policy = inference_service.update_project_decision_policy(project_id, request)
+        return ApiResponse.ok(data=policy, message="Decision policy updated successfully")
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ResourceConflictError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        err_msg = str(e)
+        code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=err_msg)
 
 
 __all__ = ["router"]

@@ -17,9 +17,10 @@ from usfds_core.domain.entities.detection import DetectionJob
 from usfds_core.repositories.base_user_repo import IUserRepository
 from usfds_core.services.auth.authz_service import AuthzService
 from usfds_core.services.inference.inference_service import InferenceService
+from usfds_core.services.project_management.project_service import ProjectManagementService
 from usfds_core.storage.base_storage import IFileStorage
 from usfds_infra.storage.local_storage import LocalFileStorage
-from usfds_server.dependencies import get_actor_context, get_authz_service, get_db, get_storage, get_inference_service
+from usfds_server.dependencies import get_actor_context, get_authz_service, get_db, get_project_management_service, get_storage, get_inference_service
 from usfds_server.providers.auth import get_user_repo
 from usfds_server.routers.investigation_router import _project, _source_frame, get_actor, ingest_request
 from usfds_server.schemas.investigation_api_schemas import CaseIntakeRequest, TransactionSnapshot
@@ -64,6 +65,7 @@ def _to_job_response(
 		output_path=job.output_path,
 		score_threshold=job.score_threshold,
 		use_rules=job.use_rules,
+		decision_policy=job.decision_policy,
 		status=status_str,
 		total_records=job.total_records,
 		fraud_records=job.fraud_records,
@@ -126,9 +128,23 @@ def start_detection_job(
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 	service: InferenceService = Depends(get_inference_service),
+	pm_service: ProjectManagementService = Depends(get_project_management_service),
 	user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[DetectionJobResponse]:
 	authz.require_project_permission(actor, "detection:create", request.project_id, action="create")
+	if request.save_as_project_default:
+		authz.require_project_scope(actor, "project:update", request.project_id)
+		try:
+			existing_proj, _ = pm_service.get_project_with_stats(request.project_id)
+		except LookupError as e:
+			raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+		authz.require_project_permission(
+			actor,
+			"project:update",
+			request.project_id,
+			owner_id=existing_proj.user_id,
+			action="mutate",
+		)
 	try:
 		job = service.start_detection_job(
 			project_id=request.project_id,
@@ -137,6 +153,8 @@ def start_detection_job(
 			model_version_id=request.model_version_id,
 			use_rules=request.use_rules,
 			score_threshold=request.score_threshold,
+			decision_policy=request.decision_policy,
+			save_as_project_default=request.save_as_project_default,
 			job_name=request.job_name,
 			user_name=actor.username,
 			user_id=actor.user_id,
@@ -238,9 +256,14 @@ def get_detection_job_results(
 				timestamp=tx["timestamp"],
 				amount=tx["amount"],
 				model_score=tx["model_score"],
-				triggered_rules=tx.get("triggered_rules", []),
+				model_scores_breakdown=tx.get("model_scores_breakdown") or [],
+				rule_risk_score=tx.get("rule_risk_score"),
+				unified_risk_score=tx.get("unified_risk_score"),
+				watchlist_hit=tx.get("watchlist_hit") if isinstance(tx.get("watchlist_hit"), dict) else None,
+				decision_trace=tx.get("decision_trace") if isinstance(tx.get("decision_trace"), dict) else None,
+				triggered_rules=tx.get("triggered_rules") or [],
 				triggered_rule_details=[
-					TriggeredRuleDetailResponse(**d) for d in tx.get("triggered_rule_details", [])
+					TriggeredRuleDetailResponse(**d) for d in (tx.get("triggered_rule_details") or [])
 				],
 				rule_action=tx["rule_action"],
 				final_action=tx["final_action"],
@@ -337,6 +360,32 @@ def export_detection_job_results(
 		raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
 
+def _parse_json_cell(val, default):
+	if val is None or (isinstance(val, float) and math.isnan(val)):
+		return default
+	if isinstance(val, str):
+		txt = val.strip()
+		if not txt:
+			return default
+		try:
+			return json.loads(txt)
+		except Exception:
+			return default
+	if hasattr(val, "tolist"):
+		return val.tolist()
+	return val
+
+
+def _finite_float_or_none(val):
+	if val is None:
+		return None
+	try:
+		num = float(val)
+		return num if math.isfinite(num) else None
+	except (TypeError, ValueError):
+		return None
+
+
 def build_case_intake_from_job(
 	session: Session,
 	storage: LocalFileStorage,
@@ -349,6 +398,10 @@ def build_case_intake_from_job(
 	frame["event_id"] = frame["event_id"].astype(str)
 	counts = frame["event_id"].value_counts()
 	indexed = frame.set_index("event_id", drop=False)
+	has_models = bool(
+		job.model_version_id
+		or (isinstance(job.decision_policy, dict) and job.decision_policy.get("models"))
+	)
 	transactions = []
 	for event_id in dict.fromkeys(event_ids):
 		if counts.get(event_id, 0) != 1:
@@ -363,6 +416,7 @@ def build_case_intake_from_job(
 			if detail["action"] not in {"REVIEW", "REJECT"}:
 				continue
 			copied = dict(detail)
+			copied.pop("risk_weight", None)
 			copied.setdefault("trigger_reason", " AND ".join(copied.get("matched_clauses", [])) or f"{copied['rule_code']} matched at detection time")
 			rules.append(copied)
 		attributes = row.get("raw_attributes")
@@ -372,10 +426,28 @@ def build_case_intake_from_job(
 			attributes = {name: _snapshot_value(row[name]) for name in (project.raw_schema or {}).get("columns", {}) if name in row}
 		contributions = row.get("feature_contributions", "[]")
 		contributions = json.loads(contributions) if isinstance(contributions, str) else list(contributions)
+		breakdown = _parse_json_cell(row.get("model_scores_breakdown"), [])
+		rule_risk_score = _finite_float_or_none(row.get("rule_risk_score"))
+		unified_risk_score = _finite_float_or_none(row.get("unified_risk_score"))
+		watchlist_hit = _parse_json_cell(row.get("watchlist_hit"), None)
+		decision_trace = _parse_json_cell(row.get("decision_trace"), None)
+		has_evidence = bool(breakdown or rule_risk_score is not None or unified_risk_score is not None or watchlist_hit or decision_trace)
+		decision_evidence = (
+			{
+				"model_scores_breakdown": breakdown if isinstance(breakdown, list) else [],
+				"rule_risk_score": rule_risk_score,
+				"unified_risk_score": unified_risk_score,
+				"watchlist_hit": watchlist_hit if isinstance(watchlist_hit, dict) else None,
+				"decision_trace": decision_trace if isinstance(decision_trace, dict) else {},
+			}
+			if has_evidence
+			else None
+		)
 		transactions.append(TransactionSnapshot.model_validate({
 			"event_id": event_id, "user_id": str(row["user_id"]), "timestamp": pd.to_datetime(row["timestamp"], utc=True).isoformat(),
-			"amount": float(row["amount"]), "model_score": float(row["model_score"]) if job.model_version_id else None,
+			"amount": float(row["amount"]), "model_score": float(row["model_score"]) if has_models else None,
 			"final_action": row["final_action"], "triggered_rules": rules, "feature_contributions": contributions, "attributes": attributes,
+			"decision_evidence": decision_evidence,
 		}))
 	payload = CaseIntakeRequest(project_id=job.project_id, detection_job_id=job.job_id, model_version_id=job.model_version_id, transactions=transactions)
 	return payload, frame

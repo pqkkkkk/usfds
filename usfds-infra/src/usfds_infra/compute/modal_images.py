@@ -7,6 +7,8 @@ BASE_TRAINING_DEPS: Tuple[str, ...] = (
 	"numpy>=2.0.0",
 	"pyarrow>=26.0.0",
 	"scikit-learn>=1.4.0,<1.6.0",
+	"imbalanced-learn>=0.12.0",
+	"category-encoders>=2.6.0",
 	"joblib>=1.3.0",
 )
 

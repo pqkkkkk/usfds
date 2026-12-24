@@ -30,17 +30,26 @@ from usfds_core.domain.entities.enums import (
     TrainingReadiness,
 )
 from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.domain.schemas.decision_policy import (
+    BlacklistEntrySnapshot,
+    DecisionModelEntry,
+    DecisionPolicyConfig,
+    HybridDecisionMode,
+    ModelAggregationMode,
+    ModelRole,
+)
 from usfds_core.domain.schemas.inference_payload import (
     ActiveRuleSnapshot,
     BatchInferencePayload,
     BatchInferenceResult,
+    InferenceModelSpec,
 )
 from usfds_core.domain.schemas.preprocessing_config import SystemColumn
 from usfds_core.domain.schemas.system_metadata import resolve_canonical_column
 from usfds_core.repositories.base_dataset_artifact_repo import IDatasetArtifactRepository
 from usfds_core.repositories.base_dataset_repo import IDatasetRepository
 from usfds_core.repositories.base_detection_job_repo import IDetectionJobRepository
-from usfds_core.repositories.base_case_repo import ICaseRepository
+from usfds_core.repositories.base_case_repo import IBlacklistRepository, ICaseRepository
 from usfds_core.repositories.base_feature_repo import IFeatureRepository
 from usfds_core.repositories.base_model_repo import IModelRepository
 from usfds_core.repositories.base_model_version_repo import IModelVersionRepository
@@ -97,6 +106,7 @@ class InferenceService:
         rule_manager: Optional[RuleManager] = None,
         case_repo: Optional[ICaseRepository] = None,
         feature_repo: Optional[IFeatureRepository] = None,
+        blacklist_repo: Optional[IBlacklistRepository] = None,
         on_graph_sync: Optional[Callable[[DetectionJob], None]] = None,
         on_olap_sync: Optional[Callable[[DetectionJob], None]] = None,
     ):
@@ -113,6 +123,7 @@ class InferenceService:
         self.rule_manager = rule_manager
         self.case_repo = case_repo
         self.feature_repo = feature_repo
+        self.blacklist_repo = blacklist_repo
         self.on_graph_sync = on_graph_sync
         self.on_olap_sync = on_olap_sync
         self.schema_validator = ProjectSchemaValidator()
@@ -872,6 +883,61 @@ class InferenceService:
             except Exception:
                 pass
 
+    def get_project_decision_policy(self, project_id: UUID) -> Dict[str, Any]:
+        """Return the Project's persisted default DecisionPolicyConfig or standard system default (`P-01`)."""
+        if self.project_repo is None:
+            return DecisionPolicyConfig().model_dump(mode="json")
+        project = self.project_repo.get_by_id(project_id)
+        if project is None:
+            raise ValueError(f"Project '{project_id}' not found.")
+        raw = getattr(project, "default_decision_policy", None)
+        if not raw:
+            return DecisionPolicyConfig().model_dump(mode="json")
+        return DecisionPolicyConfig.model_validate(raw).model_dump(mode="json")
+
+    def update_project_decision_policy(
+        self,
+        project_id: UUID,
+        policy_raw: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Validate and persist Project default DecisionPolicyConfig (`INV-002`, `INV-011`, `P-01`)."""
+        if self.project_repo is None:
+            raise ValueError("ProjectRepository is not configured on InferenceService.")
+        project = self.project_repo.get_by_id(project_id)
+        if project is None:
+            raise ValueError(f"Project '{project_id}' not found.")
+        p_status = project.status.value if hasattr(project.status, "value") else str(project.status)
+        if p_status == ProjectStatus.ARCHIVED.value:
+            raise ResourceConflictError(
+                f"Dự án '{project.project_name}' đang ở trạng thái ARCHIVED, không thể cập nhật chính sách phán quyết."
+            )
+
+        validated = DecisionPolicyConfig.model_validate(policy_raw)
+        enriched_models: List[DecisionModelEntry] = []
+        for entry in validated.models:
+            _, _, _, m_meta = self._trace_model_version_lineage(
+                model_version_id=entry.model_version_id,
+                project_id=project_id,
+            )
+            eff_threshold = (
+                entry.threshold
+                if entry.threshold is not None
+                else float(m_meta.get("default_threshold") or 0.5)
+            )
+            enriched_models.append(
+                entry.model_copy(
+                    update={
+                        "model_name": entry.model_name or m_meta.get("model_name"),
+                        "threshold": eff_threshold,
+                    }
+                )
+            )
+        final_policy = validated.model_copy(update={"models": enriched_models}).model_dump(mode="json")
+        project.default_decision_policy = final_policy
+        project.updated_at = datetime.now(timezone.utc)
+        self.project_repo.save(project)
+        return final_policy
+
     def start_detection_job(
         self,
         project_id: UUID,
@@ -883,9 +949,11 @@ class InferenceService:
         job_name: Optional[str] = None,
         user_name: Optional[str] = None,
         user_id: Optional[UUID] = None,
+        decision_policy: Optional[Dict[str, Any]] = None,
+        save_as_project_default: bool = False,
     ) -> DetectionJob:
-        """Starts a hybrid batch detection job (SUC-15) combining an optional APPROVED ModelVersion
-        and the project's ACTIVE business rules on either a RAW DatasetArtifact or a direct file path.
+        """Starts a hybrid batch detection job (SUC-15 / ISS-079) combining M>=0 APPROVED ModelVersions,
+        ACTIVE Rules (`risk_weight` + ALLOW), EntityBlacklist pre-screening, and pluggable Layer 1/3 policy.
         """
         job_id = uuid4()
 
@@ -908,30 +976,139 @@ class InferenceService:
             effective_target_artifact_id = UUID(str(input_meta["target_artifact_id"]))
 
         try:
-            # 2. Resolve optional AI ModelVersion & lineage artifacts
+            # 2. Resolve DecisionPolicyConfig & 0..N ModelVersion lineages (`INV-002`, `P-01`)
             fe_path: Optional[str] = None
             prep_path: Optional[str] = None
             column_mapping: Dict[str, str] = {}
             label_value_mapping: Optional[Dict[str, int]] = None
             model_uri: Optional[str] = None
             model_meta: Dict[str, Any] = {}
-            effective_threshold = score_threshold if score_threshold is not None else 0.5
+            model_specs: List[InferenceModelSpec] = []
+            resolved_policy_obj: Optional[DecisionPolicyConfig] = None
 
-            if model_version_id is not None:
-                fe_path, prep_path, column_mapping, model_meta = self._trace_model_version_lineage(
-                    model_version_id=model_version_id,
-                    project_id=project_id,
-                )
-                model_uri = model_meta.get("artifact_uri")
+            project_obj = self.project_repo.get_by_id(project_id) if self.project_repo else None
+            if decision_policy is not None:
+                resolved_policy_obj = DecisionPolicyConfig.model_validate(decision_policy)
+            elif model_version_id is None and project_obj is not None and getattr(project_obj, "default_decision_policy", None):
+                resolved_policy_obj = DecisionPolicyConfig.model_validate(project_obj.default_decision_policy)
+
+            effective_threshold = score_threshold if score_threshold is not None else 0.5
+            effective_use_rules = bool(resolved_policy_obj.use_rules) if resolved_policy_obj is not None else bool(use_rules)
+            primary_model_version_id: Optional[UUID] = model_version_id
+
+            if resolved_policy_obj is not None:
+                enriched_entries: List[DecisionModelEntry] = []
+                for idx, entry in enumerate(resolved_policy_obj.models):
+                    m_fe, m_prep, m_cm, m_meta = self._trace_model_version_lineage(
+                        model_version_id=entry.model_version_id,
+                        project_id=project_id,
+                    )
+                    m_uri = m_meta.get("artifact_uri")
+                    if not m_uri:
+                        raise ValueError(f"ModelVersion '{entry.model_version_id}' has no artifact_uri.")
+                    eff_m_thresh = (
+                        entry.threshold
+                        if entry.threshold is not None
+                        else float(m_meta.get("default_threshold") or 0.5)
+                    )
+                    role_str = entry.role.value if hasattr(entry.role, "value") else str(entry.role)
+                    enriched_entries.append(
+                        entry.model_copy(
+                            update={
+                                "model_name": entry.model_name or m_meta.get("model_name"),
+                                "threshold": eff_m_thresh,
+                            }
+                        )
+                    )
+                    model_specs.append(
+                        InferenceModelSpec(
+                            model_version_id=entry.model_version_id,
+                            model_name=entry.model_name or m_meta.get("model_name"),
+                            alias=entry.alias,
+                            model_artifact_uri=m_uri,
+                            fe_artifact_path=m_fe,
+                            dataset_prep_artifact_path=m_meta.get("dataset_prep_artifact_path"),
+                            prep_artifact_path=m_prep,
+                            model_prep_artifact_path=m_meta.get("model_prep_artifact_path"),
+                            non_ml_columns=[str(c) for c in (m_meta.get("non_ml_columns") or []) if c],
+                            column_mapping=m_cm,
+                            decision_threshold=eff_m_thresh,
+                            weight=float(entry.weight),
+                            role=role_str,
+                        )
+                    )
+                    if idx == 0 or role_str == ModelRole.CHAMPION.value:
+                        if primary_model_version_id is None or role_str == ModelRole.CHAMPION.value or idx == 0:
+                            primary_model_version_id = entry.model_version_id
+                            fe_path = m_fe
+                            prep_path = m_prep
+                            column_mapping = m_cm
+                            model_uri = m_uri
+                            model_meta = m_meta
+                            if score_threshold is None:
+                                effective_threshold = eff_m_thresh
                 if score_threshold is None:
-                    effective_threshold = float(model_meta.get("default_threshold") or 0.5)
+                    if resolved_policy_obj.ml_decision_threshold is not None:
+                        effective_threshold = float(resolved_policy_obj.ml_decision_threshold)
+                    elif resolved_policy_obj.model_aggregation in (
+                        ModelAggregationMode.THRESHOLD_CALIBRATED,
+                        ModelAggregationMode.MAX_RISK,
+                    ):
+                        effective_threshold = 0.5
+                resolved_policy_obj = resolved_policy_obj.model_copy(update={"models": enriched_entries})
+            else:
+                if model_version_id is not None:
+                    fe_path, prep_path, column_mapping, model_meta = self._trace_model_version_lineage(
+                        model_version_id=model_version_id,
+                        project_id=project_id,
+                    )
+                    model_uri = model_meta.get("artifact_uri")
+                    if score_threshold is None:
+                        effective_threshold = float(model_meta.get("default_threshold") or 0.5)
+                    if model_uri:
+                        model_specs.append(
+                            InferenceModelSpec(
+                                model_version_id=model_version_id,
+                                model_name=model_meta.get("model_name"),
+                                model_artifact_uri=model_uri,
+                                fe_artifact_path=fe_path,
+                                dataset_prep_artifact_path=model_meta.get("dataset_prep_artifact_path"),
+                                prep_artifact_path=prep_path,
+                                model_prep_artifact_path=model_meta.get("model_prep_artifact_path"),
+                                non_ml_columns=[str(c) for c in (model_meta.get("non_ml_columns") or []) if c],
+                                column_mapping=column_mapping,
+                                decision_threshold=float(effective_threshold),
+                                weight=1.0,
+                                role=ModelRole.ACTIVE.value,
+                            )
+                        )
+                resolved_policy_obj = DecisionPolicyConfig(
+                    models=(
+                        [
+                            DecisionModelEntry(
+                                model_version_id=model_version_id,
+                                model_name=model_meta.get("model_name"),
+                                weight=1.0,
+                                threshold=float(effective_threshold),
+                                role=ModelRole.ACTIVE,
+                            )
+                        ]
+                        if model_version_id is not None
+                        else []
+                    ),
+                    model_aggregation=ModelAggregationMode.WEIGHTED_AVERAGE,
+                    hybrid_mode=HybridDecisionMode.PRIORITY_WATERFALL,
+                    use_rules=effective_use_rules,
+                    use_blacklist=bool(self.blacklist_repo is not None),
+                    ml_decision_threshold=float(effective_threshold) if model_version_id is not None else None,
+                )
 
             if not (0.0 < effective_threshold < 1.0):
                 raise ValueError("score_threshold must be strictly between 0.0 and 1.0.")
 
-            # 3. Resolve ACTIVE project rules
+            # 3. Resolve ACTIVE project rules + Blacklist snapshot (`INV-008`)
             active_snapshots: List[ActiveRuleSnapshot] = []
-            if use_rules and self.rule_manager:
+            if effective_use_rules and self.rule_manager:
                 active_pairs = self.rule_manager.get_active_rules_with_versions(project_id)
                 for rule, ver in active_pairs:
                     act_str = ver.action.value if hasattr(ver.action, "value") else str(ver.action)
@@ -943,17 +1120,33 @@ class InferenceService:
                             rule_code=rule.rule_code,
                             rule_name=rule.name,
                             action=act_str,
+                            risk_weight=float(getattr(ver, "risk_weight", 25.0) or 0.0),
                             condition=ver.condition or {},
                         )
                     )
 
-            if model_version_id is None and len(active_snapshots) == 0:
+            blacklist_snapshots: List[BlacklistEntrySnapshot] = []
+            if resolved_policy_obj.use_blacklist and self.blacklist_repo is not None:
+                for b_entry in self.blacklist_repo.list_by_project(project_id):
+                    if str(getattr(b_entry, "status", "ACTIVE")).upper() == "ACTIVE":
+                        etype = b_entry.entity_type.value if hasattr(b_entry.entity_type, "value") else str(b_entry.entity_type)
+                        blacklist_snapshots.append(
+                            BlacklistEntrySnapshot(
+                                entity_type=etype,
+                                entity_value=b_entry.entity_value,
+                                reason=b_entry.reason or "",
+                            )
+                        )
+
+            if len(model_specs) == 0 and len(active_snapshots) == 0 and len(blacklist_snapshots) == 0:
                 raise ValueError(
-                    "Cannot start a Rule-Only detection job when the project has no ACTIVE business rules."
+                    "Cannot start a Rule-Only detection job when the project has no ACTIVE business rules or blacklist entries."
                 )
 
+            policy_dump = resolved_policy_obj.model_dump(mode="json")
+
             # 4. Initialize and persist DetectionJob
-            engine_tag = str(model_version_id) if model_version_id else "rule-only"
+            engine_tag = str(primary_model_version_id) if primary_model_version_id else "rule-only"
             output_storage_path = (
                 f"datasets/{project_id}/inferences/{engine_tag}/{job_id}/predictions.parquet"
             )
@@ -966,20 +1159,27 @@ class InferenceService:
             initial_meta: Dict[str, Any] = {
                 **input_meta,
                 **model_meta,
-                "use_rules": use_rules,
+                "use_rules": effective_use_rules,
                 "active_rules_count": len(active_snapshots),
+                "model_count": len(model_specs),
                 "score_threshold": round(effective_threshold, 4),
+                "decision_policy_summary": {
+                    "model_aggregation": resolved_policy_obj.model_aggregation.value,
+                    "hybrid_mode": resolved_policy_obj.hybrid_mode.value,
+                    "use_blacklist": resolved_policy_obj.use_blacklist,
+                },
             }
 
             job = DetectionJob(
                 job_id=job_id,
                 project_id=project_id,
                 user_id=user_id or uuid4(),
-                deployment_id=model_version_id,
+                deployment_id=primary_model_version_id,
                 target_artifact_id=effective_target_artifact_id,
-                model_version_id=model_version_id,
+                model_version_id=primary_model_version_id,
                 score_threshold=round(effective_threshold, 4),
-                use_rules=use_rules,
+                use_rules=effective_use_rules,
+                decision_policy=policy_dump,
                 input_path=resolved_input_path,
                 job_name=resolved_job_name,
                 output_path=output_storage_path,
@@ -990,6 +1190,10 @@ class InferenceService:
 
             if self.detection_job_repo:
                 self.detection_job_repo.save(job)
+            if save_as_project_default and project_obj is not None and self.project_repo is not None:
+                project_obj.default_decision_policy = policy_dump
+                project_obj.updated_at = datetime.now(timezone.utc)
+                self.project_repo.save(project_obj)
         except Exception:
             if auto_dataset_id is not None:
                 self._cleanup_auto_registered_dataset(auto_dataset_id, resolved_input_path)
@@ -1016,8 +1220,8 @@ class InferenceService:
         payload = BatchInferencePayload(
             job_id=job.job_id,
             project_id=project_id,
-            deployment_id=model_version_id,
-            model_version_id=model_version_id,
+            deployment_id=primary_model_version_id,
+            model_version_id=primary_model_version_id,
             input_path=resolved_input_path,
             output_storage_path=output_storage_path,
             fe_artifact_path=fe_path,
@@ -1028,7 +1232,10 @@ class InferenceService:
             non_ml_columns=non_ml_columns,
             decision_threshold=effective_threshold,
             column_mapping=column_mapping,
-            use_rules=use_rules,
+            models=model_specs,
+            decision_policy=policy_dump,
+            blacklist_entries=blacklist_snapshots,
+            use_rules=effective_use_rules,
             active_rules=active_snapshots,
             rule_feature_definitions=rule_feature_definitions,
             job_name=job.job_name,
@@ -1144,6 +1351,11 @@ class InferenceService:
             "final_action",
             "is_flagged",
             "prediction",
+            "model_scores_breakdown",
+            "rule_risk_score",
+            "unified_risk_score",
+            "watchlist_hit",
+            "decision_trace",
             "__idx",
         }
 
@@ -1212,6 +1424,29 @@ class InferenceService:
                 else:
                     features_snapshot[str(k)] = v
 
+            def _parse_json_cell(raw_val: Any, default_val: Any) -> Any:
+                if raw_val is None or (isinstance(raw_val, float) and math.isnan(raw_val)):
+                    return default_val
+                if isinstance(raw_val, str):
+                    try:
+                        return json.loads(raw_val)
+                    except Exception:
+                        return default_val
+                return raw_val
+
+            raw_rrs = row.get("rule_risk_score")
+            rule_risk_val = (
+                round(float(raw_rrs), 4)
+                if raw_rrs is not None and not (isinstance(raw_rrs, float) and math.isnan(raw_rrs))
+                else None
+            )
+            raw_urs = row.get("unified_risk_score")
+            unified_risk_val = (
+                round(float(raw_urs), 4)
+                if raw_urs is not None and not (isinstance(raw_urs, float) and math.isnan(raw_urs))
+                else None
+            )
+
             transactions.append(
                 {
                     "row_index": row["__idx"],
@@ -1226,6 +1461,11 @@ class InferenceService:
                     "final_action": f_action,
                     "is_flagged": bool(f_action in ("REJECT", "REVIEW")),
                     "case_id": existing_cases_by_event.get(ev_str),
+                    "model_scores_breakdown": _parse_json_cell(row.get("model_scores_breakdown"), None),
+                    "rule_risk_score": rule_risk_val,
+                    "unified_risk_score": unified_risk_val,
+                    "watchlist_hit": _parse_json_cell(row.get("watchlist_hit"), None),
+                    "decision_trace": _parse_json_cell(row.get("decision_trace"), None),
                     "features": features_snapshot,
                 }
             )

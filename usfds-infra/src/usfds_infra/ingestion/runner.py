@@ -38,7 +38,7 @@ from usfds_infra.database import (
 	SqliteRuleVersionRepository,
 	SqliteTrainingRunRepository,
 )
-from usfds_infra.database.case_repositories import SqliteCaseRepository
+from usfds_infra.database.case_repositories import SqliteBlacklistRepository, SqliteCaseRepository
 from usfds_infra.database.repos.auth import (
 	SqlPermissionRepository,
 	SqlProjectMemberRepository,
@@ -74,6 +74,7 @@ def _detection_starter(session: Session, storage: IFileStorage, job_queue: Optio
 			),
 			case_repo=SqliteCaseRepository(session),
 			feature_repo=feature_repo,
+			blacklist_repo=SqliteBlacklistRepository(session),
 		)
 		options = run.options
 		model_version_id = options.get("model_version_id")

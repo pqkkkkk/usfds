@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
 	ArrowLeft,
@@ -12,7 +12,9 @@ import {
 	RotateCcw,
 	Loader2,
 	FileCode2,
+	GitCompare,
 	Star,
+	X,
 } from 'lucide-react';
 import { useTrainingRunDetail } from '../../../hooks/useTrainingRunDetail';
 import { useProject } from '../../../hooks/useProjects';
@@ -21,7 +23,7 @@ import { useActorContext } from '@/hooks/useActorContext';
 import { formatModelVersion } from '@/utils/formatters';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
-import type { ThresholdGridPoint } from '../../../types/model';
+import type { ThresholdGridPoint, TrainingRunResponse } from '../../../types/model';
 import { ActivateModelModal } from './ActivateModelModal';
 import { ModelLineagePanel } from './ModelLineagePanel';
 
@@ -37,16 +39,61 @@ export const TrainingRunDetailView: React.FC = () => {
 	const [selectedThreshold, setSelectedThreshold] = useState<number>(0.5);
 	const [cmDisplayMode, setCmDisplayMode] = useState<'count' | 'percent'>('count');
 	const [isActivateModalOpen, setIsActivateModalOpen] = useState<boolean>(false);
+	const [isCompareModalOpen, setIsCompareModalOpen] = useState<boolean>(false);
+	const [comparableRuns, setComparableRuns] = useState<TrainingRunResponse[]>([]);
+	const [selectedPeerRunIds, setSelectedPeerRunIds] = useState<string[]>([]);
+	const [isLoadingComparable, setIsLoadingComparable] = useState<boolean>(false);
+	const [comparableError, setComparableError] = useState<string | null>(null);
+	const compareModalReqRef = useRef<number>(0);
 
 	const handleInitialThreshold = useCallback((threshold: number) => {
 		setSelectedThreshold(threshold);
 	}, []);
 
-	const { run, model, version, setVersion, isLoading, errorMsg } = useTrainingRunDetail({
-		runId,
-		projectId: currentProject?.project_id,
-		onInitialThreshold: handleInitialThreshold,
-	});
+	const { run, model, version, setVersion, isLoading, errorMsg, loadComparableRuns } =
+		useTrainingRunDetail({
+			runId,
+			projectId: currentProject?.project_id,
+			onInitialThreshold: handleInitialThreshold,
+		});
+
+	const handleOpenCompareModal = async () => {
+		const reqId = ++compareModalReqRef.current;
+		setIsCompareModalOpen(true);
+		setSelectedPeerRunIds([]);
+		setComparableError(null);
+		setIsLoadingComparable(true);
+		try {
+			const peers = await loadComparableRuns();
+			if (reqId === compareModalReqRef.current) {
+				setComparableRuns(peers);
+			}
+		} catch (err: unknown) {
+			if (reqId === compareModalReqRef.current) {
+				const msg =
+					err instanceof Error
+						? err.message
+						: 'Không thể tải danh sách lượt huấn luyện để so sánh.';
+				setComparableError(msg);
+			}
+		} finally {
+			if (reqId === compareModalReqRef.current) {
+				setIsLoadingComparable(false);
+			}
+		}
+	};
+
+	const togglePeerRun = (peerId: string) => {
+		setSelectedPeerRunIds((prev) => {
+			if (prev.includes(peerId)) {
+				return prev.filter((id) => id !== peerId);
+			}
+			if (prev.length >= 7) {
+				return prev;
+			}
+			return [...prev, peerId];
+		});
+	};
 	const canDeployModel = canAccessRecord('deployModel', version?.user_id ?? run?.user_id);
 
 	const customMetrics = useMemo(() => run?.custom_metrics ?? {}, [run]);
@@ -178,18 +225,28 @@ export const TrainingRunDetailView: React.FC = () => {
 							<ArrowLeft className="w-3.5 h-3.5 text-slate-400" />
 							<span>Trung tâm mô hình</span>
 						</button>
+						{run.status === 'COMPLETED' && (
+							<button
+								type="button"
+								onClick={() => void handleOpenCompareModal()}
+								className="px-3 py-1.5 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 text-xs font-medium text-brand-300 transition flex items-center gap-1.5 cursor-pointer"
+							>
+								<GitCompare className="w-3.5 h-3.5" />
+								<span>So sánh với mô hình khác</span>
+							</button>
+						)}
 						{canCreateTraining && (
 							<button
 								type="button"
 								onClick={() =>
 									navigate(
-										`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}`
+										`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}&cloneFromRunId=${run.run_id}`
 									)
 								}
 								className="px-3 py-1.5 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-medium text-slate-200 transition flex items-center gap-1.5 cursor-pointer"
 							>
 								<RotateCcw className="w-3.5 h-3.5 text-slate-400" />
-								<span>Re-train / Clone</span>
+								<span>Huấn luyện lại / Clone</span>
 							</button>
 						)}
 						{version && !isFailed && canDeployModel && (
@@ -256,7 +313,7 @@ export const TrainingRunDetailView: React.FC = () => {
 									type="button"
 									onClick={() =>
 										navigate(
-											`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}`
+											`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}&cloneFromRunId=${run.run_id}`
 										)
 									}
 									className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold transition flex items-center gap-2"
@@ -877,6 +934,63 @@ export const TrainingRunDetailView: React.FC = () => {
 							</div>
 						</div>
 
+						{/* 4.5 Preprocessing & Feature Ablation Summary (ISS-077) */}
+						{(run.preprocessing_config || (run.selected_features && run.selected_features.length > 0)) && (
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
+								<div className="flex items-center justify-between gap-2 border-b border-dark-800 pb-2.5">
+									<div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+										<FileCode2 className="w-4 h-4 text-brand-400" />
+										<span>Tiền xử lý &amp; Đặc trưng (ISS-077)</span>
+									</div>
+									{run.selected_features && (
+										<span className="text-[11px] font-mono text-slate-400">
+											{run.selected_features.length} đặc trưng đã chọn
+										</span>
+									)}
+								</div>
+								{run.preprocessing_config && (
+									<div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Scaler</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.scaler || 'standard'}
+											</div>
+										</div>
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Encoder</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.categorical_encoder || 'one_hot'}
+											</div>
+										</div>
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Giảm chiều</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.dim_reduction?.method || 'none'}
+											</div>
+										</div>
+										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+											<div className="text-[10px] text-slate-400">Resampling</div>
+											<div className="font-mono font-semibold text-slate-100 mt-0.5">
+												{run.preprocessing_config.resampling?.method || 'none'}
+											</div>
+										</div>
+									</div>
+								)}
+								{run.selected_features && run.selected_features.length > 0 && (
+									<div className="flex flex-wrap gap-1.5 pt-1">
+										{run.selected_features.map((feat) => (
+											<span
+												key={feat}
+												className="px-2 py-0.5 rounded bg-dark-950 border border-dark-800 text-[11px] font-mono text-slate-200"
+											>
+												{feat}
+											</span>
+										))}
+									</div>
+								)}
+							</div>
+						)}
+
 						{/* 5. Data & Model Lineage Visualization (ISS-008) */}
 						<ModelLineagePanel runId={run.run_id} projectId={run.project_id || currentProject?.project_id} />
 					</>
@@ -894,6 +1008,92 @@ export const TrainingRunDetailView: React.FC = () => {
 					setVersion(updatedVer);
 				}}
 			/>
+
+			{isCompareModalOpen && (
+				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+					<div className="w-full max-w-lg rounded-xl bg-dark-900 border border-dark-700 p-5 space-y-4 shadow-xl">
+						<div className="flex items-center justify-between border-b border-dark-800 pb-3">
+							<div className="flex items-center gap-2 text-sm font-bold text-slate-100">
+								<GitCompare className="w-4 h-4 text-brand-400" />
+								<span>Chọn lượt chạy COMPLETED để so sánh</span>
+							</div>
+							<button
+								type="button"
+								onClick={() => setIsCompareModalOpen(false)}
+								className="text-slate-400 hover:text-slate-200"
+								aria-label="Đóng hộp thoại so sánh"
+							>
+								<X className="w-4 h-4" />
+							</button>
+						</div>
+
+						{isLoadingComparable ? (
+							<div className="py-6 text-center text-xs text-slate-400">
+								Đang tải danh sách lượt huấn luyện...
+							</div>
+						) : comparableError ? (
+							<div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+								{comparableError}
+							</div>
+						) : comparableRuns.length === 0 ? (
+							<div className="py-6 text-center text-xs text-slate-400">
+								Chưa có lượt huấn luyện COMPLETED nào khác trong dự án để so sánh.
+							</div>
+						) : (
+							<div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+								{comparableRuns.map((peer) => {
+									const checked = selectedPeerRunIds.includes(peer.run_id);
+									return (
+										<label
+											key={peer.run_id}
+											className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 hover:border-dark-700 flex items-center justify-between gap-2 text-xs cursor-pointer"
+										>
+											<div className="flex items-center gap-2 min-w-0">
+												<input
+													type="checkbox"
+													checked={checked}
+													onChange={() => togglePeerRun(peer.run_id)}
+													className="rounded border-dark-700 bg-dark-900 text-brand-500"
+												/>
+												<span className="font-semibold text-slate-100 truncate">
+													{peer.run_name}
+												</span>
+											</div>
+											<span className="font-mono text-[11px] text-slate-400 shrink-0">
+												{typeof peer.custom_metrics?.pr_auc === 'number'
+													? `PR-AUC ${peer.custom_metrics.pr_auc.toFixed(4)}`
+													: '—'}
+											</span>
+										</label>
+									);
+								})}
+							</div>
+						)}
+
+						<div className="flex items-center justify-end gap-2 pt-2 border-t border-dark-800">
+							<button
+								type="button"
+								onClick={() => setIsCompareModalOpen(false)}
+								className="px-3 py-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-xs text-slate-300"
+							>
+								Hủy
+							</button>
+							<button
+								type="button"
+								disabled={selectedPeerRunIds.length === 0}
+								onClick={() => {
+									const allIds = [run.run_id, ...selectedPeerRunIds].slice(0, 8);
+									setIsCompareModalOpen(false);
+									navigate(`/models/compare?runs=${allIds.join(',')}`);
+								}}
+								className="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-semibold"
+							>
+								Mở màn hình so sánh ({selectedPeerRunIds.length + 1})
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 };

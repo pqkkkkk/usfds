@@ -1,4 +1,5 @@
 import type { ResourceOwner } from './api';
+import type { DecisionPolicyConfig } from './detection';
 
 export type ProjectStatus = 'ACTIVE' | 'ARCHIVED';
 
@@ -40,6 +41,7 @@ export interface ProjectResponse {
 	is_schema_locked: boolean;
 	base_dataset_id?: string | null;
 	raw_schema?: ProjectRawSchema | null;
+	default_decision_policy?: DecisionPolicyConfig | null;
 	datasets_count: number;
 	rules_count: number;
 	detection_jobs_count: number;

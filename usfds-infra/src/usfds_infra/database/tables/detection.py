@@ -32,6 +32,7 @@ class DetectionJobModel(Base):
 	output_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 	score_threshold: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
 	use_rules: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+	decision_policy: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 	status: Mapped[str] = mapped_column(String(50), default="PENDING", nullable=False, index=True)
 	total_records: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 	fraud_records: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

@@ -67,6 +67,7 @@ export const RuleWorkspace: React.FC = () => {
 	const [ruleName, setRuleName] = useState<string>('Quy tắc nghiệp vụ mới');
 	const [status, setStatus] = useState<RuleStatus>('DRAFT');
 	const [action, setAction] = useState<RuleAction>('REVIEW');
+	const [riskWeight, setRiskWeight] = useState<number>(25);
 	const [description, setDescription] = useState<string>('');
 	const [changeSummary, setChangeSummary] = useState<string>('Khởi tạo quy tắc');
 	const [conditionGroup, setConditionGroup] = useState<RuleGroup>(() =>
@@ -115,6 +116,7 @@ export const RuleWorkspace: React.FC = () => {
 						setDescription(rule.description || '');
 						if (rule.current_version) {
 							setAction(rule.current_version.action);
+							setRiskWeight(rule.current_version.risk_weight ?? 25);
 							setConditionGroup(jsonLogicToGroup(rule.current_version.condition));
 							setChangeSummary(
 								`Cập nhật từ v${rule.current_version.version_number}`
@@ -138,6 +140,7 @@ export const RuleWorkspace: React.FC = () => {
 			setRuleName('Quy tắc phát hiện gian lận mới');
 			setStatus('DRAFT');
 			setAction('REVIEW');
+			setRiskWeight(25);
 			setDescription('Mô tả điều kiện phát hiện gian lận.');
 			setChangeSummary('Khởi tạo phiên bản v1');
 			setConditionGroup(createDefaultRuleGroupForSchema(currentProject?.raw_schema));
@@ -168,6 +171,7 @@ export const RuleWorkspace: React.FC = () => {
 					description,
 					condition: compiledJsonLogic,
 					action,
+					risk_weight: riskWeight,
 					change_summary: changeSummary,
 				});
 				if (!res.success || !res.data) {
@@ -202,6 +206,7 @@ export const RuleWorkspace: React.FC = () => {
 					description,
 					condition: compiledJsonLogic,
 					action,
+					risk_weight: riskWeight,
 					status: chosenStatus,
 					change_summary: changeSummary,
 				});
@@ -240,6 +245,7 @@ export const RuleWorkspace: React.FC = () => {
 
 	const handleRestoreVersion = (version: RuleVersionResponse) => {
 		setAction(version.action);
+		setRiskWeight(version.risk_weight ?? 25);
 		setConditionGroup(jsonLogicToGroup(version.condition));
 		setChangeSummary(`Khôi phục từ version v${version.version_number}`);
 	};
@@ -438,6 +444,8 @@ export const RuleWorkspace: React.FC = () => {
 								setStatus={setStatus}
 								action={action}
 								setAction={setAction}
+								riskWeight={riskWeight}
+								setRiskWeight={setRiskWeight}
 								description={description}
 								setDescription={setDescription}
 								changeSummary={changeSummary}

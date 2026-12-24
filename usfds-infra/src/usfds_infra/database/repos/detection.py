@@ -52,6 +52,7 @@ class SqliteDetectionJobRepository(IDetectionJobRepository):
             output_path=record.output_path,
             score_threshold=record.score_threshold,
             use_rules=record.use_rules,
+            decision_policy=record.decision_policy,
             status=status_val,
             total_records=record.total_records,
             fraud_records=record.fraud_records,
@@ -74,6 +75,7 @@ class SqliteDetectionJobRepository(IDetectionJobRepository):
         )
 
         clean_summary_metrics = self._sanitize_json(job.summary_metrics)
+        clean_decision_policy = self._sanitize_json(job.decision_policy)
 
         if record is None:
             record = DetectionJobModel(
@@ -88,6 +90,7 @@ class SqliteDetectionJobRepository(IDetectionJobRepository):
                 output_path=job.output_path,
                 score_threshold=job.score_threshold,
                 use_rules=job.use_rules,
+                decision_policy=clean_decision_policy,
                 status=status_str,
                 total_records=job.total_records,
                 fraud_records=job.fraud_records,
@@ -110,6 +113,7 @@ class SqliteDetectionJobRepository(IDetectionJobRepository):
             record.output_path = job.output_path
             record.score_threshold = job.score_threshold
             record.use_rules = job.use_rules
+            record.decision_policy = clean_decision_policy
             record.status = status_str
             record.total_records = job.total_records
             record.fraud_records = job.fraud_records

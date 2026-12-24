@@ -109,6 +109,15 @@ class RuleManager:
                 referencing.append(rule)
         return referencing
 
+    @staticmethod
+    def _resolve_risk_weight(action: RuleAction, risk_weight: Optional[float]) -> float:
+        if risk_weight is None:
+            return 0.0 if action == RuleAction.ALLOW else 25.0
+        w = float(risk_weight)
+        if w < 0.0 or w > 100.0:
+            raise ValueError("risk_weight must be between 0.0 and 100.0.")
+        return round(w, 4)
+
     def create_rule(
         self,
         project_id: Union[UUID, str],
@@ -121,6 +130,7 @@ class RuleManager:
         change_summary: Optional[str] = "Initial rule creation",
         status: RuleStatus = RuleStatus.ACTIVE,
         user_id: Optional[UUID] = None,
+        risk_weight: Optional[float] = None,
     ) -> Tuple[Rule, RuleVersion]:
         """
         Create a new business rule along with its initial version (version 1).
@@ -134,6 +144,8 @@ class RuleManager:
         existing = self._rule_repo.get_by_code(proj_uuid, rule_code)
         if existing:
             raise ValueError(f"Rule with code '{rule_code}' already exists in project {proj_uuid}")
+
+        resolved_weight = self._resolve_risk_weight(action, risk_weight)
 
         # Validate condition and status against project's RAW schema (BR-PM-04 & BR-PM-05)
         self._validate_against_project_schema(proj_uuid, condition, status)
@@ -163,6 +175,7 @@ class RuleManager:
             version_number=1,
             condition=condition,
             action=action,
+            risk_weight=resolved_weight,
             change_summary=change_summary,
             created_by=created_by,
             created_at=now,
@@ -184,9 +197,10 @@ class RuleManager:
         action: Optional[RuleAction] = None,
         change_summary: Optional[str] = None,
         created_by: Optional[str] = None,
+        risk_weight: Optional[float] = None,
     ) -> Tuple[Rule, Optional[RuleVersion]]:
         """
-        Update a rule. If condition or action is changed, a new immutable RuleVersion (N+1)
+        Update a rule. If condition, action, or risk_weight is changed, a new immutable RuleVersion (N+1)
         is created and current_version_id is updated.
         If only metadata (name, description) is changed, only the Rule container is updated.
         """
@@ -202,12 +216,19 @@ class RuleManager:
         now = datetime.now(timezone.utc)
 
         # Check if logic has changed -> requires a new RuleVersion
-        if condition is not None or action is not None:
-            latest_version = self._version_repo.get_latest_version(r_uuid)
+        latest_version = self._version_repo.get_latest_version(r_uuid)
+        weight_changed = risk_weight is not None and (
+            latest_version is None or abs(float(risk_weight) - float(getattr(latest_version, "risk_weight", 25.0))) > 1e-6
+        )
+        if condition is not None or action is not None or weight_changed:
             next_version_num = (latest_version.version_number + 1) if latest_version else 1
 
             new_condition = condition if condition is not None else (latest_version.condition if latest_version else {})
             new_action = action if action is not None else (latest_version.action if latest_version else RuleAction.REVIEW)
+            resolved_weight = self._resolve_risk_weight(
+                new_action,
+                risk_weight if risk_weight is not None else (getattr(latest_version, "risk_weight", None) if latest_version else None),
+            )
 
             # Validate updated condition against project's RAW schema (BR-PM-05)
             self._validate_against_project_schema(rule.project_id, new_condition, rule.status)
@@ -217,6 +238,7 @@ class RuleManager:
                 version_number=next_version_num,
                 condition=new_condition,
                 action=new_action,
+                risk_weight=resolved_weight,
                 change_summary=change_summary or f"Updated to version {next_version_num}",
                 created_by=created_by,
                 created_at=now,

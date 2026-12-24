@@ -1,3 +1,5 @@
+import type { DecisionEvidence } from './detection';
+
 export type CaseStatus = 'OPEN' | 'IN_PROGRESS' | 'PENDING_CUSTOMER' | 'RESOLVED_FRAUD' | 'RESOLVED_LEGITIMATE';
 export type CasePriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 export type EntityType = 'USER_ID' | 'CARD_ID' | 'DEVICE_ID' | 'IP_ADDRESS' | 'MERCHANT_ID';
@@ -19,6 +21,7 @@ export interface Case {
 	triggered_rule_codes: string[];
 	feature_contributions: { feature_name: string; feature_value: unknown; contribution: number }[];
 	attributes: Record<string, unknown>;
+	decision_evidence?: DecisionEvidence | null;
 	status: CaseStatus;
 	priority: CasePriority;
 	priority_score: number;

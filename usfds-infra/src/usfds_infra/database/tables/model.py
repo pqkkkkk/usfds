@@ -1,6 +1,6 @@
 """ORM tables for the `model` domain (moved from database/models.py, 26-11-14)."""
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -122,6 +122,8 @@ class TrainingRunModel(Base):
     default_threshold: Mapped[float] = mapped_column(Float, default=0.5, nullable=False)
     recommended_threshold: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     hyperparameters: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    preprocessing_config: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    selected_features: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
     custom_metrics: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
     compute_target: Mapped[Optional[str]] = mapped_column(String(100), default="local", nullable=True)
     external_job_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)

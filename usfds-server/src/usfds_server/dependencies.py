@@ -51,8 +51,15 @@ def seed_builtin_models(session_factory: sessionmaker[Session]) -> None:
     with session_factory() as session:
         repo = SqliteModelRepository(session)
         for m in builtins:
-            if repo.get_by_id(m.model_id) is None:
+            existing = repo.get_by_id(m.model_id)
+            if existing is None:
                 repo.save(m)
+            else:
+                existing.display_name = m.display_name
+                existing.description = m.description
+                existing.default_hyperparameters = m.default_hyperparameters
+                existing.hyperparameter_schema = m.hyperparameter_schema
+                repo.save(existing)
         session.commit()
 
 

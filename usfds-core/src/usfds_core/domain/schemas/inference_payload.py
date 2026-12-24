@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Optional
 from uuid import UUID
 from pydantic import BaseModel, Field
 
+from usfds_core.domain.schemas.decision_policy import BlacklistEntrySnapshot
+
 
 class ActiveRuleSnapshot(BaseModel):
 	"""Snapshot of an ACTIVE rule version sent to the BatchInferenceExecutor."""
@@ -13,7 +15,25 @@ class ActiveRuleSnapshot(BaseModel):
 	rule_code: str
 	rule_name: str
 	action: str
+	risk_weight: float = 25.0
 	condition: Dict[str, Any] = Field(default_factory=dict)
+
+
+class InferenceModelSpec(BaseModel):
+	"""Artifact + weight/threshold metadata for one ModelVersion inside BatchInferenceExecutor."""
+	model_version_id: UUID
+	model_name: Optional[str] = None
+	alias: Optional[str] = None
+	model_artifact_uri: str
+	fe_artifact_path: Optional[str] = None
+	dataset_prep_artifact_path: Optional[str] = None
+	prep_artifact_path: Optional[str] = None
+	model_prep_artifact_path: Optional[str] = None
+	non_ml_columns: List[str] = Field(default_factory=list)
+	column_mapping: Dict[str, str] = Field(default_factory=dict)
+	decision_threshold: float = 0.5
+	weight: float = 1.0
+	role: str = "ACTIVE"
 
 
 class BatchInferencePayload(BaseModel):
@@ -32,6 +52,9 @@ class BatchInferencePayload(BaseModel):
 	non_ml_columns: List[str] = Field(default_factory=list)
 	decision_threshold: float = 0.5
 	column_mapping: Dict[str, str] = Field(default_factory=dict)
+	models: List[InferenceModelSpec] = Field(default_factory=list)
+	decision_policy: Optional[Dict[str, Any]] = None
+	blacklist_entries: List[BlacklistEntrySnapshot] = Field(default_factory=list)
 	use_rules: bool = True
 	active_rules: List[ActiveRuleSnapshot] = Field(default_factory=list)
 	rule_feature_definitions: List[Dict[str, Any]] = Field(default_factory=list)

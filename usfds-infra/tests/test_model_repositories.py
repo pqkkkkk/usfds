@@ -137,3 +137,53 @@ def test_training_run_repo_list_active_by_project(session_factory):
 	assert {r.run_id for r in active} == {r_pending.run_id, r_running.run_id}
 
 
+def test_training_run_preprocessing_roundtrip_and_modal_deps(session_factory):
+	"""ISS-077 / INV-006: TrainingRun persists preprocessing_config & selected_features; Modal base deps include imblearn & ce."""
+	from usfds_core.domain.entities.enums import TrainingRunStatus
+	from usfds_core.domain.entities.model import TrainingRun
+	from usfds_infra.compute.modal_images import get_profile_dependencies
+	from usfds_infra.database import SqliteTrainingRunRepository
+
+	deps = get_profile_dependencies("tabular-sklearn")
+	assert any(p.startswith("imbalanced-learn") for p in deps), deps
+	assert any(p.startswith("category-encoders") for p in deps), deps
+
+	user_id = uuid4()
+	project_id = uuid4()
+	model_id = uuid4()
+	prep_cfg = {
+		"scaler": "robust",
+		"categorical_encoder": "binary",
+		"resampling": {"method": "smote", "random_state": 42},
+	}
+	selected = ["amount", "merchant_risk"]
+	run = TrainingRun(
+		run_id=uuid4(),
+		project_id=project_id,
+		user_id=user_id,
+		model_id=model_id,
+		run_name="prep-roundtrip-run",
+		status=TrainingRunStatus.COMPLETED,
+		preprocessing_config=prep_cfg,
+		selected_features=selected,
+	)
+
+	with session_scope(session_factory) as session:
+		SqlUserRepository(session).save(
+			User(user_id=user_id, username="u_prep", email="u_prep@usfds.local", full_name="U", password_hash="h")
+		)
+		SqliteProjectRepository(session).save(Project(project_id=project_id, user_id=user_id, project_name="P-prep"))
+		SqliteModelRepository(session).save(
+			Model(model_id=model_id, project_id=project_id, user_id=user_id, model_name="xgboost", execution_type=ExecutionType.BUILTIN)
+		)
+		SqliteTrainingRunRepository(session).save(run)
+
+	with session_scope(session_factory) as session:
+		loaded = SqliteTrainingRunRepository(session).get_by_id(run.run_id)
+
+	assert loaded is not None
+	assert loaded.preprocessing_config == prep_cfg
+	assert loaded.selected_features == selected
+
+
+

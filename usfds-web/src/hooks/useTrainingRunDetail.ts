@@ -117,6 +117,20 @@ export function useTrainingRunDetail({
 		};
 	}, [run?.status, loadRunDetails]);
 
+	const loadComparableRuns = useCallback(async (): Promise<TrainingRunResponse[]> => {
+		const effectiveProjectId = run?.project_id || projectId;
+		if (!effectiveProjectId) {
+			return [];
+		}
+		const res = await trainingApi.listTrainingRuns({ projectId: effectiveProjectId });
+		if (!res.success || !res.data?.items) {
+			return [];
+		}
+		return res.data.items.filter(
+			(item) => item.status === 'COMPLETED' && item.run_id !== runId
+		);
+	}, [projectId, run?.project_id, runId]);
+
 	return {
 		run,
 		model,
@@ -125,5 +139,6 @@ export function useTrainingRunDetail({
 		isLoading,
 		errorMsg,
 		loadRunDetails,
+		loadComparableRuns,
 	};
 }

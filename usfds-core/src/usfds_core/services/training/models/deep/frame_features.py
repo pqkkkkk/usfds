@@ -21,8 +21,12 @@ from usfds_core.domain.schemas.system_metadata import (
 	DEFAULT_SYSTEM_COLUMN_SPECS,
 	resolve_canonical_column,
 )
-# Shared with BuiltinModelTrainer; pickled frame models reference this module-level function by name.
-from usfds_core.services.training.models.builtin_trainer import _normalize_categorical_values
+from usfds_core.domain.schemas.training_config import TrainingPreprocessingConfig
+from usfds_core.services.training.preprocessing_builder import (
+	TabularModelPreprocessor,
+	coerce_preprocessing_config,
+	fit_tabular_preprocessing,
+)
 from usfds_core.services.training.workspace import TrainingRunWorkspace
 
 DEFAULT_MAX_CATEGORIES = 32
@@ -133,17 +137,28 @@ def feature_exclusions(non_ml_columns: Optional[Iterable[str]], target_col: Opti
 
 
 class TabularEncoder:
-	"""Train-only median impute + scaling + bounded one-hot over FEATURE columns (INV-009)."""
+	"""Train-only configurable tabular encoder over FEATURE columns (INV-009, ISS-077)."""
 
-	def __init__(self, excluded: Set[str], max_categories: int = DEFAULT_MAX_CATEGORIES, scale_numeric: bool = True) -> None:
+	def __init__(
+		self,
+		excluded: Set[str],
+		max_categories: int = DEFAULT_MAX_CATEGORIES,
+		scale_numeric: bool = True,
+		preprocessing_config: Optional[Any] = None,
+		selected_features: Optional[List[str]] = None,
+	) -> None:
 		if isinstance(max_categories, bool) or int(max_categories) < 2:
 			raise ValueError(f"max_categories must be >= 2, got {max_categories!r}.")
 		self.excluded = {c.lower() for c in excluded}
 		self.max_categories = int(max_categories)
 		self.scale_numeric = scale_numeric
+		self.preprocessing_config = preprocessing_config
+		self.selected_features = list(selected_features) if selected_features is not None else None
 		self.num_cols: List[str] = []
 		self.cat_cols: List[str] = []
-		self.transformer: Optional[ColumnTransformer] = None
+		self.transformer: Optional[Any] = None
+		self.preprocessor: Optional[TabularModelPreprocessor] = None
+		self.summary_: Dict[str, Any] = {}
 		self.feature_dim: int = 0
 
 	def _prepare(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -157,10 +172,30 @@ class TabularEncoder:
 			out[col] = df[col]
 		return out
 
-	def fit_transform(self, df: pd.DataFrame) -> np.ndarray:
+	def _fit_core(
+		self,
+		df: pd.DataFrame,
+		y_train: Optional[np.ndarray] = None,
+		apply_resampling: bool = False,
+	) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+		allowed_cols: List[str] = []
 		for col in df.columns:
 			if str(col).lower() in self.excluded or pd.api.types.is_datetime64_any_dtype(df[col]):
 				continue
+			allowed_cols.append(str(col))
+
+		if self.selected_features is not None:
+			allowed_set = set(allowed_cols)
+			bad = [c for c in self.selected_features if c not in allowed_set]
+			if bad:
+				raise ValueError(f"Danh sách selected_features chứa cột không hợp lệ hoặc không tồn tại: {bad}")
+			target_cols = list(self.selected_features)
+		else:
+			target_cols = allowed_cols
+
+		self.num_cols = []
+		self.cat_cols = []
+		for col in target_cols:
 			series = df[col]
 			if pd.api.types.is_bool_dtype(series) or pd.api.types.is_numeric_dtype(series):
 				self.num_cols.append(str(col))
@@ -173,24 +208,41 @@ class TabularEncoder:
 		if not self.num_cols and not self.cat_cols:
 			raise ValueError("Không còn cột đặc trưng ML nào sau khi loại các cột non-ML.")
 
-		transformers = []
-		if self.num_cols:
-			num_steps = [("imputer", SimpleImputer(strategy="median", keep_empty_features=True))]
-			if self.scale_numeric:
-				num_steps.append(("scaler", StandardScaler()))
-			transformers.append(("num", SklearnPipeline(num_steps), self.num_cols))
-		if self.cat_cols:
-			transformers.append(("cat", SklearnPipeline([
-				("normalize", FunctionTransformer(_normalize_categorical_values, feature_names_out="one-to-one")),
-				("imputer", SimpleImputer(strategy="most_frequent")),
-				("ohe", OneHotEncoder(handle_unknown="ignore", sparse_output=False, max_categories=self.max_categories, dtype=np.float32)),
-			]), self.cat_cols))
-		self.transformer = ColumnTransformer(transformers=transformers, remainder="drop")
-		matrix = self._finite(self.transformer.fit_transform(self._prepare(df)))
-		self.feature_dim = int(matrix.shape[1])
-		return matrix
+		default_raw = {"scaler": "standard" if self.scale_numeric else "none", "max_categories": self.max_categories}
+		cfg = coerce_preprocessing_config(self.preprocessing_config, default_raw=default_raw)
+		if self.preprocessing_config is None:
+			cfg = cfg.model_copy(update={"max_categories": self.max_categories})
+
+		y_for_fit = y_train if y_train is not None else np.zeros(len(df), dtype=int)
+		prep, X_out, y_out, summary = fit_tabular_preprocessing(
+			self._prepare(df),
+			y_for_fit,
+			num_cols=self.num_cols,
+			cat_cols=self.cat_cols,
+			config=cfg,
+			apply_resampling=apply_resampling,
+		)
+		self.preprocessor = prep
+		self.transformer = prep.column_transformer_
+		self.summary_ = summary
+		self.feature_dim = int(X_out.shape[1])
+		return X_out, (y_out if apply_resampling else y_train)
+
+	def fit_transform(self, df: pd.DataFrame, y_train: Optional[np.ndarray] = None) -> np.ndarray:
+		X_out, _ = self._fit_core(df, y_train=y_train, apply_resampling=False)
+		return X_out
+
+	def fit_resample_transform(self, df: pd.DataFrame, y_train: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+		X_out, y_out = self._fit_core(df, y_train=y_train, apply_resampling=True)
+		assert y_out is not None
+		return X_out, y_out
 
 	def transform(self, df: pd.DataFrame) -> np.ndarray:
+		prep = getattr(self, "preprocessor", None)
+		if prep is not None:
+			if len(df) == 0:
+				return np.empty((0, self.feature_dim), dtype=np.float32)
+			return self._finite(prep.transform(self._prepare(df)))
 		if self.transformer is None:
 			raise RuntimeError("TabularEncoder must be fitted before transform().")
 		if len(df) == 0:
@@ -206,8 +258,46 @@ class TabularEncoder:
 		"""Numeric columns and their train-fitted scaler means (diagnostics / tests)."""
 		if self.transformer is None or not self.num_cols or not self.scale_numeric:
 			return list(self.num_cols), []
-		scaler = self.transformer.named_transformers_["num"].named_steps["scaler"]
-		return list(self.num_cols), [float(m) for m in scaler.mean_]
+		num_pipe = self.transformer.named_transformers_.get("num")
+		if num_pipe is not None and "scaler" in getattr(num_pipe, "named_steps", {}):
+			scaler = num_pipe.named_steps["scaler"]
+			if hasattr(scaler, "mean_"):
+				return list(self.num_cols), [float(m) for m in scaler.mean_]
+		return list(self.num_cols), []
+
+
+def split_train_val_frames(
+	train_x: pd.DataFrame,
+	y_train: np.ndarray,
+	roles: FrameRoles,
+	val_ratio: float,
+) -> Tuple[pd.DataFrame, np.ndarray, Optional[pd.DataFrame], Optional[np.ndarray]]:
+	"""Chronological tail split on train_x for early stopping (`INV-009` anti-leakage)."""
+	if val_ratio <= 0.0 or len(train_x) < 10:
+		return train_x, y_train, None, None
+	if roles.time_col and roles.time_col in train_x.columns:
+		ts = to_epoch_seconds(train_x[roles.time_col])
+		order = np.argsort(ts, kind="mergesort")
+		df_sorted = train_x.iloc[order].reset_index(drop=True)
+		y_sorted = y_train[order]
+	else:
+		df_sorted = train_x.reset_index(drop=True)
+		y_sorted = y_train
+	n_val = max(2, int(round(len(df_sorted) * float(val_ratio))))
+	split_idx = len(df_sorted) - n_val
+	if split_idx < 5:
+		return train_x, y_train, None, None
+	y_core = y_sorted[:split_idx]
+	if len(np.unique(y_core)) < 2:
+		raise ValueError(
+			"Tập train lõi sau khi tách validation split không còn đủ cả 2 nhãn (0 và 1); hãy giảm val_ratio."
+		)
+	return (
+		df_sorted.iloc[:split_idx].reset_index(drop=True),
+		y_core,
+		df_sorted.iloc[split_idx:].reset_index(drop=True),
+		y_sorted[split_idx:],
+	)
 
 
 def to_epoch_seconds(series: pd.Series) -> np.ndarray:

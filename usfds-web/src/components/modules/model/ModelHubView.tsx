@@ -17,6 +17,7 @@ import {
 	Award,
 	RefreshCw,
 	GitBranch,
+	GitCompare,
 	Archive,
 	ArchiveRestore,
 	ShieldAlert,
@@ -80,6 +81,19 @@ export const ModelHubView: React.FC = () => {
 	const [searchQuery, setSearchQuery] = useState<string>('');
 	const [statusFilter, setStatusFilter] = useState<string>('ALL');
 	const [modelFilter, setModelFilter] = useState<string>('ALL');
+	const [selectedCompareRunIds, setSelectedCompareRunIds] = useState<string[]>([]);
+
+	const toggleCompareRun = (runId: string) => {
+		setSelectedCompareRunIds((prev) => {
+			if (prev.includes(runId)) {
+				return prev.filter((id) => id !== runId);
+			}
+			if (prev.length >= 8) {
+				return prev;
+			}
+			return [...prev, runId];
+		});
+	};
 
 	// Modals
 	const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
@@ -377,6 +391,18 @@ export const ModelHubView: React.FC = () => {
 										</option>
 									))}
 								</select>
+
+								<button
+									type="button"
+									disabled={selectedCompareRunIds.length < 2}
+									onClick={() =>
+										navigate(`/models/compare?runs=${selectedCompareRunIds.join(',')}`)
+									}
+									className="px-3 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-semibold transition inline-flex items-center gap-1.5"
+								>
+									<GitCompare className="w-3.5 h-3.5" />
+									<span>So sánh ({selectedCompareRunIds.length})</span>
+								</button>
 							</>
 						)}
 					</div>
@@ -427,6 +453,7 @@ export const ModelHubView: React.FC = () => {
 								<caption className="sr-only">Danh sách các lần chạy huấn luyện mô hình</caption>
 								<thead>
 									<tr className="border-b border-dark-800 bg-dark-950/40 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+										<th scope="col" className="py-3 px-3 w-10">Chọn</th>
 										<th scope="col" className="py-3 px-4">Tên lượt chạy</th>
 										<th scope="col" className="py-3 px-4">Thuật toán / Mô hình</th>
 										<th scope="col" className="py-3 px-4">Phiên bản</th>
@@ -451,12 +478,26 @@ export const ModelHubView: React.FC = () => {
 											const cpAt100 = run.custom_metrics?.cp_at_100;
 											const pAt100 = run.custom_metrics?.precision_at_100;
 											const bestMcc = run.custom_metrics?.best_mcc;
+											const isChecked = selectedCompareRunIds.includes(run.run_id);
 
 											return (
 												<tr
 													key={run.run_id}
 													className="hover:bg-dark-800/40 transition"
 												>
+													<td className="py-3 px-3">
+														<input
+															type="checkbox"
+															aria-label={`Chọn lượt chạy ${run.run_name}`}
+															checked={isChecked}
+															disabled={
+																run.status !== 'COMPLETED' ||
+																(!isChecked && selectedCompareRunIds.length >= 8)
+															}
+															onChange={() => toggleCompareRun(run.run_id)}
+															className="rounded border-dark-700 bg-dark-950 text-brand-500 disabled:opacity-30"
+														/>
+													</td>
 													<td className="py-3 px-4">
 														<button
 															type="button"

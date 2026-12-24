@@ -433,6 +433,34 @@ class TestRuleExecutor(unittest.TestCase):
         self.assertIsNone(overflow_parsed["sample_hits"][0]["features"]["f32_inf"])
         self.assertIsNone(overflow_parsed["sample_hits"][1]["features"]["td64"])
 
+    def test_schema_validator_accepts_multimodel_jsonlogic_vars(self):
+        from usfds_core.domain.entities.enums import LogicalDataType
+        from usfds_core.domain.schemas.project_schema import ColumnSchemaSpec, ProjectRawSchema
+        from usfds_core.services.project_management.schema_validator import ProjectSchemaValidator
+
+        schema = ProjectRawSchema(
+            columns={
+                "amount": ColumnSchemaSpec(
+                    logical_type=LogicalDataType.NUMERIC,
+                    physical_dtype="float64",
+                    nullable=False,
+                ),
+            }
+        )
+        ok_cond = {
+            "and": [
+                {">=": [{"var": "model.ensemble_score"}, 0.75]},
+                {">=": [{"var": "model.xgboost.score"}, 0.8]},
+                {">=": [{"var": "model.lstm_v2.calibrated_score"}, 0.6]},
+            ]
+        }
+        self.assertEqual(ProjectSchemaValidator.validate_rule_condition(ok_cond, schema), [])
+
+        bad_cond = {"==": [{"var": "model.xgboost.score"}, "HIGH"]}
+        errs = ProjectSchemaValidator.validate_rule_condition(bad_cond, schema)
+        self.assertEqual(len(errs), 1)
+
+
 
 
 if __name__ == "__main__":

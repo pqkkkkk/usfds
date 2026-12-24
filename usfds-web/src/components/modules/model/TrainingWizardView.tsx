@@ -5,6 +5,8 @@ import {
 	ArrowRight,
 	BrainCircuit,
 	CheckCircle2,
+	ChevronDown,
+	ChevronUp,
 	Code2,
 	Cpu,
 	Database,
@@ -24,10 +26,17 @@ import type { PipelineStep } from '../../layout/WorkspaceStepper';
 import { PageHeader } from '../../layout/PageHeader';
 import type { DatasetArtifactResponse, DatasetResponse } from '../../../types/dataset';
 import type {
+	ArtifactColumnInfo,
 	HyperparameterPropertySchema,
 	ModelResponse,
+	TrainingPreprocessingConfig,
 } from '../../../types/model';
 import { ImportCustomModelModal } from './ImportCustomModelModal';
+import {
+	DEFAULT_TRAINING_PREPROCESSING_CONFIG,
+	mergePreprocessingConfig,
+	TrainingPreprocessingSection,
+} from './TrainingPreprocessingSection';
 
 export const TrainingWizardView: React.FC = () => {
 	const navigate = useNavigate();
@@ -38,6 +47,7 @@ export const TrainingWizardView: React.FC = () => {
 	const initialModelId = searchParams.get('modelId') || '';
 	const initialDatasetId = searchParams.get('datasetId') || '';
 	const initialArtifactId = searchParams.get('artifactId') || '';
+	const cloneFromRunId = searchParams.get('cloneFromRunId') || '';
 
 	const [currentStep, setCurrentStep] = useState<'step-data' | 'step-model' | 'step-review'>('step-data');
 
@@ -52,6 +62,15 @@ export const TrainingWizardView: React.FC = () => {
 	const [selectedArtifactId, setSelectedArtifactId] = useState<string>(initialArtifactId);
 	const [selectedModelId, setSelectedModelId] = useState<string>(initialModelId);
 	const [hyperparams, setHyperparams] = useState<Record<string, any>>({});
+	const [preprocessingConfig, setPreprocessingConfig] = useState<TrainingPreprocessingConfig>(
+		DEFAULT_TRAINING_PREPROCESSING_CONFIG
+	);
+	const [selectedFeatures, setSelectedFeatures] = useState<string[] | null>(null);
+	const [artifactColumns, setArtifactColumns] = useState<ArtifactColumnInfo[]>([]);
+	const [nonMlColumns, setNonMlColumns] = useState<string[]>([]);
+	const [isLoadingColumns, setIsLoadingColumns] = useState<boolean>(false);
+	const [columnsError, setColumnsError] = useState<string | null>(null);
+	const [showAdvancedHyperparams, setShowAdvancedHyperparams] = useState<boolean>(false);
 	const [jsonEditMode, setJsonEditMode] = useState<boolean>(false);
 	const [rawHyperparamsJson, setRawHyperparamsJson] = useState<string>('{}');
 	const [runName, setRunName] = useState<string>('');
@@ -155,6 +174,58 @@ export const TrainingWizardView: React.FC = () => {
 			setSelectedDatasetId(targetDsId);
 			setSelectedArtifactId(targetArtId);
 
+			let clonedRun = null;
+			if (cloneFromRunId) {
+				try {
+					const cloneRes = await trainingApi.getTrainingRun(cloneFromRunId, projectId);
+					if (cloneRes.success && cloneRes.data) {
+						clonedRun = cloneRes.data;
+					}
+				} catch {
+					// Graceful fallback to defaults if source run cannot be fetched
+				}
+			}
+
+			if (clonedRun) {
+				if (clonedRun.dataset_artifact_id) {
+					targetArtId = clonedRun.dataset_artifact_id;
+					const ownerDsId = Object.keys(artMap).find((dsId) =>
+						(artMap[dsId] || []).some((a) => a.artifact_id === targetArtId)
+					);
+					if (ownerDsId) {
+						setSelectedDatasetId(ownerDsId);
+					}
+					setSelectedArtifactId(targetArtId);
+				}
+				const cloneModelId = clonedRun.model_id || selectedModelId || modelList[0]?.model_id || '';
+				const foundModel = modelList.find((m) => m.model_id === cloneModelId);
+				setSelectedModelId(cloneModelId);
+				const clonedHyperparams = {
+					...(foundModel?.default_hyperparameters || {}),
+					...(clonedRun.hyperparameters || {}),
+				};
+				setHyperparams(clonedHyperparams);
+				setRawHyperparamsJson(JSON.stringify(clonedHyperparams, null, 2));
+				const mergedPreproc = mergePreprocessingConfig(
+					clonedRun.preprocessing_config || foundModel?.default_preprocessing_config
+				);
+				if (foundModel?.training_capabilities?.supports_resampling === false) {
+					mergedPreproc.resampling.method = 'none';
+				}
+				setPreprocessingConfig(mergedPreproc);
+				setSelectedFeatures(clonedRun.selected_features ?? null);
+				if (clonedRun.compute_target) {
+					setComputeTarget(clonedRun.compute_target);
+				}
+				setRunName(
+					`${clonedRun.run_name || foundModel?.model_name || 'run'}-clone-${new Date()
+						.toISOString()
+						.slice(11, 16)
+						.replace(/:/g, '')}`
+				);
+				return;
+			}
+
 			// Auto-select model
 			let targetModId = selectedModelId;
 			if (!targetModId && modelList.length > 0) {
@@ -167,17 +238,64 @@ export const TrainingWizardView: React.FC = () => {
 					const defaults = { ...(foundModel.default_hyperparameters || {}) };
 					setHyperparams(defaults);
 					setRawHyperparamsJson(JSON.stringify(defaults, null, 2));
+					const mergedPreproc = mergePreprocessingConfig(foundModel.default_preprocessing_config);
+					if (foundModel.training_capabilities?.supports_resampling === false) {
+						mergedPreproc.resampling.method = 'none';
+					}
+					setPreprocessingConfig(mergedPreproc);
 					setRunName(`run-${foundModel.model_name}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}`);
 				}
 			}
 		} finally {
 			setIsLoadingInit(false);
 		}
-	}, [projectId]);
+	}, [projectId, cloneFromRunId]);
 
 	useEffect(() => {
 		loadInitialCatalog();
 	}, [loadInitialCatalog]);
+
+	useEffect(() => {
+		let cancelled = false;
+		if (!projectId || !selectedArtifactId) {
+			setArtifactColumns([]);
+			setNonMlColumns([]);
+			setColumnsError(null);
+			return () => {
+				cancelled = true;
+			};
+		}
+		setIsLoadingColumns(true);
+		setColumnsError(null);
+		trainingApi
+			.getArtifactColumns(selectedArtifactId, projectId)
+			.then((res) => {
+				if (cancelled) {
+					return;
+				}
+				if (res.success && res.data) {
+					setArtifactColumns(res.data.columns || []);
+					setNonMlColumns(res.data.non_ml_columns || []);
+				} else {
+					setColumnsError(res.error || 'Không tải được danh sách cột.');
+				}
+			})
+			.catch((err: unknown) => {
+				if (cancelled) {
+					return;
+				}
+				const message = err instanceof Error ? err.message : 'Không tải được danh sách cột.';
+				setColumnsError(message);
+			})
+			.finally(() => {
+				if (!cancelled) {
+					setIsLoadingColumns(false);
+				}
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [projectId, selectedArtifactId]);
 
 	const selectedDataset = useMemo(
 		() => datasets.find((d) => d.dataset_id === selectedDatasetId) || null,
@@ -232,6 +350,16 @@ export const TrainingWizardView: React.FC = () => {
 		}));
 	}, [selectedModel]);
 
+	const basicHyperparamFields = useMemo(
+		() => normalizedHyperparamFields.filter((item) => item.spec.ui_group !== 'advanced'),
+		[normalizedHyperparamFields]
+	);
+
+	const advancedHyperparamFields = useMemo(
+		() => normalizedHyperparamFields.filter((item) => item.spec.ui_group === 'advanced'),
+		[normalizedHyperparamFields]
+	);
+
 	const handleSelectDataset = (dsId: string) => {
 		setSelectedDatasetId(dsId);
 		const arts = (artifactsByDataset[dsId] || []).filter(
@@ -241,6 +369,7 @@ export const TrainingWizardView: React.FC = () => {
 				a.validation_status !== 'FAILED'
 		);
 		setSelectedArtifactId(arts.length > 0 ? arts[arts.length - 1].artifact_id : '');
+		setSelectedFeatures(null);
 		setErrorMsg(null);
 	};
 
@@ -249,10 +378,24 @@ export const TrainingWizardView: React.FC = () => {
 		const defaults = { ...(model.default_hyperparameters || {}) };
 		setHyperparams(defaults);
 		setRawHyperparamsJson(JSON.stringify(defaults, null, 2));
+		const nextPreproc = mergePreprocessingConfig(model.default_preprocessing_config);
+		if (model.training_capabilities?.supports_resampling === false) {
+			nextPreproc.resampling.method = 'none';
+		}
+		setPreprocessingConfig(nextPreproc);
+		setShowAdvancedHyperparams(false);
 		setRunName(
 			`run-${model.model_name}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}`
 		);
 		setErrorMsg(null);
+	};
+
+	const handleResetPreprocessingDefaults = () => {
+		const nextPreproc = mergePreprocessingConfig(selectedModel?.default_preprocessing_config);
+		if (selectedModel?.training_capabilities?.supports_resampling === false) {
+			nextPreproc.resampling.method = 'none';
+		}
+		setPreprocessingConfig(nextPreproc);
 	};
 
 	const handleResetHyperparams = () => {
@@ -280,6 +423,72 @@ export const TrainingWizardView: React.FC = () => {
 		const updated = { ...hyperparams, [key]: parsed };
 		setHyperparams(updated);
 		setRawHyperparamsJson(JSON.stringify(updated, null, 2));
+	};
+
+	const renderHyperparamField = (key: string, spec: HyperparameterPropertySchema) => {
+		const currentVal =
+			hyperparams[key] ??
+			spec.default ??
+			selectedModel?.default_hyperparameters?.[key] ??
+			'';
+		const minVal = spec.minimum ?? spec.min;
+		const maxVal = spec.maximum ?? spec.max;
+		const isNumeric =
+			spec.type === 'integer' ||
+			spec.type === 'int' ||
+			spec.type === 'number' ||
+			spec.type === 'float' ||
+			typeof currentVal === 'number';
+		const stepVal =
+			spec.type === 'number' || spec.type === 'float' ? 'any' : '1';
+		const fieldId = `hyperparam-${key}`;
+
+		return (
+			<div
+				key={key}
+				className="p-3 rounded-xl bg-dark-950 border border-dark-800 space-y-1.5"
+			>
+				<div className="flex items-center justify-between gap-2">
+					<label htmlFor={fieldId} className="text-xs font-mono font-semibold text-slate-200">
+						{key}
+					</label>
+					<span className="text-[10px] font-mono text-slate-500">
+						{spec.type || typeof currentVal}
+						{minVal !== undefined || maxVal !== undefined
+							? ` [${minVal ?? '—'}..${maxVal ?? '—'}]`
+							: ''}
+					</span>
+				</div>
+				{spec.enum ? (
+					<select
+						id={fieldId}
+						value={String(currentVal)}
+						onChange={(e) => handleParamValueChange(key, e.target.value, spec)}
+						className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
+					>
+						{spec.enum.map((opt) => (
+							<option key={String(opt)} value={String(opt)}>
+								{String(opt)}
+							</option>
+						))}
+					</select>
+				) : (
+					<input
+						id={fieldId}
+						type={isNumeric ? 'number' : 'text'}
+						step={isNumeric ? stepVal : undefined}
+						min={minVal}
+						max={maxVal}
+						value={currentVal}
+						onChange={(e) => handleParamValueChange(key, e.target.value, spec)}
+						className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
+					/>
+				)}
+				{spec.description && (
+					<p className="text-[10px] text-slate-400 leading-snug">{spec.description}</p>
+				)}
+			</div>
+		);
 	};
 
 	const steps: PipelineStep[] = [
@@ -327,6 +536,10 @@ export const TrainingWizardView: React.FC = () => {
 			setErrorMsg('Vui lòng chọn một mô hình học máy từ Model Registry.');
 			return;
 		}
+		if (selectedFeatures !== null && selectedFeatures.length === 0) {
+			setErrorMsg('Vui lòng chọn ít nhất 1 đặc trưng hợp lệ để huấn luyện.');
+			return;
+		}
 
 		let finalHyperparams = hyperparams;
 		if (jsonEditMode) {
@@ -338,6 +551,19 @@ export const TrainingWizardView: React.FC = () => {
 			}
 		}
 
+		const supportsBuiltin =
+			selectedModel?.training_capabilities?.supports_builtin_preprocessing ?? true;
+		const supportsResampling =
+			selectedModel?.training_capabilities?.supports_resampling ?? true;
+		const sanitizedPreproc: TrainingPreprocessingConfig | undefined = supportsBuiltin
+			? {
+					...preprocessingConfig,
+					resampling: supportsResampling
+						? preprocessingConfig.resampling
+						: { ...preprocessingConfig.resampling, method: 'none' },
+			  }
+			: undefined;
+
 		setIsSubmitting(true);
 		setErrorMsg(null);
 		try {
@@ -346,6 +572,8 @@ export const TrainingWizardView: React.FC = () => {
 				dataset_artifact_id: selectedArtifactId,
 				project_id: projectId,
 				hyperparameters: finalHyperparams,
+				preprocessing_config: sanitizedPreproc,
+				selected_features: selectedFeatures,
 				compute_target: computeTarget,
 				run_name: runName.trim() || undefined,
 			});
@@ -459,7 +687,10 @@ export const TrainingWizardView: React.FC = () => {
 									</label>
 									<select
 										value={selectedArtifactId}
-										onChange={(e) => setSelectedArtifactId(e.target.value)}
+										onChange={(e) => {
+											setSelectedArtifactId(e.target.value);
+											setSelectedFeatures(null);
+										}}
 										disabled={!selectedDatasetId}
 										className="w-full px-3 py-2.5 bg-dark-950 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none disabled:opacity-50"
 									>
@@ -665,68 +896,53 @@ export const TrainingWizardView: React.FC = () => {
 											để truyền tham số tùy chỉnh.
 										</div>
 									) : (
-										<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-											{normalizedHyperparamFields.map(({ key, spec }) => {
-												const currentVal =
-													hyperparams[key] ??
-													spec.default ??
-													selectedModel?.default_hyperparameters?.[key] ??
-													'';
-												const minVal = spec.minimum ?? spec.min;
-												const maxVal = spec.maximum ?? spec.max;
-												const isNumeric =
-													spec.type === 'integer' ||
-													spec.type === 'int' ||
-													spec.type === 'number' ||
-													spec.type === 'float' ||
-													typeof currentVal === 'number';
-												const stepVal =
-													spec.type === 'number' || spec.type === 'float' ? 'any' : '1';
+										<div className="space-y-4">
+											<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+												{basicHyperparamFields.map(({ key, spec }) =>
+													renderHyperparamField(key, spec)
+												)}
+											</div>
 
-												return (
-													<div
-														key={key}
-														className="p-3 rounded-xl bg-dark-950 border border-dark-800 space-y-1.5"
+											{advancedHyperparamFields.length > 0 && (
+												<div className="pt-2 border-t border-dark-800 space-y-3">
+													<button
+														type="button"
+														onClick={() => setShowAdvancedHyperparams(!showAdvancedHyperparams)}
+														className="w-full px-3 py-2 rounded-xl bg-dark-950 hover:bg-dark-850 border border-dark-800 text-xs font-semibold text-slate-200 flex items-center justify-between transition"
 													>
-														<div className="flex items-center justify-between">
-															<label className="text-xs font-mono font-semibold text-slate-200">
-																{key}
-															</label>
-															<span className="text-[10px] font-mono text-slate-500">
-																{spec.type || typeof currentVal}
-																{minVal !== undefined || maxVal !== undefined
-																	? ` [${minVal ?? '—'}..${maxVal ?? '—'}]`
-																	: ''}
-															</span>
-														</div>
-														{spec.enum ? (
-															<select
-																value={String(currentVal)}
-																onChange={(e) => handleParamValueChange(key, e.target.value, spec)}
-																className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
-															>
-																{spec.enum.map((opt) => (
-																	<option key={String(opt)} value={String(opt)}>
-																		{String(opt)}
-																	</option>
-																))}
-															</select>
+														<span>
+															Tham số nâng cao ({advancedHyperparamFields.length})
+														</span>
+														{showAdvancedHyperparams ? (
+															<ChevronUp className="w-4 h-4 text-slate-400" />
 														) : (
-															<input
-																type={isNumeric ? 'number' : 'text'}
-																step={isNumeric ? stepVal : undefined}
-																min={minVal}
-																max={maxVal}
-																value={currentVal}
-																onChange={(e) => handleParamValueChange(key, e.target.value, spec)}
-																className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
-															/>
+															<ChevronDown className="w-4 h-4 text-slate-400" />
 														)}
-													</div>
-												);
-											})}
+													</button>
+													{showAdvancedHyperparams && (
+														<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+															{advancedHyperparamFields.map(({ key, spec }) =>
+																renderHyperparamField(key, spec)
+															)}
+														</div>
+													)}
+												</div>
+											)}
 										</div>
 									)}
+
+									<TrainingPreprocessingSection
+										config={preprocessingConfig}
+										onChange={setPreprocessingConfig}
+										onResetDefault={handleResetPreprocessingDefaults}
+										capabilities={selectedModel?.training_capabilities}
+										columns={artifactColumns}
+										nonMlColumns={nonMlColumns}
+										isLoadingColumns={isLoadingColumns}
+										columnsError={columnsError}
+										selectedFeatures={selectedFeatures}
+										onChangeSelectedFeatures={setSelectedFeatures}
+									/>
 								</div>
 
 								<div className="flex items-center justify-between pt-4 border-t border-dark-800">
@@ -912,6 +1128,46 @@ export const TrainingWizardView: React.FC = () => {
 											? rawHyperparamsJson
 											: JSON.stringify(hyperparams, null, 2)}
 									</pre>
+								</div>
+							</div>
+
+							<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2 text-xs">
+								<div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+									Tiền xử lý &amp; Ablation đặc trưng
+								</div>
+								<div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+									<div>
+										<span className="text-slate-400">Scaler:</span>{' '}
+										<span className="font-mono text-slate-100">{preprocessingConfig.scaler}</span>
+									</div>
+									<div>
+										<span className="text-slate-400">Encoder:</span>{' '}
+										<span className="font-mono text-slate-100">
+											{preprocessingConfig.categorical_encoder}
+										</span>
+									</div>
+									<div>
+										<span className="text-slate-400">Giảm chiều:</span>{' '}
+										<span className="font-mono text-slate-100">
+											{preprocessingConfig.dim_reduction.method}
+										</span>
+									</div>
+									<div>
+										<span className="text-slate-400">Resampling:</span>{' '}
+										<span className="font-mono text-slate-100">
+											{selectedModel?.training_capabilities?.supports_resampling === false
+												? 'none (khóa)'
+												: preprocessingConfig.resampling.method}
+										</span>
+									</div>
+								</div>
+								<div className="text-[11px] text-slate-300">
+									<span className="text-slate-400">Đặc trưng sử dụng:</span>{' '}
+									<span className="font-mono">
+										{selectedFeatures === null
+											? 'Toàn bộ đặc trưng ML hợp lệ'
+											: `${selectedFeatures.length} cột (${selectedFeatures.join(', ')})`}
+									</span>
 								</div>
 							</div>
 

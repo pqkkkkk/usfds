@@ -223,6 +223,63 @@ export function EvidenceTabPanel({
 					</p>
 				)}
 			</section>
+
+			{item.decision_evidence && (
+				<section className="min-w-0 overflow-hidden rounded-xl border border-dark-700/60 bg-dark-900 shadow-sm">
+					<div className="border-b border-dark-800 px-4 py-3">
+						<h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+							Bằng chứng Quyết định Kết hợp (Decision Engine)
+						</h2>
+					</div>
+					<div className="space-y-3 p-4 text-xs">
+						{item.decision_evidence.watchlist_hit && (
+							<div className="rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-rose-200">
+								<span className="font-semibold">
+									Khớp Entity Blacklist ({item.decision_evidence.watchlist_hit.entity_type}):
+								</span>{' '}
+								<span className="font-mono">{item.decision_evidence.watchlist_hit.entity_value}</span>
+								{item.decision_evidence.watchlist_hit.reason && (
+									<span className="ml-2 text-rose-300/90">
+										— {item.decision_evidence.watchlist_hit.reason}
+									</span>
+								)}
+							</div>
+						)}
+						<div className="flex flex-wrap gap-4 font-mono text-[11px] text-slate-300">
+							{item.decision_evidence.rule_risk_score != null && (
+								<span>Điểm Rule Risk: {item.decision_evidence.rule_risk_score.toFixed(1)}</span>
+							)}
+							{item.decision_evidence.unified_risk_score != null && (
+								<span className="font-bold text-brand-300">
+									Unified Risk Score: {item.decision_evidence.unified_risk_score.toFixed(1)}
+								</span>
+							)}
+						</div>
+						{item.decision_evidence.model_scores_breakdown?.length > 0 && (
+							<div className="space-y-1.5">
+								{item.decision_evidence.model_scores_breakdown.map((mb) => (
+									<div
+										key={mb.model_version_id}
+										className="flex items-center justify-between gap-2 rounded-lg border border-dark-800 bg-dark-950/70 px-3 py-2 font-mono text-[11px]"
+									>
+										<span className="text-slate-200">
+											{mb.model_name || mb.model_version_id.slice(0, 8)} ({mb.role || 'ACTIVE'})
+										</span>
+										<span className="text-slate-300">
+											raw={mb.raw_score.toFixed(3)} • cal={mb.calibrated_score.toFixed(3)}
+										</span>
+									</div>
+								))}
+							</div>
+						)}
+						{item.decision_evidence.decision_trace && (
+							<div className="rounded-lg border border-dark-800 bg-dark-950/70 px-3 py-2 font-mono text-[11px] text-slate-400 break-words">
+								{JSON.stringify(item.decision_evidence.decision_trace)}
+							</div>
+						)}
+					</div>
+				</section>
+			)}
 		</div>
 	);
 }

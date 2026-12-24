@@ -33,6 +33,7 @@ class ProjectResponse(BaseModel):
     is_schema_locked: bool = False
     base_dataset_id: Optional[UUID] = None
     raw_schema: Optional[Dict[str, Any]] = None
+    default_decision_policy: Optional[Dict[str, Any]] = None
     datasets_count: int = 0
     rules_count: int = 0
     detection_jobs_count: int = 0

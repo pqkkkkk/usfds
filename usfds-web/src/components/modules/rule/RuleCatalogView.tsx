@@ -369,17 +369,27 @@ export const RuleCatalogView: React.FC = () => {
 
 												{/* Action */}
 												<td className="py-3.5 px-4">
-													<span
-														className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[10px] font-bold font-mono border ${
-															action === 'REVIEW'
-																? 'bg-amber-950/40 text-amber-300 border-amber-600/40'
-																: action === 'REJECT'
-																	? 'bg-red-950/40 text-red-300 border-red-600/40'
-																	: 'bg-emerald-950/40 text-emerald-300 border-emerald-600/40'
-														}`}
-													>
-														{action}
-													</span>
+													<div className="flex items-center gap-1.5">
+														<span
+															className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[10px] font-bold font-mono border ${
+																action === 'REVIEW'
+																	? 'bg-amber-950/40 text-amber-300 border-amber-600/40'
+																	: action === 'REJECT'
+																		? 'bg-red-950/40 text-red-300 border-red-600/40'
+																		: 'bg-emerald-950/40 text-emerald-300 border-emerald-600/40'
+															}`}
+														>
+															{action}
+														</span>
+														{action !== 'ALLOW' && (
+															<span
+																className="px-1.5 py-0.5 rounded bg-dark-950 border border-slate-800 text-[10px] font-mono text-slate-400"
+																title="Trọng số rủi ro (Risk Weight)"
+															>
+																w={rule.current_version?.risk_weight ?? 25}
+															</span>
+														)}
+													</div>
 												</td>
 
 												{/* Chủ sở hữu */}

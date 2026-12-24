@@ -25,6 +25,7 @@ class CaseModel(Base, TimestampMixin):
 	triggered_rule_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
 	feature_contributions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
 	attributes: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+	decision_evidence: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 	status: Mapped[str] = mapped_column(String(30), nullable=False)
 	priority: Mapped[str] = mapped_column(String(20), nullable=False)
 	priority_score: Mapped[float] = mapped_column(Float, nullable=False)

@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from uuid import uuid4
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Float, JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from usfds_infra.database.base import Base, TimestampMixin
 
@@ -54,6 +54,7 @@ class RuleVersionModel(Base):
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     condition: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     action: Mapped[str] = mapped_column(String(50), nullable=False)
+    risk_weight: Mapped[float] = mapped_column(Float, default=25.0, server_default=text("25.0"), nullable=False)
     change_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

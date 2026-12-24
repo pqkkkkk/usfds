@@ -188,7 +188,11 @@ export function DetectionResultExplorerView() {
 		metrics?.allow_count ?? Math.max(0, (job?.total_records || 0) - (job?.fraud_records || 0));
 	const amountAtRisk = metrics?.amount_at_risk ?? 0;
 	const flagRatePct = (((job?.fraud_rate ?? 0)) * 100).toFixed(2);
-	const hasModel = Boolean(job?.model_version_id);
+	const hasModel = Boolean(
+		job?.model_version_id ||
+			(job?.decision_policy?.models && job.decision_policy.models.length > 0) ||
+			metrics?.has_model
+	);
 	const isArtifact =
 		metrics?.input_source_type === 'ARTIFACT' || Boolean(job?.target_artifact_id);
 
@@ -690,14 +694,26 @@ export function DetectionResultExplorerView() {
 												)}
 											</td>
 											<td className="py-3 px-3">
-												<span
-													className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
-														ACTION_BADGE_STYLES[tx.final_action] ||
-														ACTION_BADGE_STYLES.ALLOW
-													}`}
-												>
-													{tx.final_action}
-												</span>
+												<div className="flex flex-wrap items-center gap-1">
+													<span
+														className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+															ACTION_BADGE_STYLES[tx.final_action] ||
+															ACTION_BADGE_STYLES.ALLOW
+														}`}
+													>
+														{tx.final_action}
+													</span>
+													{tx.watchlist_hit && (
+														<span className="px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-300 border border-rose-500/40 font-mono text-[9px]">
+															BLACKLIST
+														</span>
+													)}
+													{tx.unified_risk_score != null && (
+														<span className="px-1.5 py-0.5 rounded bg-dark-850 text-slate-300 border border-dark-700 font-mono text-[9px]">
+															Risk: {tx.unified_risk_score.toFixed(1)}
+														</span>
+													)}
+												</div>
 											</td>
 											<td
 												className="py-3 px-3 text-right"
@@ -768,8 +784,25 @@ export function DetectionResultExplorerView() {
 					</div>
 
 					<div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+						{/* Watchlist Hit Alert */}
+						{activeRecord.watchlist_hit && (
+							<div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-500/40 space-y-1">
+								<div className="text-[11px] font-bold uppercase tracking-wider text-rose-300">
+									Cảnh báo Entity Blacklist ({activeRecord.watchlist_hit.entity_type})
+								</div>
+								<div className="font-mono text-rose-200">
+									Giá trị khớp: <strong>{activeRecord.watchlist_hit.entity_value}</strong>
+								</div>
+								{activeRecord.watchlist_hit.reason && (
+									<div className="text-[11px] text-rose-200/90">
+										Lý do: {activeRecord.watchlist_hit.reason}
+									</div>
+								)}
+							</div>
+						)}
+
 						{/* AI Model Score Card */}
-						<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2">
+						<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-3">
 							<div className="flex items-center justify-between">
 								<span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
 									<Cpu className="w-3.5 h-3.5 text-brand-400" />
@@ -780,30 +813,85 @@ export function DetectionResultExplorerView() {
 								</span>
 							</div>
 							{hasModel ? (
-								<div className="flex items-baseline justify-between pt-1">
-									<span className="text-2xl font-bold font-mono text-slate-100">
-										{activeRecord?.model_score?.toFixed(4) ?? '—'}
-									</span>
-									<span
-										className={`text-xs font-mono ${
-											job?.score_threshold != null &&
+								<>
+									<div className="flex items-baseline justify-between pt-1">
+										<span className="text-2xl font-bold font-mono text-slate-100">
+											{activeRecord?.model_score?.toFixed(4) ?? '—'}
+										</span>
+										<span
+											className={`text-xs font-mono ${
+												job?.score_threshold != null &&
+												activeRecord?.model_score != null &&
+												activeRecord.model_score >= job.score_threshold
+													? 'text-rose-400'
+													: 'text-emerald-400'
+											}`}
+										>
+											{job?.score_threshold != null &&
 											activeRecord?.model_score != null &&
 											activeRecord.model_score >= job.score_threshold
-												? 'text-rose-400'
-												: 'text-emerald-400'
-										}`}
-									>
-										{job?.score_threshold != null &&
-										activeRecord?.model_score != null &&
-										activeRecord.model_score >= job.score_threshold
-											? 'Vượt ngưỡng (bị gắn cờ)'
-											: 'Dưới ngưỡng'}
-									</span>
-								</div>
+												? 'Vượt ngưỡng (bị gắn cờ)'
+												: 'Dưới ngưỡng'}
+										</span>
+									</div>
+
+									{activeRecord.model_scores_breakdown &&
+										activeRecord.model_scores_breakdown.length > 0 && (
+											<div className="pt-2 border-t border-dark-800 space-y-1.5">
+												<div className="text-[10px] font-mono uppercase text-slate-400">
+													Chi tiết từng mô hình ({activeRecord.model_scores_breakdown.length})
+												</div>
+												<div className="space-y-1">
+													{activeRecord.model_scores_breakdown.map((mb) => (
+														<div
+															key={mb.model_version_id}
+															className="flex items-center justify-between gap-2 p-2 rounded bg-dark-900 border border-dark-800 font-mono text-[11px]"
+														>
+															<div className="min-w-0">
+																<span className="text-slate-100 font-semibold">
+																	{mb.model_name || mb.model_version_id.slice(0, 8)}
+																</span>
+																{mb.role && (
+																	<span className="ml-1.5 text-[10px] text-slate-400">
+																		[{mb.role}]
+																	</span>
+																)}
+															</div>
+															<div className="text-right shrink-0 text-slate-200">
+																raw={mb.raw_score.toFixed(3)} • cal={mb.calibrated_score.toFixed(3)}
+															</div>
+														</div>
+													))}
+												</div>
+											</div>
+										)}
+								</>
 							) : (
 								<p className="text-slate-500">
 									Phiên được chạy ở chế độ chỉ dùng luật (không có điểm mô hình AI).
 								</p>
+							)}
+
+							{(activeRecord.unified_risk_score != null ||
+								activeRecord.rule_risk_score != null ||
+								activeRecord.decision_trace) && (
+								<div className="pt-2 border-t border-dark-800 space-y-1 text-[11px] font-mono text-slate-300">
+									<div className="flex flex-wrap gap-3">
+										{activeRecord.rule_risk_score != null && (
+											<span>Rule Risk: {activeRecord.rule_risk_score.toFixed(1)}</span>
+										)}
+										{activeRecord.unified_risk_score != null && (
+											<span className="text-brand-300 font-bold">
+												Unified Risk: {activeRecord.unified_risk_score.toFixed(1)}
+											</span>
+										)}
+									</div>
+									{activeRecord.decision_trace && (
+										<div className="text-[10px] text-slate-400 break-words">
+											Trace: {JSON.stringify(activeRecord.decision_trace)}
+										</div>
+									)}
+								</div>
 							)}
 						</div>
 
@@ -826,17 +914,24 @@ export function DetectionResultExplorerView() {
 											key={rd.rule_code}
 											className="p-3 rounded-lg bg-dark-900 border border-dark-800 space-y-1.5"
 										>
-											<div className="flex items-center justify-between">
+											<div className="flex items-center justify-between gap-2">
 												<span className="font-mono font-bold text-slate-200">
 													{rd.rule_code} — {rd.rule_name}
 												</span>
-												<span
-													className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-														ACTION_BADGE_STYLES[rd.action]
-													}`}
-												>
-													{rd.action}
-												</span>
+												<div className="flex items-center gap-1.5 shrink-0">
+													{rd.risk_weight != null && rd.action !== 'ALLOW' && (
+														<span className="px-1.5 py-0.5 rounded bg-dark-950 border border-dark-700 text-[10px] font-mono text-slate-300">
+															w={rd.risk_weight}
+														</span>
+													)}
+													<span
+														className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+															ACTION_BADGE_STYLES[rd.action]
+														}`}
+													>
+														{rd.action}
+													</span>
+												</div>
 											</div>
 											{rd.matched_clauses && rd.matched_clauses.length > 0 && (
 												<div className="text-[11px] font-mono text-amber-300/90 space-y-0.5">

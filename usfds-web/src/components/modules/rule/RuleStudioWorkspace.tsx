@@ -20,6 +20,8 @@ interface RuleStudioWorkspaceProps {
 	setStatus: (val: RuleStatus) => void;
 	action: RuleAction;
 	setAction: (val: RuleAction) => void;
+	riskWeight?: number;
+	setRiskWeight?: (val: number) => void;
 	description: string;
 	setDescription: (val: string) => void;
 	changeSummary: string;
@@ -43,6 +45,8 @@ export const RuleStudioWorkspace: React.FC<RuleStudioWorkspaceProps> = ({
 	setStatus,
 	action,
 	setAction,
+	riskWeight,
+	setRiskWeight,
 	description,
 	setDescription,
 	changeSummary,
@@ -202,9 +206,11 @@ export const RuleStudioWorkspace: React.FC<RuleStudioWorkspaceProps> = ({
 					{/* Outcome Section */}
 					<RuleOutcomeCard
 						action={action}
+						riskWeight={riskWeight}
 						description={description}
 						changeSummary={changeSummary}
 						onChangeAction={setAction}
+						onChangeRiskWeight={setRiskWeight}
 						onChangeDescription={setDescription}
 						onChangeChangeSummary={setChangeSummary}
 					/>
