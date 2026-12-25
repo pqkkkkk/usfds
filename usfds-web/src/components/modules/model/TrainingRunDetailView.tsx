@@ -15,17 +15,55 @@ import {
 	GitCompare,
 	Star,
 	X,
+	ChevronRight,
 } from 'lucide-react';
 import { useTrainingRunDetail } from '../../../hooks/useTrainingRunDetail';
 import { useProject } from '../../../hooks/useProjects';
 import { useTheme } from '../../../hooks/useTheme';
 import { useActorContext } from '@/hooks/useActorContext';
 import { formatModelVersion } from '@/utils/formatters';
+import { findGridPointAtMaxFpr, interpolateRocRecallAtFpr } from '@/utils/comparisonExport';
 import { PageHeader } from '../../layout/PageHeader';
 import { OwnerBadge } from '../../common/OwnerBadge';
 import type { ThresholdGridPoint, TrainingRunResponse } from '../../../types/model';
 import { ActivateModelModal } from './ActivateModelModal';
 import { ModelLineagePanel } from './ModelLineagePanel';
+import { InteractiveLineChart } from './comparison/InteractiveCurveSvg';
+
+function interpolateCardPrecision(
+	curve: { recall?: number[]; precision?: number[] } | null | undefined,
+	targetRecall: number
+): number | null {
+	const recalls = curve?.recall;
+	const precs = curve?.precision;
+	if (!Array.isArray(recalls) || !Array.isArray(precs) || recalls.length < 2 || recalls.length !== precs.length) {
+		return null;
+	}
+	const pairs = recalls
+		.map((r, i) => ({ r: Number(r), p: Number(precs[i]) }))
+		.filter((pt) => Number.isFinite(pt.r) && Number.isFinite(pt.p))
+		.sort((a, b) => a.r - b.r);
+	if (pairs.length < 2) {
+		return null;
+	}
+	if (targetRecall <= pairs[0].r) {
+		return pairs[0].p;
+	}
+	const last = pairs[pairs.length - 1];
+	if (targetRecall >= last.r) {
+		return last.p;
+	}
+	for (let i = 1; i < pairs.length; i++) {
+		if (pairs[i].r >= targetRecall) {
+			const left = pairs[i - 1];
+			const right = pairs[i];
+			const span = right.r - left.r;
+			const ratio = span > 0 ? (targetRecall - left.r) / span : 0;
+			return left.p + (right.p - left.p) * ratio;
+		}
+	}
+	return last.p;
+}
 
 export const TrainingRunDetailView: React.FC = () => {
 	const { runId } = useParams<{ runId: string }>();
@@ -35,7 +73,6 @@ export const TrainingRunDetailView: React.FC = () => {
 	const { features, canAccessRecord } = useActorContext(currentProject?.project_id);
 	const canCreateTraining = features.createTraining.allowed;
 
-	// Interactive Threshold Simulator state
 	const [selectedThreshold, setSelectedThreshold] = useState<number>(0.5);
 	const [cmDisplayMode, setCmDisplayMode] = useState<'count' | 'percent'>('count');
 	const [isActivateModalOpen, setIsActivateModalOpen] = useState<boolean>(false);
@@ -103,7 +140,6 @@ export const TrainingRunDetailView: React.FC = () => {
 	);
 	const recommendedThresholds = customMetrics.recommended_thresholds || {};
 
-	// Find closest grid point for current slider value
 	const activePoint: ThresholdGridPoint = useMemo(() => {
 		if (thresholdGrid.length > 0) {
 			let closest = thresholdGrid[0];
@@ -138,19 +174,20 @@ export const TrainingRunDetailView: React.FC = () => {
 		return totalLegit > 0 ? activePoint.fp / totalLegit : 0;
 	}, [activePoint]);
 
-	const renderPolylinePoints = (xArr: number[], yArr: number[]): string => {
-		const len = Math.min(xArr.length, yArr.length);
-		if (len === 0) {
-			return '';
-		}
-		const pts: string[] = [];
-		for (let i = 0; i < len; i++) {
-			const x = Math.max(0, Math.min(1, xArr[i])) * 240 + 30;
-			const y = (1 - Math.max(0, Math.min(1, yArr[i]))) * 180 + 15;
-			pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
-		}
-		return pts.join(' ');
-	};
+	const recallAtFpr1 = useMemo(
+		() => interpolateRocRecallAtFpr(customMetrics.roc_curve, 0.01),
+		[customMetrics.roc_curve]
+	);
+
+	const fpr1PresetPoint = useMemo(
+		() => findGridPointAtMaxFpr(thresholdGrid, 0.01),
+		[thresholdGrid]
+	);
+
+	const prevalenceBaseline = useMemo(() => {
+		const total = activePoint.tp + activePoint.fp + activePoint.fn + activePoint.tn;
+		return total > 0 ? (activePoint.tp + activePoint.fn) / total : null;
+	}, [activePoint]);
 
 	if (isLoading || (isProjectLoading && !currentProject)) {
 		return (
@@ -171,7 +208,7 @@ export const TrainingRunDetailView: React.FC = () => {
 					<button
 						type="button"
 						onClick={() => navigate('/models')}
-						className="px-4 py-2 rounded-xl bg-dark-800 hover:bg-dark-700 text-xs text-slate-200"
+						className="px-4 py-2 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs text-slate-200 cursor-pointer"
 					>
 						Quay lại trung tâm mô hình
 					</button>
@@ -197,21 +234,64 @@ export const TrainingRunDetailView: React.FC = () => {
 
 	const actualLegitTotal = activePoint.tn + activePoint.fp;
 	const actualFraudTotal = activePoint.fn + activePoint.tp;
+	const modelLabel = model?.display_name || model?.model_name || run.model_id || '—';
+	const markerLabel = `@${activePoint.threshold.toFixed(2)}`;
+
+	const rocSeries =
+		rocCurve?.fpr?.length && rocCurve?.tpr?.length
+			? [
+					{
+						id: 'roc',
+						label: modelLabel,
+						color: chartTokens.primary,
+						points: rocCurve.fpr.map((x, idx) => ({ x, y: rocCurve.tpr[idx] ?? 0 })),
+					},
+			  ]
+			: [];
+
+	const prSeries =
+		prCurve?.recall?.length && prCurve?.precision?.length
+			? [
+					{
+						id: 'pr',
+						label: modelLabel,
+						color: chartTokens.success,
+						points: prCurve.recall.map((x, idx) => ({ x, y: prCurve.precision[idx] ?? 0 })),
+					},
+			  ]
+			: [];
+
+	const prCardSeries =
+		prCurveCard?.recall?.length && prCurveCard?.precision?.length
+			? [
+					{
+						id: 'pr-card',
+						label: modelLabel,
+						color: chartTokens.warning,
+						points: prCurveCard.recall.map((x, idx) => ({
+							x,
+							y: prCurveCard.precision[idx] ?? 0,
+						})),
+					},
+			  ]
+			: [];
+
+	const cardMarkerY = interpolateCardPrecision(prCurveCard, activePoint.recall);
 
 	return (
 		<div className="flex-1 flex flex-col h-full overflow-hidden bg-dark-950">
 			<PageHeader
 				title={run.run_name}
-				subtitle={`Model: ${model?.display_name || model?.model_name || run.model_id}${typeof run.duration_seconds === 'number' ? ` • Duration: ${run.duration_seconds}s` : ''}${run.dataset_artifact_id ? ` • Artifact: ${run.dataset_artifact_id.slice(0, 8)}...` : ''}`}
+				subtitle={`Mô hình: ${modelLabel}${typeof run.duration_seconds === 'number' ? ` • Thời lượng: ${run.duration_seconds}s` : ''}${run.dataset_artifact_id ? ` • Dữ liệu: ${run.dataset_artifact_id.slice(0, 8)}...` : ''}`}
 				badge={version ? `${formatModelVersion(version.semver)} • ${version.status}` : run.status}
 				badgeColor={run.status === 'COMPLETED' ? 'green' : 'amber'}
 				breadcrumbs={[
-					{ label: currentProject?.project_name || 'Project' },
+					{ label: currentProject?.project_name || 'Dự án' },
 					{ label: 'Quản lý mô hình', href: '/models' },
 					{ label: run.run_name },
 				]}
 				actions={
-					<div className="flex items-center gap-2.5">
+					<div className="flex flex-wrap items-center gap-2">
 						<OwnerBadge
 							owner={version?.owner ?? run.owner}
 							userId={version?.user_id ?? run.user_id}
@@ -229,7 +309,7 @@ export const TrainingRunDetailView: React.FC = () => {
 							<button
 								type="button"
 								onClick={() => void handleOpenCompareModal()}
-								className="px-3 py-1.5 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 text-xs font-medium text-brand-300 transition flex items-center gap-1.5 cursor-pointer"
+								className="px-3 py-1.5 rounded-lg bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 text-xs font-medium text-brand-400 transition flex items-center gap-1.5 cursor-pointer"
 							>
 								<GitCompare className="w-3.5 h-3.5" />
 								<span>So sánh với mô hình khác</span>
@@ -253,13 +333,13 @@ export const TrainingRunDetailView: React.FC = () => {
 							<button
 								type="button"
 								onClick={() => setIsActivateModalOpen(true)}
-								className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-glow-green transition flex items-center gap-1.5 cursor-pointer"
+								className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
 							>
 								<Rocket className="w-3.5 h-3.5" />
 								<span>
 									{version.status === 'APPROVED'
-										? `Update Active Threshold (${activePoint.threshold.toFixed(2)})`
-										: `Activate Model @ ${activePoint.threshold.toFixed(2)}`}
+										? `Cập nhật ngưỡng hoạt động (${activePoint.threshold.toFixed(2)})`
+										: `Kích hoạt mô hình @ ${activePoint.threshold.toFixed(2)}`}
 								</span>
 							</button>
 						)}
@@ -267,15 +347,12 @@ export const TrainingRunDetailView: React.FC = () => {
 				}
 			/>
 
-			{/* Main Content */}
-			<div className="flex-1 overflow-y-auto p-6 space-y-6">
+			<div className="flex-1 overflow-y-auto p-5 space-y-5">
 				{(run.compute_target || run.compute_metadata || run.external_job_id) && (
 					<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-						<div className="flex flex-wrap items-center gap-3">
-							<span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-								Môi trường tính toán:
-							</span>
-							<span className="px-2 py-0.5 rounded-md bg-brand-500/15 border border-brand-500/30 font-mono text-brand-300 font-semibold">
+						<div className="flex flex-wrap items-center gap-2.5">
+							<span className="font-semibold text-slate-400">Môi trường thực thi:</span>
+							<span className="px-2 py-0.5 rounded-md bg-brand-500/15 border border-brand-500/30 font-mono text-brand-400 font-semibold">
 								{run.compute_target || 'local'}
 								{run.compute_metadata?.resource_tier
 									? ` (${String(run.compute_metadata.resource_tier).toUpperCase()})`
@@ -288,16 +365,16 @@ export const TrainingRunDetailView: React.FC = () => {
 							)}
 						</div>
 						{run.external_job_id && (
-							<div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-								<span>External Job ID:</span>
+							<div className="flex items-center gap-1.5 text-xs text-slate-400">
+								<span>Mã tác vụ ngoài:</span>
 								<span className="font-mono text-slate-200">{run.external_job_id}</span>
 							</div>
 						)}
 					</div>
 				)}
+
 				{isFailed ? (
-					/* EXCEPTION FLOW 2a: FAILED TRAINING RUN */
-					<div className="bg-dark-900 border border-rose-500/30 rounded-xl p-6 space-y-4">
+					<div className="bg-dark-900 border border-rose-500/30 rounded-xl p-5 space-y-4">
 						<div className="flex items-center gap-2.5 text-rose-400">
 							<AlertTriangle className="w-5 h-5" />
 							<h2 className="text-sm font-bold">
@@ -316,7 +393,7 @@ export const TrainingRunDetailView: React.FC = () => {
 											`/models/train?modelId=${run.model_id || ''}&artifactId=${run.dataset_artifact_id || ''}&cloneFromRunId=${run.run_id}`
 										)
 									}
-									className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 text-white text-xs font-semibold transition flex items-center gap-2"
+									className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold transition flex items-center gap-2 cursor-pointer"
 								>
 									<RotateCcw className="w-3.5 h-3.5" />
 									<span>Thử lại trong trình huấn luyện</span>
@@ -327,11 +404,9 @@ export const TrainingRunDetailView: React.FC = () => {
 				) : (
 					<>
 						{/* 1. Core Performance KPIs */}
-						<div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+						<div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									PR-AUC (Độ chính xác trung bình)
-								</div>
+								<div className="text-xs font-medium text-slate-400">PR-AUC</div>
 								<div className="text-lg font-bold font-mono tabular-nums text-amber-400 mt-1">
 									{typeof customMetrics.pr_auc === 'number'
 										? customMetrics.pr_auc.toFixed(4)
@@ -340,9 +415,7 @@ export const TrainingRunDetailView: React.FC = () => {
 							</div>
 
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									ROC-AUC
-								</div>
+								<div className="text-xs font-medium text-slate-400">ROC-AUC</div>
 								<div className="text-lg font-bold font-mono tabular-nums text-brand-400 mt-1">
 									{typeof customMetrics.roc_auc === 'number'
 										? customMetrics.roc_auc.toFixed(4)
@@ -351,19 +424,26 @@ export const TrainingRunDetailView: React.FC = () => {
 							</div>
 
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									F1-Score (mặc định)
-								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-1">
-									{typeof run.f1_score === 'number' ? run.f1_score.toFixed(4) : '—'}
+								<div className="text-xs font-medium text-slate-400">AUC-PR Thẻ</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-purple-400 mt-1">
+									{typeof customMetrics.auc_pr_card === 'number'
+										? customMetrics.auc_pr_card.toFixed(4)
+										: '—'}
 								</div>
 							</div>
 
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									Best MCC
+								<div className="text-xs font-medium text-slate-400">Recall @ FPR 1%</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-1">
+									{recallAtFpr1 !== null
+										? `${(recallAtFpr1 * 100).toFixed(1)}%`
+										: '—'}
 								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-emerald-300 mt-1">
+							</div>
+
+							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-xs font-medium text-slate-400">Best MCC</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-1">
 									{typeof customMetrics.best_mcc === 'number'
 										? customMetrics.best_mcc.toFixed(4)
 										: '—'}
@@ -371,65 +451,50 @@ export const TrainingRunDetailView: React.FC = () => {
 							</div>
 
 							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									P@0.2-R
-								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-purple-400 mt-1">
+								<div className="text-xs font-medium text-slate-400">P@0.2-R</div>
+								<div className="text-lg font-bold font-mono tabular-nums text-slate-100 mt-1">
 									{typeof customMetrics.precision_at_0_2_recall === 'number'
 										? customMetrics.precision_at_0_2_recall.toFixed(4)
 										: '—'}
 								</div>
 							</div>
+						</div>
 
-							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									CP@100 (Thẻ)
+						{/* Secondary metrics strip */}
+						<div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+							<div className="p-3 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-xs text-slate-400">F1 (mặc định)</div>
+								<div className="text-sm font-bold font-mono tabular-nums text-slate-100 mt-0.5">
+									{typeof run.f1_score === 'number' ? run.f1_score.toFixed(4) : '—'}
 								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-emerald-400 mt-1">
+							</div>
+							<div className="p-3 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-xs text-slate-400">CP@100 (Thẻ)</div>
+								<div className="text-sm font-bold font-mono tabular-nums text-emerald-400 mt-0.5">
 									{typeof customMetrics.cp_at_100 === 'number'
 										? customMetrics.cp_at_100.toFixed(4)
 										: '—'}
 								</div>
 							</div>
-
-							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									P@100 (Giao dịch)
-								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-brand-300 mt-1">
+							<div className="p-3 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-xs text-slate-400">P@100 (Giao dịch)</div>
+								<div className="text-sm font-bold font-mono tabular-nums text-brand-400 mt-0.5">
 									{typeof customMetrics.precision_at_100 === 'number'
 										? customMetrics.precision_at_100.toFixed(4)
 										: '—'}
 								</div>
 							</div>
-
-							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									MCC (mặc định)
-								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-slate-100 mt-1">
-									{typeof customMetrics.mcc === 'number'
-										? customMetrics.mcc.toFixed(4)
-										: '—'}
-								</div>
-							</div>
-
-							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									Precision (mặc định)
-								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-slate-100 mt-1">
+							<div className="p-3 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-xs text-slate-400">Precision (mặc định)</div>
+								<div className="text-sm font-bold font-mono tabular-nums text-slate-100 mt-0.5">
 									{typeof run.precision_score === 'number'
 										? run.precision_score.toFixed(4)
 										: '—'}
 								</div>
 							</div>
-
-							<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
-								<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-									Recall (mặc định)
-								</div>
-								<div className="text-lg font-bold font-mono tabular-nums text-slate-100 mt-1">
+							<div className="p-3 rounded-xl bg-dark-900 border border-dark-800">
+								<div className="text-xs text-slate-400">Recall (mặc định)</div>
+								<div className="text-sm font-bold font-mono tabular-nums text-slate-100 mt-0.5">
 									{typeof run.recall_score === 'number'
 										? run.recall_score.toFixed(4)
 										: '—'}
@@ -438,23 +503,21 @@ export const TrainingRunDetailView: React.FC = () => {
 						</div>
 
 						{/* 2. Interactive Threshold Simulator & 2x2 Confusion Matrix */}
-						<div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-							{/* Left: Threshold Slider & Presets (6 cols) */}
-							<div className="lg:col-span-6 bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-4">
-								<div className="flex items-center justify-between border-b border-dark-800 pb-3">
+						<div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+							<div className="lg:col-span-6 bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-4">
+								<div className="flex items-center justify-between border-b border-dark-800 pb-2.5">
 									<div className="flex items-center gap-2">
 										<Sliders className="w-4 h-4 text-amber-400" />
-										<h2 className="text-xs font-bold uppercase tracking-wider text-slate-100">
-											Mô phỏng ngưỡng quyết định
+										<h2 className="text-sm font-semibold text-slate-100">
+											Mô phỏng ngưỡng phân loại
 										</h2>
 									</div>
-									<span className="px-2.5 py-0.5 rounded-lg font-mono text-xs font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
-										Threshold = {activePoint.threshold.toFixed(4)}
+									<span className="px-2.5 py-0.5 rounded-md font-mono tabular-nums text-xs font-bold bg-amber-500/15 text-amber-400">
+										Ngưỡng = {activePoint.threshold.toFixed(4)}
 									</span>
 								</div>
 
-								{/* Slider */}
-								<div className="space-y-2">
+								<div className="space-y-1.5">
 									<input
 										type="range"
 										min="0.01"
@@ -463,114 +526,114 @@ export const TrainingRunDetailView: React.FC = () => {
 										value={selectedThreshold}
 										onChange={(e) => setSelectedThreshold(parseFloat(e.target.value))}
 										aria-label="Thanh chọn ngưỡng quyết định"
-										className="w-full accent-amber-400 cursor-pointer"
+										className="w-full accent-brand-500 cursor-pointer"
 									/>
-									<div className="flex justify-between text-[10px] font-mono text-slate-500">
-										<span>0,01 — độ nhạy tối đa</span>
-										<span>0,50 (mặc định)</span>
-										<span>0,99 — độ chính xác (Precision) tối đa</span>
+									<div className="flex justify-between text-xs font-mono text-slate-400">
+										<span>0.01 — bao phủ cao</span>
+										<span>0.50</span>
+										<span>0.99 — chính xác cao</span>
 									</div>
 								</div>
 
-								{/* Recommended Threshold Preset Pills */}
-								<div className="space-y-1.5">
-									<div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
-										<Star className="w-3 h-3 text-amber-400" />
-										<span>Mức ngưỡng vận hành khuyến nghị:</span>
-									</div>
-									<div className="flex flex-wrap gap-2">
-										{recommendedThresholds.best_f1 && (
-											<button
-												type="button"
-												onClick={() =>
-													setSelectedThreshold(recommendedThresholds.best_f1!.threshold)
-												}
-												className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-dark-950 hover:bg-dark-800 border border-dark-700 text-[11px] font-mono text-slate-200 transition"
-											>
-												<Star className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
-												<span>Best F1 ({recommendedThresholds.best_f1.threshold.toFixed(2)})</span>
-											</button>
-										)}
-										{recommendedThresholds.best_f2 && (
-											<button
-												type="button"
-												onClick={() =>
-													setSelectedThreshold(recommendedThresholds.best_f2!.threshold)
-												}
-												className="px-2.5 py-1 rounded-lg bg-dark-950 hover:bg-dark-800 border border-dark-700 text-[11px] font-mono text-slate-200 transition"
-											>
-												Best F2 ({recommendedThresholds.best_f2.threshold.toFixed(2)})
-											</button>
-										)}
-										{recommendedThresholds.best_mcc && (
-											<button
-												type="button"
-												onClick={() =>
-													setSelectedThreshold(recommendedThresholds.best_mcc!.threshold)
-												}
-												className="px-2.5 py-1 rounded-lg bg-dark-950 hover:bg-dark-800 border border-dark-700 text-[11px] font-mono text-slate-200 transition"
-											>
-												Best MCC ({recommendedThresholds.best_mcc.threshold.toFixed(2)})
-											</button>
-										)}
-									</div>
+								<div className="flex flex-wrap gap-2">
+									{recommendedThresholds.best_f1 && (
+										<button
+											type="button"
+											onClick={() =>
+												setSelectedThreshold(recommendedThresholds.best_f1!.threshold)
+											}
+											className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-mono text-slate-200 transition cursor-pointer"
+										>
+											<Star className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
+											<span>Best F1 ({recommendedThresholds.best_f1.threshold.toFixed(2)})</span>
+										</button>
+									)}
+									{recommendedThresholds.best_f2 && (
+										<button
+											type="button"
+											onClick={() =>
+												setSelectedThreshold(recommendedThresholds.best_f2!.threshold)
+											}
+											className="px-2.5 py-1 rounded-md bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-mono text-slate-200 transition cursor-pointer"
+										>
+											Best F2 ({recommendedThresholds.best_f2.threshold.toFixed(2)})
+										</button>
+									)}
+									{recommendedThresholds.best_mcc && (
+										<button
+											type="button"
+											onClick={() =>
+												setSelectedThreshold(recommendedThresholds.best_mcc!.threshold)
+											}
+											className="px-2.5 py-1 rounded-md bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-mono text-slate-200 transition cursor-pointer"
+										>
+											Best MCC ({recommendedThresholds.best_mcc.threshold.toFixed(2)})
+										</button>
+									)}
+									{fpr1PresetPoint && (
+										<button
+											type="button"
+											onClick={() => setSelectedThreshold(fpr1PresetPoint.threshold)}
+											className="px-2.5 py-1 rounded-md bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-mono text-slate-200 transition cursor-pointer"
+										>
+											FPR ≤ 1% ({fpr1PresetPoint.threshold.toFixed(2)})
+										</button>
+									)}
 								</div>
 
-								{/* Dynamic Metrics at Selected Threshold */}
-								<div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 pt-2">
-									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
-										<div className="text-[10px] text-slate-400">Precision</div>
-										<div className="text-xs font-bold font-mono tabular-nums text-slate-100 mt-0.5">
+								<div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-dark-800">
+									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+										<div className="text-xs text-slate-400">Precision</div>
+										<div className="text-sm font-bold font-mono tabular-nums text-slate-100 mt-0.5">
 											{activePoint.precision.toFixed(4)}
 										</div>
 									</div>
-									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
-										<div className="text-[10px] text-slate-400">Recall</div>
-										<div className="text-xs font-bold font-mono tabular-nums text-emerald-400 mt-0.5">
+									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+										<div className="text-xs text-slate-400">Recall</div>
+										<div className="text-sm font-bold font-mono tabular-nums text-emerald-400 mt-0.5">
 											{activePoint.recall.toFixed(4)}
 										</div>
 									</div>
-									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
-										<div className="text-[10px] text-slate-400">F1-Score</div>
-										<div className="text-xs font-bold font-mono tabular-nums text-brand-400 mt-0.5">
+									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+										<div className="text-xs text-slate-400">F1</div>
+										<div className="text-sm font-bold font-mono tabular-nums text-brand-400 mt-0.5">
 											{activePoint.f1_score.toFixed(4)}
 										</div>
 									</div>
-									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
-										<div className="text-[10px] text-slate-400">F2-Score</div>
-										<div className="text-xs font-bold font-mono tabular-nums text-purple-400 mt-0.5">
+									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+										<div className="text-xs text-slate-400">F2</div>
+										<div className="text-sm font-bold font-mono tabular-nums text-purple-400 mt-0.5">
 											{activePoint.f2_score.toFixed(4)}
 										</div>
 									</div>
-									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
-										<div className="text-[10px] text-slate-400">MCC</div>
-										<div className="text-xs font-bold font-mono tabular-nums text-amber-300 mt-0.5">
+									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+										<div className="text-xs text-slate-400">MCC</div>
+										<div className="text-sm font-bold font-mono tabular-nums text-amber-400 mt-0.5">
 											{typeof activePoint.mcc === 'number' ? activePoint.mcc.toFixed(4) : '—'}
 										</div>
 									</div>
-									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800 text-center">
-										<div className="text-[10px] text-slate-400">FPR</div>
-										<div className="text-xs font-bold font-mono tabular-nums text-rose-400 mt-0.5">
+									<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
+										<div className="text-xs text-slate-400">FPR</div>
+										<div className="text-sm font-bold font-mono tabular-nums text-rose-400 mt-0.5">
 											{(fprAtThreshold * 100).toFixed(2)}%
 										</div>
 									</div>
 								</div>
 							</div>
 
-							{/* Right: Confusion Matrix @ Threshold (6 cols) */}
-							<div className="lg:col-span-6 bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-4">
-								<div className="flex items-center justify-between border-b border-dark-800 pb-3">
-									<h2 className="text-xs font-bold uppercase tracking-wider text-slate-100">
-										Confusion Matrix @ Threshold {activePoint.threshold.toFixed(2)}
+							<div className="lg:col-span-6 bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-4">
+								<div className="flex items-center justify-between border-b border-dark-800 pb-2.5">
+									<h2 className="text-sm font-semibold text-slate-100">
+										Ma trận nhầm lẫn @ Ngưỡng {activePoint.threshold.toFixed(2)}
 									</h2>
-									<div className="flex items-center gap-1 bg-dark-950 p-1 rounded-lg border border-dark-800 text-[10px] font-mono">
+									<div className="inline-flex rounded-md bg-dark-950 p-0.5 border border-dark-700 text-xs">
 										<button
 											type="button"
 											onClick={() => setCmDisplayMode('count')}
-											className={`px-2 py-0.5 rounded ${
+											className={`px-2.5 py-1 rounded transition cursor-pointer ${
 												cmDisplayMode === 'count'
-													? 'bg-brand-500 text-white font-bold'
-													: 'text-slate-400'
+													? 'bg-dark-800 text-slate-100 font-semibold'
+													: 'text-slate-400 hover:text-slate-200'
 											}`}
 										>
 											Số lượng
@@ -578,86 +641,72 @@ export const TrainingRunDetailView: React.FC = () => {
 										<button
 											type="button"
 											onClick={() => setCmDisplayMode('percent')}
-											className={`px-2 py-0.5 rounded ${
+											className={`px-2.5 py-1 rounded transition cursor-pointer ${
 												cmDisplayMode === 'percent'
-													? 'bg-brand-500 text-white font-bold'
-													: 'text-slate-400'
+													? 'bg-dark-800 text-slate-100 font-semibold'
+													: 'text-slate-400 hover:text-slate-200'
 											}`}
 										>
-											Row %
+											Tỷ lệ %
 										</button>
 									</div>
 								</div>
 
 								<div className="grid grid-cols-2 gap-3">
-									{/* TN */}
-									<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 flex flex-col justify-between">
-										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-400">
-											<span>Thực tế hợp lệ → Dự đoán hợp lệ</span>
-											<span className="font-mono font-bold text-slate-300 shrink-0">TN</span>
+									<div className="p-4 rounded-xl bg-dark-950 border border-dark-800">
+										<div className="text-xs text-slate-400 flex items-center justify-between gap-2">
+											<span>Âm tính đúng (TN)</span>
 										</div>
-										<div className="text-xl font-bold font-mono text-slate-100 mt-2">
+										<div className="text-xl font-bold font-mono tabular-nums text-slate-100 mt-1.5">
 											{cmDisplayMode === 'count'
 												? activePoint.tn.toLocaleString()
 												: actualLegitTotal > 0
 												? `${((activePoint.tn / actualLegitTotal) * 100).toFixed(1)}%`
 												: '0.0%'}
 										</div>
-										<div className="text-[10px] text-slate-500 mt-1">
+										<div className="text-xs text-slate-500 mt-1">
 											Giao dịch hợp lệ phân loại đúng
 										</div>
 									</div>
 
-									{/* FP */}
-									<div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col justify-between">
-										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-amber-300">
-											<span>Thực tế hợp lệ → Dự đoán gian lận</span>
-											<span className="font-mono font-bold shrink-0">FP (Cảnh báo sai)</span>
-										</div>
-										<div className="text-xl font-bold font-mono text-amber-400 mt-2">
+									<div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30">
+										<div className="text-xs text-amber-300">Báo động nhầm (FP)</div>
+										<div className="text-xl font-bold font-mono tabular-nums text-amber-400 mt-1.5">
 											{cmDisplayMode === 'count'
 												? activePoint.fp.toLocaleString()
 												: actualLegitTotal > 0
 												? `${((activePoint.fp / actualLegitTotal) * 100).toFixed(1)}%`
 												: '0.0%'}
 										</div>
-										<div className="text-[10px] text-amber-300/80 mt-1">
-											Báo động giả (Cần rà soát thủ công)
+										<div className="text-xs text-amber-300/80 mt-1">
+											Hợp lệ bị đánh dấu xem xét
 										</div>
 									</div>
 
-									{/* FN */}
-									<div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-col justify-between">
-										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-rose-300">
-											<span>Thực tế gian lận → Dự đoán hợp lệ</span>
-											<span className="font-mono font-bold shrink-0">FN (Bỏ sót gian lận)</span>
-										</div>
-										<div className="text-xl font-bold font-mono text-rose-400 mt-2">
+									<div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30">
+										<div className="text-xs text-rose-300">Bỏ sót gian lận (FN)</div>
+										<div className="text-xl font-bold font-mono tabular-nums text-rose-400 mt-1.5">
 											{cmDisplayMode === 'count'
 												? activePoint.fn.toLocaleString()
 												: actualFraudTotal > 0
 												? `${((activePoint.fn / actualFraudTotal) * 100).toFixed(1)}%`
 												: '0.0%'}
 										</div>
-										<div className="text-[10px] text-rose-300/80 mt-1">
-											Bỏ sót gian lận (Rủi ro thất thoát)
+										<div className="text-xs text-rose-300/80 mt-1">
+											Gian lận chưa bị phát hiện
 										</div>
 									</div>
 
-									{/* TP */}
-									<div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col justify-between">
-										<div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-emerald-300">
-											<span>Thực tế gian lận → Dự đoán gian lận</span>
-											<span className="font-mono font-bold shrink-0">TP (Bắt được gian lận)</span>
-										</div>
-										<div className="text-xl font-bold font-mono text-emerald-400 mt-2">
+									<div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+										<div className="text-xs text-emerald-300">Phát hiện đúng (TP)</div>
+										<div className="text-xl font-bold font-mono tabular-nums text-emerald-400 mt-1.5">
 											{cmDisplayMode === 'count'
 												? activePoint.tp.toLocaleString()
 												: actualFraudTotal > 0
 												? `${((activePoint.tp / actualFraudTotal) * 100).toFixed(1)}%`
 												: '0.0%'}
 										</div>
-										<div className="text-[10px] text-emerald-300/80 mt-1">
+										<div className="text-xs text-emerald-300/80 mt-1">
 											Bắt đúng giao dịch gian lận
 										</div>
 									</div>
@@ -665,110 +714,67 @@ export const TrainingRunDetailView: React.FC = () => {
 							</div>
 						</div>
 
-						{/* 3. Visual Curves: ROC Curve, PR Curve, Score Distribution */}
-						<div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-							{/* ROC Curve */}
-							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
-								<div className="flex items-center justify-between">
-									<span className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+						{/* 3. Interactive Curves with Live Operating Point Marker */}
+						<div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-2 min-w-0">
+								<div className="flex items-center justify-between gap-2">
+									<span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
 										<Activity className="w-4 h-4 text-brand-400" />
-										Đường cong ROC
+										<span>Đường cong ROC</span>
 									</span>
-									<span className="text-xs font-mono text-brand-400 font-bold">
+									<span className="text-xs font-mono tabular-nums text-brand-400 font-bold">
 										AUC = {typeof customMetrics.roc_auc === 'number' ? customMetrics.roc_auc.toFixed(4) : '—'}
 									</span>
 								</div>
-								{rocCurve && rocCurve.fpr?.length ? (
-									<svg viewBox="0 0 290 220" className="w-full h-48 bg-dark-950 rounded-lg border border-dark-800">
-										{/* Axes */}
-										<line x1="30" y1="15" x2="30" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
-										<line x1="30" y1="195" x2="270" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
-										{/* Diagonal Baseline */}
-										<line
-											x1="30"
-											y1="195"
-											x2="270"
-											y2="15"
-											stroke={chartTokens.axisStroke}
-											strokeDasharray="4 4"
-											strokeWidth="1"
-										/>
-										{/* ROC Polyline */}
-										<polyline
-											fill="none"
-											stroke={chartTokens.primary}
-											strokeWidth="2.2"
-											points={renderPolylinePoints(rocCurve.fpr, rocCurve.tpr)}
-										/>
-										<text x="150" y="213" textAnchor="middle" fill={chartTokens.axisLabel} fontSize="9">
-											Tỷ lệ dương tính giả (FPR)
-										</text>
-										<text
-											x="12"
-											y="105"
-											textAnchor="middle"
-											fill={chartTokens.axisLabel}
-											fontSize="9"
-											transform="rotate(-90 12 105)"
-										>
-											Tỷ lệ dương tính thật (TPR)
-										</text>
-									</svg>
-								) : (
-									<div className="h-48 flex items-center justify-center bg-dark-950 rounded-lg border border-dark-800 text-xs text-slate-500">
-										Không có dữ liệu đường cong ROC
-									</div>
-								)}
+								<InteractiveLineChart
+									series={rocSeries}
+									xLabel="Tỷ lệ dương tính giả (FPR)"
+									yLabel="Tỷ lệ dương tính thật (TPR)"
+									xShortLabel="FPR"
+									width={400}
+									height={250}
+									diagRef
+									marker={
+										rocSeries.length > 0
+											? { x: fprAtThreshold, y: activePoint.recall, color: chartTokens.primary, label: markerLabel }
+											: null
+									}
+									emptyText="Không có dữ liệu đường cong ROC"
+								/>
 							</div>
 
-							{/* Precision-Recall Curve */}
-							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
-								<div className="flex items-center justify-between">
-									<span className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-2 min-w-0">
+								<div className="flex items-center justify-between gap-2">
+									<span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
 										<Activity className="w-4 h-4 text-emerald-400" />
-										Đường cong độ chính xác (Precision) – độ nhạy
+										<span>Đường cong PR (Giao dịch)</span>
 									</span>
-									<span className="text-xs font-mono text-emerald-400 font-bold">
+									<span className="text-xs font-mono tabular-nums text-emerald-400 font-bold">
 										PR-AUC = {typeof customMetrics.pr_auc === 'number' ? customMetrics.pr_auc.toFixed(4) : '—'}
 									</span>
 								</div>
-								{prCurve && prCurve.recall?.length ? (
-									<svg viewBox="0 0 290 220" className="w-full h-48 bg-dark-950 rounded-lg border border-dark-800">
-										<line x1="30" y1="15" x2="30" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
-										<line x1="30" y1="195" x2="270" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
-										<polyline
-											fill="none"
-											stroke={chartTokens.success}
-											strokeWidth="2.2"
-											points={renderPolylinePoints(prCurve.recall, prCurve.precision)}
-										/>
-										<text x="150" y="213" textAnchor="middle" fill={chartTokens.axisLabel} fontSize="9">
-											Recall
-										</text>
-										<text
-											x="12"
-											y="105"
-											textAnchor="middle"
-											fill={chartTokens.axisLabel}
-											fontSize="9"
-											transform="rotate(-90 12 105)"
-										>
-											Precision
-										</text>
-									</svg>
-								) : (
-									<div className="h-48 flex items-center justify-center bg-dark-950 rounded-lg border border-dark-800 text-xs text-slate-500">
-										Không có dữ liệu PR Curve
-									</div>
-								)}
+								<InteractiveLineChart
+									series={prSeries}
+									xLabel="Recall"
+									yLabel="Precision"
+									xShortLabel="Recall"
+									width={400}
+									height={250}
+									hRef={prevalenceBaseline}
+									marker={
+										prSeries.length > 0
+											? { x: activePoint.recall, y: activePoint.precision, color: chartTokens.success, label: markerLabel }
+											: null
+									}
+									emptyText="Không có dữ liệu đường cong PR"
+								/>
 							</div>
 
-							{/* Card-Level Precision-Recall Curve */}
-							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
-								<div className="flex items-center justify-between">
-									<span className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-2 min-w-0">
+								<div className="flex items-center justify-between gap-2">
+									<span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
 										<BarChart3 className="w-4 h-4 text-amber-400" />
-										Đường cong PR theo Thẻ
+										<span>Đường cong PR theo Thẻ</span>
 									</span>
 									<span className="text-xs font-mono tabular-nums text-amber-400 font-bold">
 										AUC-PR ={' '}
@@ -777,46 +783,31 @@ export const TrainingRunDetailView: React.FC = () => {
 											: '—'}
 									</span>
 								</div>
-								{prCurveCard && prCurveCard.recall?.length ? (
-									<svg viewBox="0 0 290 220" className="w-full h-48 bg-dark-950 rounded-lg border border-dark-800">
-										<line x1="30" y1="15" x2="30" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
-										<line x1="30" y1="195" x2="270" y2="195" stroke={chartTokens.gridStroke} strokeWidth="1" />
-										<polyline
-											fill="none"
-											stroke={chartTokens.warning}
-											strokeWidth="2.2"
-											points={renderPolylinePoints(prCurveCard.recall, prCurveCard.precision)}
-										/>
-										<text x="150" y="213" textAnchor="middle" fill={chartTokens.axisLabel} fontSize="9">
-											Card Recall
-										</text>
-										<text
-											x="12"
-											y="105"
-											textAnchor="middle"
-											fill={chartTokens.axisLabel}
-											fontSize="9"
-											transform="rotate(-90 12 105)"
-										>
-											Card Precision
-										</text>
-									</svg>
-								) : (
-									<div className="h-48 flex items-center justify-center bg-dark-950 rounded-lg border border-dark-800 text-xs text-slate-500">
-										Không có dữ liệu đường cong PR theo thẻ
-									</div>
-								)}
+								<InteractiveLineChart
+									series={prCardSeries}
+									xLabel="Recall thẻ"
+									yLabel="Precision thẻ"
+									xShortLabel="Recall thẻ"
+									width={400}
+									height={250}
+									marker={
+										prCardSeries.length > 0 && cardMarkerY !== null
+											? { x: activePoint.recall, y: cardMarkerY, color: chartTokens.warning, label: markerLabel }
+											: null
+									}
+									emptyText="Không có dữ liệu đường cong PR theo thẻ"
+								/>
 							</div>
 						</div>
 
-						{/* 3.5. Ranking Metrics (Precision@k & Card-Precision@k) */}
-						<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-4">
-							<div className="flex flex-wrap items-center justify-between gap-2 border-b border-dark-800 pb-3">
-								<span className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+						{/* 4. Top-K Ranking Metrics */}
+						<div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden">
+							<div className="px-4 py-3 border-b border-dark-800 flex flex-wrap items-center justify-between gap-2">
+								<span className="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
 									<BarChart3 className="w-4 h-4 text-brand-400" />
-									Chỉ số xếp hạng Top-k (Precision@k &amp; Card-Precision@k)
+									Hiệu năng Top-K cảnh báo
 								</span>
-								<div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-400">
+								<div className="flex flex-wrap items-center gap-3 text-xs font-mono text-slate-400">
 									<span>
 										Cột thẻ:{' '}
 										<strong className="text-slate-200">
@@ -826,17 +817,13 @@ export const TrainingRunDetailView: React.FC = () => {
 									<span>
 										Số thẻ:{' '}
 										<strong className="text-slate-200 tabular-nums">
-											{typeof cardCount === 'number'
-												? cardCount.toLocaleString()
-												: '—'}
+											{typeof cardCount === 'number' ? cardCount.toLocaleString() : '—'}
 										</strong>
 									</span>
 									<span>
 										Số ngày:{' '}
 										<strong className="text-slate-200 tabular-nums">
-											{typeof dayCount === 'number'
-												? dayCount
-												: '—'}
+											{typeof dayCount === 'number' ? dayCount : '—'}
 										</strong>
 									</span>
 								</div>
@@ -845,37 +832,37 @@ export const TrainingRunDetailView: React.FC = () => {
 								<table className="w-full text-left border-collapse text-xs">
 									<caption className="sr-only">Chỉ số Precision và Card Precision theo Top-k</caption>
 									<thead>
-										<tr className="border-b border-dark-800 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-											<th scope="col" className="py-2 px-3">Top-k</th>
-											<th scope="col" className="py-2 px-3 text-right">P@k (Tổng thể)</th>
-											<th scope="col" className="py-2 px-3 text-right">P@k (TB/ngày)</th>
-											<th scope="col" className="py-2 px-3 text-right">CP@k (Tổng thể)</th>
-											<th scope="col" className="py-2 px-3 text-right">CP@k (TB/ngày)</th>
+										<tr className="border-b border-dark-800 text-xs font-semibold text-slate-400 bg-dark-850">
+											<th scope="col" className="py-2.5 px-4">Mức cảnh báo</th>
+											<th scope="col" className="py-2.5 px-4 text-right">P@k (Tổng thể)</th>
+											<th scope="col" className="py-2.5 px-4 text-right">P@k (TB/ngày)</th>
+											<th scope="col" className="py-2.5 px-4 text-right">CP@k (Tổng thể)</th>
+											<th scope="col" className="py-2.5 px-4 text-right">CP@k (TB/ngày)</th>
 										</tr>
 									</thead>
-									<tbody className="divide-y divide-dark-800/70 font-mono tabular-nums">
+									<tbody className="divide-y divide-dark-800 font-mono tabular-nums">
 										{kBuckets.map((k) => {
 											const pEntry = precisionAtK[k];
 											const cpEntry = cardPrecisionAtK[k];
 											return (
-												<tr key={k} className="hover:bg-dark-850/40">
-													<td className="py-2 px-3 font-bold text-slate-200">Top {k}</td>
-													<td className="py-2 px-3 text-right text-brand-300">
+												<tr key={k} className="hover:bg-dark-800/40">
+													<td className="py-2.5 px-4 font-sans font-medium text-slate-200">Top {k}</td>
+													<td className="py-2.5 px-4 text-right text-brand-400">
 														{typeof pEntry?.overall === 'number'
 															? pEntry.overall.toFixed(4)
 															: '—'}
 													</td>
-													<td className="py-2 px-3 text-right text-slate-300">
+													<td className="py-2.5 px-4 text-right text-slate-300">
 														{typeof pEntry?.daily_avg === 'number'
 															? pEntry.daily_avg.toFixed(4)
 															: '—'}
 													</td>
-													<td className="py-2 px-3 text-right text-emerald-300">
+													<td className="py-2.5 px-4 text-right text-emerald-400">
 														{typeof cpEntry?.overall === 'number'
 															? cpEntry.overall.toFixed(4)
 															: '—'}
 													</td>
-													<td className="py-2 px-3 text-right text-slate-300">
+													<td className="py-2.5 px-4 text-right text-slate-300">
 														{typeof cpEntry?.daily_avg === 'number'
 															? cpEntry.daily_avg.toFixed(4)
 															: '—'}
@@ -888,62 +875,61 @@ export const TrainingRunDetailView: React.FC = () => {
 							</div>
 						</div>
 
-						{/* 4. Configuration & Lineage Metadata */}
-						<div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
-								<div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200 border-b border-dark-800 pb-2.5">
+						{/* 5. Configuration & Metadata */}
+						<div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-3">
+								<div className="flex items-center gap-2 text-sm font-semibold text-slate-100 border-b border-dark-800 pb-2">
 									<ShieldCheck className="w-4 h-4 text-emerald-400" />
-									<span>Phiên bản mô hình & toàn vẹn artifact</span>
+									<span>Phiên bản mô hình &amp; toàn vẹn tệp</span>
 								</div>
 								<div className="space-y-2 text-xs">
-									<div className="flex justify-between">
-										<span className="text-slate-400">Version ID:</span>
-										<span className="font-mono text-slate-200">{version?.version_id || '—'}</span>
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Mã phiên bản</span>
+										<span className="font-mono text-slate-200 truncate">{version?.version_id || '—'}</span>
 									</div>
-									<div className="flex justify-between">
-										<span className="text-slate-400">Artifact URI:</span>
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Đường dẫn tệp</span>
 										<span className="font-mono text-slate-200 truncate max-w-xs" title={version?.artifact_uri}>
 											{version?.artifact_uri || '—'}
 										</span>
 									</div>
-									<div className="flex justify-between">
-										<span className="text-slate-400">SHA-256 Checksum:</span>
-										<span className="font-mono text-emerald-400 text-[11px]">
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Mã kiểm tra SHA-256</span>
+										<span className="font-mono text-emerald-400">
 											{version?.checksum_sha256
 												? `${version.checksum_sha256.slice(0, 16)}...${version.checksum_sha256.slice(-8)}`
 												: '—'}
 										</span>
 									</div>
-									<div className="flex justify-between">
-										<span className="text-slate-400">Saved Decision Threshold:</span>
-										<span className="font-mono font-bold text-amber-400">
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Ngưỡng quyết định đã lưu</span>
+										<span className="font-mono font-bold tabular-nums text-amber-400">
 											{version ? Number(version.decision_threshold).toFixed(4) : '—'}
 										</span>
 									</div>
 								</div>
 							</div>
 
-							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
-								<div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200 border-b border-dark-800 pb-2.5">
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-3">
+								<div className="flex items-center gap-2 text-sm font-semibold text-slate-100 border-b border-dark-800 pb-2">
 									<FileCode2 className="w-4 h-4 text-brand-400" />
 									<span>Cấu hình siêu tham số</span>
 								</div>
-								<pre className="p-3 rounded-xl bg-dark-950 border border-dark-800 text-[11px] font-mono text-slate-200 overflow-x-auto max-h-36">
+								<pre className="p-3 rounded-lg bg-dark-950 border border-dark-800 text-xs font-mono text-slate-200 overflow-x-auto max-h-36">
 									{JSON.stringify(run.hyperparameters || {}, null, 2)}
 								</pre>
 							</div>
 						</div>
 
-						{/* 4.5 Preprocessing & Feature Ablation Summary (ISS-077) */}
 						{(run.preprocessing_config || (run.selected_features && run.selected_features.length > 0)) && (
-							<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-3">
-								<div className="flex items-center justify-between gap-2 border-b border-dark-800 pb-2.5">
-									<div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-4 space-y-3">
+								<div className="flex items-center justify-between gap-2 border-b border-dark-800 pb-2">
+									<div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
 										<FileCode2 className="w-4 h-4 text-brand-400" />
-										<span>Tiền xử lý &amp; Đặc trưng (ISS-077)</span>
+										<span>Tiền xử lý &amp; Đặc trưng</span>
 									</div>
 									{run.selected_features && (
-										<span className="text-[11px] font-mono text-slate-400">
+										<span className="text-xs font-mono text-slate-400">
 											{run.selected_features.length} đặc trưng đã chọn
 										</span>
 									)}
@@ -951,25 +937,25 @@ export const TrainingRunDetailView: React.FC = () => {
 								{run.preprocessing_config && (
 									<div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
 										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Scaler</div>
+											<div className="text-xs text-slate-400">Chuẩn hóa số</div>
 											<div className="font-mono font-semibold text-slate-100 mt-0.5">
 												{run.preprocessing_config.scaler || 'standard'}
 											</div>
 										</div>
 										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Encoder</div>
+											<div className="text-xs text-slate-400">Mã hóa phân loại</div>
 											<div className="font-mono font-semibold text-slate-100 mt-0.5">
 												{run.preprocessing_config.categorical_encoder || 'one_hot'}
 											</div>
 										</div>
 										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Giảm chiều</div>
+											<div className="text-xs text-slate-400">Giảm chiều</div>
 											<div className="font-mono font-semibold text-slate-100 mt-0.5">
 												{run.preprocessing_config.dim_reduction?.method || 'none'}
 											</div>
 										</div>
 										<div className="p-2.5 rounded-lg bg-dark-950 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Resampling</div>
+											<div className="text-xs text-slate-400">Cân bằng lớp</div>
 											<div className="font-mono font-semibold text-slate-100 mt-0.5">
 												{run.preprocessing_config.resampling?.method || 'none'}
 											</div>
@@ -977,27 +963,44 @@ export const TrainingRunDetailView: React.FC = () => {
 									</div>
 								)}
 								{run.selected_features && run.selected_features.length > 0 && (
-									<div className="flex flex-wrap gap-1.5 pt-1">
-										{run.selected_features.map((feat) => (
-											<span
-												key={feat}
-												className="px-2 py-0.5 rounded bg-dark-950 border border-dark-800 text-[11px] font-mono text-slate-200"
-											>
-												{feat}
-											</span>
-										))}
-									</div>
+									run.selected_features.length > 12 ? (
+										<details className="group rounded-lg border border-dark-800 bg-dark-950 px-3 py-2 text-xs">
+											<summary className="list-none cursor-pointer flex items-center justify-between text-slate-200 font-medium">
+												<span>Xem {run.selected_features.length} đặc trưng đã chọn</span>
+												<ChevronRight className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-90" />
+											</summary>
+											<div className="flex flex-wrap gap-1.5 pt-2 mt-2 border-t border-dark-800 max-h-40 overflow-y-auto">
+												{run.selected_features.map((feat) => (
+													<span
+														key={feat}
+														className="px-2 py-0.5 rounded bg-dark-900 border border-dark-700 text-xs font-mono text-slate-200"
+													>
+														{feat}
+													</span>
+												))}
+											</div>
+										</details>
+									) : (
+										<div className="flex flex-wrap gap-1.5 pt-1">
+											{run.selected_features.map((feat) => (
+												<span
+													key={feat}
+													className="px-2 py-0.5 rounded bg-dark-950 border border-dark-800 text-xs font-mono text-slate-200"
+												>
+													{feat}
+												</span>
+											))}
+										</div>
+									)
 								)}
 							</div>
 						)}
 
-						{/* 5. Data & Model Lineage Visualization (ISS-008) */}
 						<ModelLineagePanel runId={run.run_id} projectId={run.project_id || currentProject?.project_id} />
 					</>
 				)}
 			</div>
 
-			{/* Activate Model Modal (SUC-10) */}
 			<ActivateModelModal
 				isOpen={isActivateModalOpen}
 				version={version}
@@ -1010,7 +1013,7 @@ export const TrainingRunDetailView: React.FC = () => {
 			/>
 
 			{isCompareModalOpen && (
-				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+				<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
 					<div className="w-full max-w-lg rounded-xl bg-dark-900 border border-dark-700 p-5 space-y-4 shadow-xl">
 						<div className="flex items-center justify-between border-b border-dark-800 pb-3">
 							<div className="flex items-center gap-2 text-sm font-bold text-slate-100">
@@ -1020,7 +1023,7 @@ export const TrainingRunDetailView: React.FC = () => {
 							<button
 								type="button"
 								onClick={() => setIsCompareModalOpen(false)}
-								className="text-slate-400 hover:text-slate-200"
+								className="text-slate-400 hover:text-slate-200 cursor-pointer"
 								aria-label="Đóng hộp thoại so sánh"
 							>
 								<X className="w-4 h-4" />
@@ -1059,7 +1062,7 @@ export const TrainingRunDetailView: React.FC = () => {
 													{peer.run_name}
 												</span>
 											</div>
-											<span className="font-mono text-[11px] text-slate-400 shrink-0">
+											<span className="font-mono tabular-nums text-xs text-slate-400 shrink-0">
 												{typeof peer.custom_metrics?.pr_auc === 'number'
 													? `PR-AUC ${peer.custom_metrics.pr_auc.toFixed(4)}`
 													: '—'}
@@ -1074,7 +1077,7 @@ export const TrainingRunDetailView: React.FC = () => {
 							<button
 								type="button"
 								onClick={() => setIsCompareModalOpen(false)}
-								className="px-3 py-1.5 rounded-lg bg-dark-800 hover:bg-dark-700 text-xs text-slate-300"
+								className="px-3 py-1.5 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs text-slate-200 cursor-pointer"
 							>
 								Hủy
 							</button>
@@ -1086,7 +1089,7 @@ export const TrainingRunDetailView: React.FC = () => {
 									setIsCompareModalOpen(false);
 									navigate(`/models/compare?runs=${allIds.join(',')}`);
 								}}
-								className="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-semibold"
+								className="px-4 py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
 							>
 								Mở màn hình so sánh ({selectedPeerRunIds.length + 1})
 							</button>

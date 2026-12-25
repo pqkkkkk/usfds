@@ -586,10 +586,10 @@ export const ProjectSettingsView: React.FC = () => {
 						<div>
 							<h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
 								<Sliders className="w-4 h-4 text-brand-400" />
-								<span>Chính sách Quyết định Mặc định (Detection Decision Engine)</span>
+								<span>Chính sách Quyết định Mặc định</span>
 							</h3>
 							<p className="text-xs text-slate-400 mt-0.5">
-								Tự động áp dụng cho Auto-Detect (Pull/Push Ingestion) và làm mẫu khởi tạo cho Detection Job Wizard.
+								Tự động áp dụng cho các phiên quét tự động và làm cấu hình khởi tạo khi tạo phiên phát hiện mới.
 							</p>
 						</div>
 						{canUpdateProject && !isArchived && (

@@ -273,7 +273,7 @@ export function DetectionResultExplorerView() {
 							{job?.total_records?.toLocaleString() ?? '—'}
 						</div>
 						<div className="text-[10px] text-slate-500 font-mono mt-0.5">
-							Runtime: {job?.execution_time_seconds != null ? `${job.execution_time_seconds.toFixed(2)}s` : '—'}
+							Thời gian chạy: {job?.execution_time_seconds != null ? `${job.execution_time_seconds.toFixed(2)}s` : '—'}
 						</div>
 					</div>
 

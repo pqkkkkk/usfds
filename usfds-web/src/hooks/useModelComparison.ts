@@ -31,7 +31,7 @@ export function useModelComparison(projectId?: string) {
 	const [baselineRunId, setBaselineRunId] = useState<string>('');
 	const [thresholdMode, setThresholdMode] = useState<ThresholdComparisonMode>('optimal');
 	const [sharedThreshold, setSharedThreshold] = useState<number>(0.5);
-	const [onlyDiff, setOnlyDiff] = useState<boolean>(false);
+	const [onlyDiff, setOnlyDiff] = useState<boolean>(true);
 	const [isLoading, setIsLoading] = useState<boolean>(false);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 	const compareRequestIdRef = useRef<number>(0);

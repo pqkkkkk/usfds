@@ -4,25 +4,45 @@ import type {
 	ThresholdGridPoint,
 } from '@/types/model';
 
-export type ThresholdComparisonMode = 'optimal' | 'shared';
+export type ThresholdComparisonMode =
+	| 'optimal'
+	| 'best_f1'
+	| 'best_f2'
+	| 'best_mcc'
+	| 'fpr_1'
+	| 'fpr_5'
+	| 'shared';
 
 export interface ResolvedComparisonMetrics {
 	threshold: number;
 	pr_auc: number | null;
 	roc_auc: number | null;
+	auc_pr_card: number | null;
 	pr_auc_at_0_2: number | null;
+	precision: number | null;
+	recall: number | null;
 	f1_score: number | null;
 	f2_score: number | null;
+	mcc: number | null;
 	best_mcc: number | null;
+	fpr: number | null;
+	recall_at_fpr_1: number | null;
+	recall_at_fpr_5: number | null;
 	precision_at_100: number | null;
 	cp_at_100: number | null;
 	duration_seconds: number | null;
+	tp: number | null;
+	fp: number | null;
+	fn: number | null;
+	tn: number | null;
 }
 
 export interface ConfigDiffRow {
 	key: string;
+	label: string;
 	group: 'dataset' | 'features' | 'preprocessing' | 'hyperparameters';
 	values: Record<string, string>;
+	featureDetails?: Record<string, string[]>;
 	differs: boolean;
 }
 
@@ -34,6 +54,88 @@ export interface ComparisonExportOptions {
 
 function asFiniteNumber(val: unknown): number | null {
 	return typeof val === 'number' && Number.isFinite(val) ? val : null;
+}
+
+function computeFpr(fp: number | null, tn: number | null): number | null {
+	if (fp === null || tn === null) {
+		return null;
+	}
+	const denom = fp + tn;
+	return denom > 0 ? fp / denom : null;
+}
+
+export function interpolateRocRecallAtFpr(
+	rocCurve: { fpr?: number[]; tpr?: number[] } | null | undefined,
+	targetFpr: number
+): number | null {
+	const fprs = rocCurve?.fpr;
+	const tprs = rocCurve?.tpr;
+	if (!Array.isArray(fprs) || !Array.isArray(tprs) || fprs.length < 2 || fprs.length !== tprs.length) {
+		return null;
+	}
+	const pairs = fprs
+		.map((fpr, idx) => ({ fpr: Number(fpr), tpr: Number(tprs[idx]) }))
+		.filter((p) => Number.isFinite(p.fpr) && Number.isFinite(p.tpr))
+		.sort((a, b) => a.fpr - b.fpr || a.tpr - b.tpr);
+	if (pairs.length < 2) {
+		return null;
+	}
+	if (targetFpr <= pairs[0].fpr) {
+		return pairs[0].tpr;
+	}
+	const last = pairs[pairs.length - 1];
+	if (targetFpr >= last.fpr) {
+		return last.tpr;
+	}
+	for (let i = 1; i < pairs.length; i++) {
+		if (pairs[i].fpr >= targetFpr) {
+			const left = pairs[i - 1];
+			const right = pairs[i];
+			const span = right.fpr - left.fpr;
+			const ratio = span > 0 ? (targetFpr - left.fpr) / span : 0;
+			return left.tpr + (right.tpr - left.tpr) * ratio;
+		}
+	}
+	return last.tpr;
+}
+
+export function findGridPointAtMaxFpr(
+	grid: ThresholdGridPoint[] | undefined,
+	maxFpr: number
+): ThresholdGridPoint | null {
+	if (!Array.isArray(grid) || grid.length === 0) {
+		return null;
+	}
+	const candidates = grid.filter((pt) => {
+		const fpr = computeFpr(asFiniteNumber(pt.fp), asFiniteNumber(pt.tn));
+		return fpr !== null && fpr <= maxFpr + 1e-9;
+	});
+	if (candidates.length === 0) {
+		return null;
+	}
+	return candidates.reduce((best, pt) => {
+		if (pt.recall > best.recall + 1e-9) {
+			return pt;
+		}
+		if (Math.abs(pt.recall - best.recall) <= 1e-9 && pt.f1_score > best.f1_score) {
+			return pt;
+		}
+		return best;
+	}, candidates[0]);
+}
+
+function findMaxPointByField(
+	grid: ThresholdGridPoint[] | undefined,
+	field: 'f1_score' | 'f2_score' | 'mcc'
+): ThresholdGridPoint | null {
+	if (!Array.isArray(grid) || grid.length === 0) {
+		return null;
+	}
+	const valid = grid.filter((pt) => typeof pt[field] === 'number' && Number.isFinite(pt[field]));
+	if (valid.length === 0) {
+		return null;
+	}
+	return valid.reduce((best, pt) => ((pt[field] ?? -Infinity) > (best[field] ?? -Infinity) ? pt : best), valid[0]);
 }
 
 function interpolateGridMetrics(
@@ -89,33 +191,84 @@ function interpolateGridMetrics(
 	return sorted[0];
 }
 
+function buildMetricsFromGridPoint(
+	point: ThresholdGridPoint | null,
+	threshold: number,
+	base: {
+		pr_auc: number | null;
+		roc_auc: number | null;
+		auc_pr_card: number | null;
+		pr_auc_at_0_2: number | null;
+		recall_at_fpr_1: number | null;
+		recall_at_fpr_5: number | null;
+		precision_at_100: number | null;
+		cp_at_100: number | null;
+		duration_seconds: number | null;
+	}
+): ResolvedComparisonMetrics {
+	const tp = point ? asFiniteNumber(point.tp) : null;
+	const fp = point ? asFiniteNumber(point.fp) : null;
+	const fn = point ? asFiniteNumber(point.fn) : null;
+	const tn = point ? asFiniteNumber(point.tn) : null;
+	const mccVal = point ? asFiniteNumber(point.mcc) : null;
+	return {
+		threshold,
+		...base,
+		precision: point ? asFiniteNumber(point.precision) : null,
+		recall: point ? asFiniteNumber(point.recall) : null,
+		f1_score: point ? asFiniteNumber(point.f1_score) : null,
+		f2_score: point ? asFiniteNumber(point.f2_score) : null,
+		mcc: mccVal,
+		best_mcc: mccVal,
+		fpr: computeFpr(fp, tn),
+		tp,
+		fp,
+		fn,
+		tn,
+	};
+}
+
 export function resolveRunMetricsAtThreshold(
 	run: ComparableTrainingRunItem,
 	mode: ThresholdComparisonMode,
 	sharedThreshold: number
 ): ResolvedComparisonMetrics {
 	const cm = run.custom_metrics ?? {};
-	const prAuc = asFiniteNumber(cm.pr_auc);
-	const rocAuc = asFiniteNumber(cm.roc_auc);
-	const prAucAt02 = asFiniteNumber(cm.pr_auc_at_0_2 ?? cm.precision_at_0_2_recall);
-	const pAt100 = asFiniteNumber(cm.precision_at_100);
-	const cpAt100 = asFiniteNumber(cm.cp_at_100);
-	const duration = asFiniteNumber(run.duration_seconds);
+	const base = {
+		pr_auc: asFiniteNumber(cm.pr_auc),
+		roc_auc: asFiniteNumber(cm.roc_auc),
+		auc_pr_card: asFiniteNumber(cm.auc_pr_card),
+		pr_auc_at_0_2: asFiniteNumber(cm.pr_auc_at_0_2 ?? cm.precision_at_0_2_recall),
+		recall_at_fpr_1: interpolateRocRecallAtFpr(cm.roc_curve, 0.01),
+		recall_at_fpr_5: interpolateRocRecallAtFpr(cm.roc_curve, 0.05),
+		precision_at_100: asFiniteNumber(cm.precision_at_100),
+		cp_at_100: asFiniteNumber(cm.cp_at_100),
+		duration_seconds: asFiniteNumber(run.duration_seconds),
+	};
+	const grid = cm.threshold_tuning_grid ?? [];
 
 	if (mode === 'shared') {
-		const point = interpolateGridMetrics(cm.threshold_tuning_grid ?? [], sharedThreshold);
-		return {
-			threshold: sharedThreshold,
-			pr_auc: prAuc,
-			roc_auc: rocAuc,
-			pr_auc_at_0_2: prAucAt02,
-			f1_score: point ? asFiniteNumber(point.f1_score) : null,
-			f2_score: point ? asFiniteNumber(point.f2_score) : null,
-			best_mcc: point ? asFiniteNumber(point.mcc) : null,
-			precision_at_100: pAt100,
-			cp_at_100: cpAt100,
-			duration_seconds: duration,
-		};
+		const point = interpolateGridMetrics(grid, sharedThreshold);
+		return buildMetricsFromGridPoint(point, sharedThreshold, base);
+	}
+
+	if (mode === 'fpr_1' || mode === 'fpr_5') {
+		const point = findGridPointAtMaxFpr(grid, mode === 'fpr_1' ? 0.01 : 0.05);
+		return buildMetricsFromGridPoint(point, point?.threshold ?? sharedThreshold, base);
+	}
+
+	if (mode === 'best_f2') {
+		const point = cm.recommended_thresholds?.best_f2 ?? findMaxPointByField(grid, 'f2_score');
+		if (point) {
+			return buildMetricsFromGridPoint(point, point.threshold, base);
+		}
+	}
+
+	if (mode === 'best_mcc') {
+		const point = cm.recommended_thresholds?.best_mcc ?? findMaxPointByField(grid, 'mcc');
+		if (point) {
+			return buildMetricsFromGridPoint(point, point.threshold, base);
+		}
 	}
 
 	const bestF1 = cm.recommended_thresholds?.best_f1;
@@ -124,18 +277,22 @@ export function resolveRunMetricsAtThreshold(
 		asFiniteNumber(bestF1?.threshold) ??
 		asFiniteNumber(run.default_threshold) ??
 		0.5;
-	const optimalGridPoint = interpolateGridMetrics(
-		cm.threshold_tuning_grid ?? [],
-		optimalThreshold
-	);
+	const optimalGridPoint = interpolateGridMetrics(grid, optimalThreshold);
 	const exactBestF1Matches =
 		bestF1 !== undefined && Math.abs(bestF1.threshold - optimalThreshold) < 1e-6;
+	const activePoint = exactBestF1Matches ? bestF1 : optimalGridPoint;
+	const conf = cm.confusion_matrix;
+	const tp = asFiniteNumber(activePoint?.tp ?? conf?.tp);
+	const fp = asFiniteNumber(activePoint?.fp ?? conf?.fp);
+	const fn = asFiniteNumber(activePoint?.fn ?? conf?.fn);
+	const tn = asFiniteNumber(activePoint?.tn ?? conf?.tn);
+	const resolvedMcc = asFiniteNumber(activePoint?.mcc ?? cm.mcc);
 
 	return {
 		threshold: optimalThreshold,
-		pr_auc: prAuc,
-		roc_auc: rocAuc,
-		pr_auc_at_0_2: prAucAt02,
+		...base,
+		precision: asFiniteNumber(activePoint?.precision ?? cm.precision),
+		recall: asFiniteNumber(activePoint?.recall ?? cm.recall),
 		f1_score: asFiniteNumber(
 			(exactBestF1Matches ? bestF1?.f1_score : undefined) ??
 				optimalGridPoint?.f1_score ??
@@ -148,11 +305,44 @@ export function resolveRunMetricsAtThreshold(
 				cm.f2_score ??
 				bestF1?.f2_score
 		),
+		mcc: resolvedMcc,
 		best_mcc: asFiniteNumber(cm.best_mcc ?? bestF1?.mcc ?? optimalGridPoint?.mcc ?? cm.mcc),
-		precision_at_100: pAt100,
-		cp_at_100: cpAt100,
-		duration_seconds: duration,
+		fpr: computeFpr(fp, tn),
+		tp,
+		fp,
+		fn,
+		tn,
 	};
+}
+
+const CONFIG_KEY_LABELS: Record<string, string> = {
+	dataset_artifact: 'Tập dữ liệu',
+	selected_features: 'Đặc trưng đã chọn',
+	'preprocessing_config.imputation.numeric_strategy': 'Điền thiếu (Số)',
+	'preprocessing_config.imputation.numeric_fill_value': 'Giá trị điền (Số)',
+	'preprocessing_config.imputation.categorical_strategy': 'Điền thiếu (Phân loại)',
+	'preprocessing_config.imputation.categorical_fill_value': 'Giá trị điền (Phân loại)',
+	'preprocessing_config.outlier_clipping.enabled': 'Cắt ngoại lai',
+	'preprocessing_config.outlier_clipping.lower_percentile': 'Phân vị dưới',
+	'preprocessing_config.outlier_clipping.upper_percentile': 'Phân vị trên',
+	'preprocessing_config.scaler': 'Chuẩn hóa số',
+	'preprocessing_config.categorical_encoder': 'Mã hóa phân loại',
+	'preprocessing_config.max_categories': 'Số nhãn tối đa',
+	'preprocessing_config.dim_reduction.method': 'Giảm chiều',
+	'preprocessing_config.dim_reduction.n_components': 'Số thành phần PCA',
+	'preprocessing_config.dim_reduction.k_features': 'Số đặc trưng giữ lại',
+	'preprocessing_config.resampling.method': 'Cân bằng lớp',
+	'preprocessing_config.resampling.sampling_strategy': 'Tỷ lệ lấy mẫu',
+	'preprocessing_config.resampling.random_state': 'Hạt giống ngẫu nhiên',
+	'preprocessing_config.validation.val_ratio': 'Tỷ lệ kiểm định',
+	'preprocessing_config.validation.early_stopping_patience': 'Dừng sớm (Patience)',
+};
+
+function getFriendlyConfigLabel(key: string): string {
+	if (CONFIG_KEY_LABELS[key]) {
+		return CONFIG_KEY_LABELS[key];
+	}
+	return key.replace(/^hyperparameters\./, '').replace(/^preprocessing_config\./, '');
 }
 
 function flattenConfigObject(
@@ -187,6 +377,7 @@ export function buildConfigDiffRows(
 ): ConfigDiffRow[] {
 	const datasetValues: Record<string, string> = {};
 	const featureValues: Record<string, string> = {};
+	const featureDetails: Record<string, string[]> = {};
 	const prepFlatByRun: Record<string, Record<string, string>> = {};
 	const hpFlatByRun: Record<string, Record<string, string>> = {};
 	const prepKeys = new Set<string>();
@@ -201,10 +392,12 @@ export function buildConfigDiffRows(
 		datasetValues[run.run_id] =
 			run.dataset_artifact_id ? `${dsName} (${artShort})` : '—';
 
-		featureValues[run.run_id] =
-			run.selected_features && run.selected_features.length > 0
-				? `${run.selected_features.length} cột: ${run.selected_features.join(', ')}`
-				: 'Toàn bộ đặc trưng ML';
+		if (run.selected_features && run.selected_features.length > 0) {
+			featureValues[run.run_id] = `${run.selected_features.length} cột`;
+			featureDetails[run.run_id] = run.selected_features;
+		} else {
+			featureValues[run.run_id] = 'Toàn bộ đặc trưng ML';
+		}
 
 		const prepMap: Record<string, string> = {};
 		flattenConfigObject('preprocessing_config', run.preprocessing_config || {}, prepMap);
@@ -225,14 +418,26 @@ export function buildConfigDiffRows(
 	const pushRow = (
 		key: string,
 		group: ConfigDiffRow['group'],
-		values: Record<string, string>
+		values: Record<string, string>,
+		details?: Record<string, string[]>
 	) => {
-		const distinct = new Set(runs.map((r) => values[r.run_id] ?? '—'));
-		rows.push({ key, group, values, differs: distinct.size > 1 });
+		const compareValues =
+			key === 'selected_features' && details
+				? runs.map((r) => (details[r.run_id] ? details[r.run_id].join(',') : values[r.run_id] ?? '—'))
+				: runs.map((r) => values[r.run_id] ?? '—');
+		const distinct = new Set(compareValues);
+		rows.push({
+			key,
+			label: getFriendlyConfigLabel(key),
+			group,
+			values,
+			featureDetails: details,
+			differs: distinct.size > 1,
+		});
 	};
 
 	pushRow('dataset_artifact', 'dataset', datasetValues);
-	pushRow('selected_features', 'features', featureValues);
+	pushRow('selected_features', 'features', featureValues, featureDetails);
 
 	for (const key of Array.from(prepKeys).sort()) {
 		const values: Record<string, string> = {};
@@ -264,10 +469,15 @@ const EXPORT_METRICS: MetricExportColumn[] = [
 	{ key: 'threshold', label: 'Ngưỡng', decimals: 2 },
 	{ key: 'pr_auc', label: 'PR-AUC', decimals: 4, isHigherBetter: true },
 	{ key: 'roc_auc', label: 'ROC-AUC', decimals: 4, isHigherBetter: true },
+	{ key: 'auc_pr_card', label: 'AUC-PR Thẻ', decimals: 4, isHigherBetter: true },
 	{ key: 'pr_auc_at_0_2', label: 'PR-AUC@0.2R', decimals: 4, isHigherBetter: true },
+	{ key: 'precision', label: 'Precision', decimals: 4, isHigherBetter: true },
+	{ key: 'recall', label: 'Recall', decimals: 4, isHigherBetter: true },
 	{ key: 'f1_score', label: 'F1', decimals: 4, isHigherBetter: true },
 	{ key: 'f2_score', label: 'F2', decimals: 4, isHigherBetter: true },
 	{ key: 'best_mcc', label: 'Best MCC', decimals: 4, isHigherBetter: true },
+	{ key: 'fpr', label: 'FPR', decimals: 4 },
+	{ key: 'recall_at_fpr_1', label: 'Recall@FPR1%', decimals: 4, isHigherBetter: true },
 	{ key: 'precision_at_100', label: 'P@100', decimals: 4, isHigherBetter: true },
 	{ key: 'cp_at_100', label: 'CP@100', decimals: 4, isHigherBetter: true },
 	{ key: 'duration_seconds', label: 'Thời lượng (s)', decimals: 0 },

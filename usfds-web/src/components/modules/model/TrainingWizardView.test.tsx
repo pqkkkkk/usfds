@@ -266,14 +266,19 @@ describe('TrainingWizardView compute target selector (ISS-009)', () => {
 
 		// Step 1 -> Step 2
 		const nextToModelBtn = await screen.findByRole('button', {
-			name: /tiếp theo: thuật toán & siêu tham số/i,
+			name: /tiếp theo: thuật toán & cấu hình/i,
 		});
 		await waitFor(() => expect(nextToModelBtn).not.toBeDisabled());
 		fireEvent.click(nextToModelBtn);
 
+		// Verify live summary strip & 3 config tabs exist
+		expect(screen.getByRole('tab', { name: 'Siêu tham số' })).toBeInTheDocument();
+		expect(screen.getByRole('tab', { name: 'Tiền xử lý' })).toBeInTheDocument();
+		expect(screen.getByRole('tab', { name: 'Chọn đặc trưng' })).toBeInTheDocument();
+
 		// Step 2 -> Step 3
 		const nextToReviewBtn = await screen.findByRole('button', {
-			name: /tiếp theo: xem lại & khởi chạy/i,
+			name: /tiếp theo: xem lại & chạy/i,
 		});
 		await waitFor(() => expect(nextToReviewBtn).not.toBeDisabled());
 		fireEvent.click(nextToReviewBtn);
@@ -311,13 +316,13 @@ describe('TrainingWizardView compute target selector (ISS-009)', () => {
 		});
 
 		const nextToModelBtn = await screen.findByRole('button', {
-			name: /tiếp theo: thuật toán & siêu tham số/i,
+			name: /tiếp theo: thuật toán & cấu hình/i,
 		});
 		await waitFor(() => expect(nextToModelBtn).not.toBeDisabled());
 		fireEvent.click(nextToModelBtn);
 
 		const nextToReviewBtn = await screen.findByRole('button', {
-			name: /tiếp theo: xem lại & khởi chạy/i,
+			name: /tiếp theo: xem lại & chạy/i,
 		});
 		await waitFor(() => expect(nextToReviewBtn).not.toBeDisabled());
 		fireEvent.click(nextToReviewBtn);
@@ -400,7 +405,7 @@ describe('TrainingWizardView compute target selector (ISS-009)', () => {
 		});
 
 		const nextBtn1 = await screen.findByRole('button', {
-			name: /tiếp theo: thuật toán & siêu tham số/i,
+			name: /tiếp theo: thuật toán & cấu hình/i,
 		});
 		await waitFor(() => expect(nextBtn1).not.toBeDisabled());
 		fireEvent.click(nextBtn1);
@@ -408,16 +413,18 @@ describe('TrainingWizardView compute target selector (ISS-009)', () => {
 		const gnnCard = await screen.findByRole('button', { name: /Temporal GNN/i });
 		fireEvent.click(gnnCard);
 
+		// Advanced hyperparams collapsed by default, shown on toggle
+		expect(screen.queryByLabelText(/activation/i)).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: /Tham số nâng cao/i }));
+		expect(screen.getByLabelText(/activation/i)).toBeInTheDocument();
+
+		// Switch to Tiền xử lý tab and verify resampling lock
+		fireEvent.click(screen.getByRole('tab', { name: 'Tiền xử lý' }));
 		expect(
 			await screen.findByText(/không hỗ trợ resampling/i)
 		).toBeInTheDocument();
 		const resamplingSelect = screen.getByLabelText(/Cân bằng lớp/i) as HTMLSelectElement;
 		expect(resamplingSelect).toBeDisabled();
-
-		// Advanced hyperparams collapsed by default, shown on toggle
-		expect(screen.queryByLabelText(/activation/i)).not.toBeInTheDocument();
-		fireEvent.click(screen.getByRole('button', { name: /Tham số nâng cao/i }));
-		expect(screen.getByLabelText(/activation/i)).toBeInTheDocument();
 		firstRender.unmount();
 
 		// Part B: ?cloneFromRunId= prefills preprocessing_config, selected_features & hyperparameters and submits them
@@ -426,17 +433,18 @@ describe('TrainingWizardView compute target selector (ISS-009)', () => {
 		});
 
 		const nextBtn2 = await screen.findByRole('button', {
-			name: /tiếp theo: thuật toán & siêu tham số/i,
+			name: /tiếp theo: thuật toán & cấu hình/i,
 		});
 		await waitFor(() => expect(nextBtn2).not.toBeDisabled());
 		fireEvent.click(nextBtn2);
 
+		fireEvent.click(screen.getByRole('tab', { name: 'Tiền xử lý' }));
 		await waitFor(() => {
 			expect((screen.getByLabelText(/Chuẩn hóa số/i) as HTMLSelectElement).value).toBe('robust');
 		});
 		expect((screen.getByLabelText(/Cân bằng lớp/i) as HTMLSelectElement).value).toBe('smote');
 
-		const reviewBtn = screen.getByRole('button', { name: /tiếp theo: xem lại & khởi chạy/i });
+		const reviewBtn = screen.getByRole('button', { name: /tiếp theo: xem lại & chạy/i });
 		fireEvent.click(reviewBtn);
 
 		fireEvent.click(await screen.findByRole('button', { name: /Bắt đầu huấn luyện/i }));

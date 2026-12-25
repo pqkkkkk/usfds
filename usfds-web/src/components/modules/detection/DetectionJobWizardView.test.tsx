@@ -264,27 +264,34 @@ describe('Decision Engine Multi-Model UI (ISS-079)', () => {
 
 		// Wait for RAW artifact to load on Step 1, proceed to Step 2
 		expect(await screen.findByText(/Transactions Raw/i)).toBeInTheDocument();
-		fireEvent.click(screen.getByRole('button', { name: /Tiếp theo: chọn động cơ phát hiện/i }));
+		fireEvent.click(screen.getByRole('button', { name: /Tiếp theo: chọn mô hình & chính sách/i }));
 
-		// Select both APPROVED models via checkboxes in DecisionPolicyEditor
+		// Select 1st model -> multi-model aggregation selector stays hidden
 		const xgbCheckbox = await screen.findByLabelText(/Chọn mô hình XGBoost/i);
 		const lstmCheckbox = await screen.findByLabelText(/Chọn mô hình LSTM Sequence/i);
 		if (!(xgbCheckbox as HTMLInputElement).checked) fireEvent.click(xgbCheckbox);
-		if (!(lstmCheckbox as HTMLInputElement).checked) fireEvent.click(lstmCheckbox);
+		expect(screen.queryByLabelText(/Chế độ tổng hợp đa mô hình/i)).not.toBeInTheDocument();
+		expect(screen.getByText(/Đang dùng 1 mô hình/i)).toBeInTheDocument();
 
-		// Choose M2 Threshold-Calibrated & H3 Matrix 2D
+		// Select 2nd model -> multi-model aggregation selector appears
+		if (!(lstmCheckbox as HTMLInputElement).checked) fireEvent.click(lstmCheckbox);
 		fireEvent.change(screen.getByLabelText(/Chế độ tổng hợp đa mô hình/i), {
 			target: { value: 'THRESHOLD_CALIBRATED' },
 		});
-		fireEvent.change(screen.getByLabelText(/Chế độ kết hợp Luật & Mô hình/i), {
-			target: { value: 'MATRIX_2D' },
-		});
+
+		// Choose Ma trận quyết định 3×3 via radio card
+		fireEvent.click(screen.getByRole('radio', { name: 'Ma trận quyết định 3×3' }));
 		fireEvent.change(screen.getByLabelText(/Ma trận LOW \/ MEDIUM/i), {
 			target: { value: 'REVIEW' },
 		});
 
+		// Live policy simulator updates dynamically when blacklisted is toggled
+		expect(screen.getByText('Thử nhanh chính sách quyết định')).toBeInTheDocument();
+		fireEvent.click(screen.getByLabelText('Trùng danh sách đen'));
+		expect(screen.getByText('TỪ CHỐI')).toBeInTheDocument();
+
 		// Proceed to Step 3 and launch
-		fireEvent.click(screen.getByRole('button', { name: /Tiếp theo.*chính sách/i }));
+		fireEvent.click(screen.getByRole('button', { name: /Tiếp theo: xem lại & chạy/i }));
 		fireEvent.click(await screen.findByRole('button', { name: /Bắt đầu phiên phát hiện/i }));
 
 		await waitFor(() => expect(capturedPayload).not.toBeNull());

@@ -6,6 +6,7 @@ import {
 	BrainCircuit,
 	CheckCircle2,
 	ChevronDown,
+	ChevronRight,
 	ChevronUp,
 	Code2,
 	Cpu,
@@ -14,7 +15,6 @@ import {
 	Play,
 	RotateCcw,
 	ShieldAlert,
-	Sliders,
 	Sparkles,
 } from 'lucide-react';
 import { datasetApi } from '../../../api/datasetApi';
@@ -38,6 +38,16 @@ import {
 	TrainingPreprocessingSection,
 } from './TrainingPreprocessingSection';
 
+type ConfigTabId = 'hyperparams' | 'preprocessing' | 'features';
+
+const DEEP_OR_GRAPH_NAMES = new Set(['ffnn', 'cnn', 'lstm', 'gnn_temporal', 'gnn_bipartite']);
+
+const CONFIG_TABS: Array<{ id: ConfigTabId; label: string }> = [
+	{ id: 'hyperparams', label: 'Siêu tham số' },
+	{ id: 'preprocessing', label: 'Tiền xử lý' },
+	{ id: 'features', label: 'Chọn đặc trưng' },
+];
+
 export const TrainingWizardView: React.FC = () => {
 	const navigate = useNavigate();
 	const [searchParams] = useSearchParams();
@@ -50,6 +60,7 @@ export const TrainingWizardView: React.FC = () => {
 	const cloneFromRunId = searchParams.get('cloneFromRunId') || '';
 
 	const [currentStep, setCurrentStep] = useState<'step-data' | 'step-model' | 'step-review'>('step-data');
+	const [activeConfigTab, setActiveConfigTab] = useState<ConfigTabId>('hyperparams');
 
 	// Data state
 	const [datasets, setDatasets] = useState<DatasetResponse[]>([]);
@@ -61,7 +72,7 @@ export const TrainingWizardView: React.FC = () => {
 	const [selectedDatasetId, setSelectedDatasetId] = useState<string>(initialDatasetId);
 	const [selectedArtifactId, setSelectedArtifactId] = useState<string>(initialArtifactId);
 	const [selectedModelId, setSelectedModelId] = useState<string>(initialModelId);
-	const [hyperparams, setHyperparams] = useState<Record<string, any>>({});
+	const [hyperparams, setHyperparams] = useState<Record<string, unknown>>({});
 	const [preprocessingConfig, setPreprocessingConfig] = useState<TrainingPreprocessingConfig>(
 		DEFAULT_TRAINING_PREPROCESSING_CONFIG
 	);
@@ -113,7 +124,6 @@ export const TrainingWizardView: React.FC = () => {
 			setDatasets(dsList);
 			setModels(modelList);
 
-			// Fetch artifacts for each dataset
 			const details = await Promise.allSettled(
 				dsList.map(async (ds) => {
 					const detailRes = await datasetApi.getDatasetDetail(ds.dataset_id, projectId);
@@ -132,7 +142,6 @@ export const TrainingWizardView: React.FC = () => {
 			}
 			setArtifactsByDataset(artMap);
 
-			// Auto-select dataset & eligible artifact if not pre-filled
 			let targetDsId = selectedDatasetId;
 			let targetArtId = selectedArtifactId;
 
@@ -147,7 +156,6 @@ export const TrainingWizardView: React.FC = () => {
 
 			const readyDatasets = dsList.filter((d) => d.training_readiness !== 'PENDING_LABELS');
 			if (!targetDsId && readyDatasets.length > 0) {
-				// Prefer a dataset that has at least one FEATURE_ENGINEERED or PRE_PROCESSED artifact
 				const dsWithEligible = readyDatasets.find((d) =>
 					(artMap[d.dataset_id] || []).some(
 						(a) =>
@@ -226,7 +234,6 @@ export const TrainingWizardView: React.FC = () => {
 				return;
 			}
 
-			// Auto-select model
 			let targetModId = selectedModelId;
 			if (!targetModId && modelList.length > 0) {
 				targetModId = modelList[0].model_id;
@@ -328,16 +335,43 @@ export const TrainingWizardView: React.FC = () => {
 		[models, selectedModelId]
 	);
 
-	// Normalize hyperparameter schema (supports both JSON Schema `{ properties: {...} }` and flat dict `{ param: { type, min, max } }`)
+	const groupedModels = useMemo(() => {
+		const classic: ModelResponse[] = [];
+		const deepGraph: ModelResponse[] = [];
+		const plugins: ModelResponse[] = [];
+		for (const m of models) {
+			if (m.execution_type !== 'BUILTIN') {
+				plugins.push(m);
+			} else if (
+				DEEP_OR_GRAPH_NAMES.has(m.model_name.toLowerCase()) ||
+				m.training_capabilities?.supports_resampling === false
+			) {
+				deepGraph.push(m);
+			} else {
+				classic.push(m);
+			}
+		}
+		return [
+			{ title: 'Học máy cổ điển', items: classic },
+			{ title: 'Học sâu & Đồ thị', items: deepGraph },
+			{ title: 'Plugin tùy chỉnh', items: plugins },
+		].filter((g) => g.items.length > 0);
+	}, [models]);
+
+	const selectableColumnsCount = useMemo(
+		() => artifactColumns.filter((c) => c.is_selectable && !c.is_non_ml).length,
+		[artifactColumns]
+	);
+
 	const normalizedHyperparamFields = useMemo(() => {
 		if (!selectedModel) {
 			return [] as Array<{ key: string; spec: HyperparameterPropertySchema }>;
 		}
 		const rawSchema = selectedModel.hyperparameter_schema || {};
-		const props: Record<string, any> =
+		const props: Record<string, HyperparameterPropertySchema> =
 			rawSchema.type === 'object' && rawSchema.properties
-				? rawSchema.properties
-				: rawSchema;
+				? (rawSchema.properties as Record<string, HyperparameterPropertySchema>)
+				: (rawSchema as Record<string, HyperparameterPropertySchema>);
 
 		const keys = new Set<string>([
 			...Object.keys(props),
@@ -346,7 +380,7 @@ export const TrainingWizardView: React.FC = () => {
 
 		return Array.from(keys).map((key) => ({
 			key,
-			spec: (props[key] || {}) as HyperparameterPropertySchema,
+			spec: props[key] || {},
 		}));
 	}, [selectedModel]);
 
@@ -359,6 +393,43 @@ export const TrainingWizardView: React.FC = () => {
 		() => normalizedHyperparamFields.filter((item) => item.spec.ui_group === 'advanced'),
 		[normalizedHyperparamFields]
 	);
+
+	const modifiedHyperparamCount = useMemo(() => {
+		if (!selectedModel) {
+			return 0;
+		}
+		const defaults = selectedModel.default_hyperparameters || {};
+		const keys = new Set([...Object.keys(defaults), ...Object.keys(hyperparams)]);
+		let count = 0;
+		keys.forEach((k) => {
+			if (String(hyperparams[k] ?? '') !== String(defaults[k] ?? '')) {
+				count += 1;
+			}
+		});
+		return count;
+	}, [selectedModel, hyperparams]);
+
+	const preprocessingSummaryText = useMemo(() => {
+		const parts: string[] = [
+			preprocessingConfig.imputation.numeric_strategy,
+			preprocessingConfig.scaler === 'none' ? 'Không chuẩn hóa' : preprocessingConfig.scaler,
+			preprocessingConfig.categorical_encoder,
+		];
+		if (selectedModel?.training_capabilities?.supports_resampling === false) {
+			parts.push('Khóa cân bằng lớp');
+		} else if (preprocessingConfig.resampling.method !== 'none') {
+			parts.push(preprocessingConfig.resampling.method);
+		}
+		return parts.join(' · ');
+	}, [preprocessingConfig, selectedModel]);
+
+	const featureSummaryText = useMemo(() => {
+		const total = selectableColumnsCount;
+		if (selectedFeatures === null) {
+			return total > 0 ? `${total} / ${total} cột` : 'Toàn bộ đặc trưng';
+		}
+		return total > 0 ? `${selectedFeatures.length} / ${total} cột` : `${selectedFeatures.length} cột`;
+	}, [selectedFeatures, selectableColumnsCount]);
 
 	const handleSelectDataset = (dsId: string) => {
 		setSelectedDatasetId(dsId);
@@ -410,7 +481,7 @@ export const TrainingWizardView: React.FC = () => {
 
 	const handleParamValueChange = (key: string, rawVal: string, spec: HyperparameterPropertySchema) => {
 		const propType = spec.type || typeof selectedModel?.default_hyperparameters?.[key];
-		let parsed: any = rawVal;
+		let parsed: unknown = rawVal;
 		if (propType === 'integer' || propType === 'int') {
 			const n = parseInt(rawVal, 10);
 			parsed = Number.isNaN(n) ? 0 : n;
@@ -426,11 +497,12 @@ export const TrainingWizardView: React.FC = () => {
 	};
 
 	const renderHyperparamField = (key: string, spec: HyperparameterPropertySchema) => {
-		const currentVal =
+		const rawVal =
 			hyperparams[key] ??
 			spec.default ??
 			selectedModel?.default_hyperparameters?.[key] ??
 			'';
+		const currentVal = typeof rawVal === 'object' ? JSON.stringify(rawVal) : String(rawVal);
 		const minVal = spec.minimum ?? spec.min;
 		const maxVal = spec.maximum ?? spec.max;
 		const isNumeric =
@@ -438,33 +510,28 @@ export const TrainingWizardView: React.FC = () => {
 			spec.type === 'int' ||
 			spec.type === 'number' ||
 			spec.type === 'float' ||
-			typeof currentVal === 'number';
-		const stepVal =
-			spec.type === 'number' || spec.type === 'float' ? 'any' : '1';
+			typeof rawVal === 'number';
+		const stepVal = spec.type === 'number' || spec.type === 'float' ? 'any' : '1';
 		const fieldId = `hyperparam-${key}`;
 
 		return (
-			<div
-				key={key}
-				className="p-3 rounded-xl bg-dark-950 border border-dark-800 space-y-1.5"
-			>
+			<div key={key} className="space-y-1">
 				<div className="flex items-center justify-between gap-2">
-					<label htmlFor={fieldId} className="text-xs font-mono font-semibold text-slate-200">
+					<label htmlFor={fieldId} className="text-xs font-medium text-slate-100">
 						{key}
 					</label>
-					<span className="text-[10px] font-mono text-slate-500">
-						{spec.type || typeof currentVal}
+					<span className="text-[11px] font-mono text-slate-400">
 						{minVal !== undefined || maxVal !== undefined
-							? ` [${minVal ?? '—'}..${maxVal ?? '—'}]`
-							: ''}
+							? `${minVal ?? '—'}–${maxVal ?? '—'}`
+							: spec.type || typeof rawVal}
 					</span>
 				</div>
 				{spec.enum ? (
 					<select
 						id={fieldId}
-						value={String(currentVal)}
+						value={currentVal}
 						onChange={(e) => handleParamValueChange(key, e.target.value, spec)}
-						className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
+						className="w-full px-2.5 py-2 bg-dark-950 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
 					>
 						{spec.enum.map((opt) => (
 							<option key={String(opt)} value={String(opt)}>
@@ -481,14 +548,33 @@ export const TrainingWizardView: React.FC = () => {
 						max={maxVal}
 						value={currentVal}
 						onChange={(e) => handleParamValueChange(key, e.target.value, spec)}
-						className="w-full px-2.5 py-1.5 bg-dark-900 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
+						className="w-full px-2.5 py-2 bg-dark-950 border border-dark-700 rounded-lg text-xs font-mono tabular-nums text-slate-100 focus:border-brand-500 focus:outline-none"
 					/>
 				)}
 				{spec.description && (
-					<p className="text-[10px] text-slate-400 leading-snug">{spec.description}</p>
+					<p className="text-xs text-slate-400 leading-snug">{spec.description}</p>
 				)}
 			</div>
 		);
+	};
+
+	const handleConfigTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+		let nextIdx: number | null = null;
+		if (event.key === 'ArrowRight') {
+			nextIdx = (index + 1) % CONFIG_TABS.length;
+		} else if (event.key === 'ArrowLeft') {
+			nextIdx = (index - 1 + CONFIG_TABS.length) % CONFIG_TABS.length;
+		} else if (event.key === 'Home') {
+			nextIdx = 0;
+		} else if (event.key === 'End') {
+			nextIdx = CONFIG_TABS.length - 1;
+		}
+		if (nextIdx !== null) {
+			event.preventDefault();
+			const next = CONFIG_TABS[nextIdx];
+			setActiveConfigTab(next.id);
+			document.getElementById(`train-tab-${next.id}`)?.focus();
+		}
 	};
 
 	const steps: PipelineStep[] = [
@@ -496,7 +582,7 @@ export const TrainingWizardView: React.FC = () => {
 			id: 'step-data',
 			stepNumber: 1,
 			label: '1. Dữ liệu huấn luyện',
-			description: 'Chọn artifact FEATURE_ENGINEERED',
+			description: 'Chọn tập dữ liệu đã xử lý',
 			state:
 				currentStep === 'step-data'
 					? 'active'
@@ -507,8 +593,8 @@ export const TrainingWizardView: React.FC = () => {
 		{
 			id: 'step-model',
 			stepNumber: 2,
-			label: '2. Algorithm & Hyperparameters',
-			description: 'Cấu hình mô hình & siêu tham số',
+			label: '2. Thuật toán & Cấu hình',
+			description: 'Siêu tham số, tiền xử lý & đặc trưng',
 			state:
 				currentStep === 'step-model'
 					? 'active'
@@ -521,19 +607,19 @@ export const TrainingWizardView: React.FC = () => {
 		{
 			id: 'step-review',
 			stepNumber: 3,
-			label: '3. Review & Launch',
-			description: 'Xác nhận & khởi chạy lượt huấn luyện',
+			label: '3. Xem lại & Chạy',
+			description: 'Chọn tài nguyên & khởi chạy',
 			state: currentStep === 'step-review' ? 'active' : 'locked',
 		},
 	];
 
 	const handleLaunchTraining = async () => {
 		if (!selectedArtifactId) {
-			setErrorMsg('Vui lòng chọn một DatasetArtifact hợp lệ ở trạng thái FEATURE_ENGINEERED hoặc PRE_PROCESSED.');
+			setErrorMsg('Vui lòng chọn phiên bản dữ liệu hợp lệ để huấn luyện.');
 			return;
 		}
 		if (!selectedModelId) {
-			setErrorMsg('Vui lòng chọn một mô hình học máy từ Model Registry.');
+			setErrorMsg('Vui lòng chọn một thuật toán huấn luyện.');
 			return;
 		}
 		if (selectedFeatures !== null && selectedFeatures.length === 0) {
@@ -544,9 +630,9 @@ export const TrainingWizardView: React.FC = () => {
 		let finalHyperparams = hyperparams;
 		if (jsonEditMode) {
 			try {
-				finalHyperparams = JSON.parse(rawHyperparamsJson);
+				finalHyperparams = JSON.parse(rawHyperparamsJson) as Record<string, unknown>;
 			} catch {
-				setErrorMsg('Cấu hình JSON Hyperparameters không hợp lệ.');
+				setErrorMsg('Định dạng JSON siêu tham số không hợp lệ.');
 				return;
 			}
 		}
@@ -582,8 +668,8 @@ export const TrainingWizardView: React.FC = () => {
 				return;
 			}
 			navigate(`/models/runs/${res.data.run_id}`);
-		} catch (err: any) {
-			setErrorMsg(err?.message || 'Khởi chạy huấn luyện mô hình thất bại.');
+		} catch (err: unknown) {
+			setErrorMsg(err instanceof Error ? err.message : 'Khởi chạy huấn luyện mô hình thất bại.');
 		} finally {
 			setIsSubmitting(false);
 		}
@@ -592,12 +678,12 @@ export const TrainingWizardView: React.FC = () => {
 	return (
 		<div className="flex-1 flex flex-col h-full overflow-hidden bg-dark-950">
 			<PageHeader
-				title="Trình huấn luyện mô hình"
-				subtitle="Chọn tập dữ liệu FEATURE_ENGINEERED, cấu hình siêu tham số và thực thi huấn luyện mô hình"
-				badge="Huấn luyện mô hình"
+				title="Huấn luyện mô hình"
+				subtitle="Chọn dữ liệu, cấu hình thuật toán và khởi chạy lượt huấn luyện"
+				badge="Huấn luyện"
 				badgeColor="blue"
 				breadcrumbs={[
-					{ label: currentProject?.project_name || 'Project' },
+					{ label: currentProject?.project_name || 'Dự án' },
 					{ label: 'Quản lý mô hình', href: '/models' },
 					{ label: 'Lượt huấn luyện mới' },
 				]}
@@ -608,12 +694,11 @@ export const TrainingWizardView: React.FC = () => {
 						className="px-3 py-1.5 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-slate-300 text-xs font-medium transition flex items-center gap-1.5 cursor-pointer"
 					>
 						<ArrowLeft className="w-3.5 h-3.5 text-slate-400" />
-						<span>Quay lại trung tâm mô hình</span>
+						<span>Trung tâm mô hình</span>
 					</button>
 				}
 			/>
 
-			{/* Stepper */}
 			<WorkspaceStepper
 				steps={steps}
 				currentStepId={currentStep}
@@ -628,9 +713,8 @@ export const TrainingWizardView: React.FC = () => {
 				}}
 			/>
 
-			{/* Main Wizard Body */}
-			<div className="flex-1 overflow-y-auto p-6">
-				<div className="max-w-5xl mx-auto space-y-5">
+			<div className="flex-1 overflow-y-auto p-5">
+				<div className="max-w-6xl mx-auto space-y-4">
 					{errorMsg && (
 						<div
 							role="alert"
@@ -644,24 +728,25 @@ export const TrainingWizardView: React.FC = () => {
 					{isLoadingInit ? (
 						<div className="p-12 rounded-xl bg-dark-900 border border-dark-800 flex items-center justify-center gap-2.5 text-xs text-slate-400">
 							<Loader2 className="w-4 h-4 animate-spin text-brand-400" />
-							<span>Đang tải danh mục artifact tập dữ liệu và sổ đăng ký mô hình...</span>
+							<span>Đang tải danh sách dữ liệu và mô hình...</span>
 						</div>
 					) : currentStep === 'step-data' ? (
 						/* STEP 1: TRAINING DATA */
-						<div className="bg-dark-900 border border-dark-800 rounded-xl p-6 space-y-5">
-							<div className="flex items-center gap-2.5 border-b border-dark-800 pb-3">
+						<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-5">
+							<div className="flex items-center gap-2 border-b border-dark-800 pb-3">
 								<Database className="w-4 h-4 text-brand-400" />
-								<h2 className="text-sm font-bold text-slate-100">
-									Bước 1: Chọn Tập dữ liệu Huấn luyện (FEATURE_ENGINEERED / PRE_PROCESSED)
+								<h2 className="text-sm font-semibold text-slate-100">
+									Chọn dữ liệu huấn luyện
 								</h2>
 							</div>
 
 							<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-								<div>
-									<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-										Chọn tập dữ liệu trong dự án
+								<div className="space-y-1.5">
+									<label htmlFor="train-dataset-select" className="block text-xs font-medium text-slate-300">
+										Tập dữ liệu trong dự án
 									</label>
 									<select
+										id="train-dataset-select"
 										value={selectedDatasetId}
 										onChange={(e) => handleSelectDataset(e.target.value)}
 										className="w-full px-3 py-2.5 bg-dark-950 border border-dark-700 rounded-lg text-xs text-slate-100 focus:border-brand-500 focus:outline-none"
@@ -674,18 +759,19 @@ export const TrainingWizardView: React.FC = () => {
 													{ds.display_name && ds.display_name !== ds.dataset_name
 														? `${ds.display_name} — ${ds.dataset_name}`
 														: ds.dataset_name}{' '}
-													({ds.artifacts_count} artifacts)
+													({ds.artifacts_count} phiên bản)
 													{ds.dataset_purpose === 'INFERENCE' ? ' [Inference · Đã phản hồi nhãn]' : ''}
 												</option>
 											))}
 									</select>
 								</div>
 
-								<div>
-									<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-										Chọn phiên bản artifact (dataset_artifact_id)
+								<div className="space-y-1.5">
+									<label htmlFor="train-artifact-select" className="block text-xs font-medium text-slate-300">
+										Phiên bản dữ liệu đã xử lý
 									</label>
 									<select
+										id="train-artifact-select"
 										value={selectedArtifactId}
 										onChange={(e) => {
 											setSelectedArtifactId(e.target.value);
@@ -694,10 +780,10 @@ export const TrainingWizardView: React.FC = () => {
 										disabled={!selectedDatasetId}
 										className="w-full px-3 py-2.5 bg-dark-950 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none disabled:opacity-50"
 									>
-										<option value="">-- Chọn artifact FEATURE_ENGINEERED --</option>
+										<option value="">-- Chọn phiên bản dữ liệu --</option>
 										{eligibleArtifacts.map((art) => (
 											<option key={art.artifact_id} value={art.artifact_id}>
-												[{art.pipeline_stage}] {art.artifact_id.slice(0, 8)}... ({art.row_count ?? '—'} rows · {art.column_count ?? '—'} cols)
+												{art.pipeline_stage} · {art.artifact_id.slice(0, 8)} ({art.row_count?.toLocaleString() ?? '—'} dòng · {art.column_count ?? '—'} cột)
 											</option>
 										))}
 									</select>
@@ -705,16 +791,16 @@ export const TrainingWizardView: React.FC = () => {
 							</div>
 
 							{selectedDatasetId && eligibleArtifacts.length === 0 && (
-								<div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 flex items-center justify-between gap-4">
+								<div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 flex flex-wrap items-center justify-between gap-4">
 									<span>
-										Tập dữ liệu này chưa có artifact nào đạt trạng thái <strong className="font-mono">FEATURE_ENGINEERED</strong>. Vui lòng thực hiện Schema Mapping & Feature Engineering trước.
+										Tập dữ liệu này chưa có phiên bản sẵn sàng huấn luyện. Hãy hoàn tất ánh xạ lược đồ và tạo đặc trưng trước.
 									</span>
 									<button
 										type="button"
 										onClick={() => navigate(`/datasets/${selectedDatasetId}`)}
-										className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 font-semibold shrink-0"
+										className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 font-semibold shrink-0 cursor-pointer"
 									>
-										Mở pipeline dữ liệu →
+										Mở quy trình dữ liệu →
 									</button>
 								</div>
 							)}
@@ -722,35 +808,35 @@ export const TrainingWizardView: React.FC = () => {
 							{selectedArtifact && (
 								<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-3">
 									<div className="flex items-center justify-between">
-										<span className="text-xs font-bold text-slate-200 flex items-center gap-2">
+										<span className="text-xs font-semibold text-slate-100 flex items-center gap-2">
 											<CheckCircle2 className="w-4 h-4 text-emerald-400" />
-											Thông tin artifact đã chọn
+											Thông tin dữ liệu đã chọn
 										</span>
-										<span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-purple-500/15 text-purple-400 border border-purple-500/30">
+										<span className="px-2 py-0.5 rounded text-xs font-medium bg-purple-500/15 text-purple-300">
 											{selectedArtifact.pipeline_stage}
 										</span>
 									</div>
 									<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
 										<div className="p-2.5 rounded-lg bg-dark-900 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Artifact ID</div>
+											<div className="text-xs text-slate-400">Mã phiên bản</div>
 											<div className="font-mono text-slate-100 mt-0.5 truncate" title={selectedArtifact.artifact_id}>
-												{selectedArtifact.artifact_id}
+												{selectedArtifact.artifact_id.slice(0, 12)}...
 											</div>
 										</div>
 										<div className="p-2.5 rounded-lg bg-dark-900 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Row Count</div>
-											<div className="font-mono font-bold text-slate-100 mt-0.5">
+											<div className="text-xs text-slate-400">Số dòng</div>
+											<div className="font-mono font-bold tabular-nums text-slate-100 mt-0.5">
 												{selectedArtifact.row_count?.toLocaleString() ?? '—'}
 											</div>
 										</div>
 										<div className="p-2.5 rounded-lg bg-dark-900 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Column Count</div>
-											<div className="font-mono font-bold text-slate-100 mt-0.5">
+											<div className="text-xs text-slate-400">Số cột</div>
+											<div className="font-mono font-bold tabular-nums text-slate-100 mt-0.5">
 												{selectedArtifact.column_count ?? '—'}
 											</div>
 										</div>
 										<div className="p-2.5 rounded-lg bg-dark-900 border border-dark-800">
-											<div className="text-[10px] text-slate-400">Target Column</div>
+											<div className="text-xs text-slate-400">Cột nhãn</div>
 											<div className="font-mono font-bold text-emerald-400 mt-0.5">
 												{selectedArtifact.validation_report?.target_column || 'label'}
 											</div>
@@ -764,192 +850,287 @@ export const TrainingWizardView: React.FC = () => {
 									type="button"
 									disabled={!selectedArtifactId}
 									onClick={() => setCurrentStep('step-model')}
-									className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 disabled:opacity-40 text-white text-xs font-semibold transition flex items-center gap-2"
+									className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-semibold transition flex items-center gap-2 cursor-pointer"
 								>
-									<span>Tiếp theo: thuật toán & siêu tham số</span>
+									<span>Tiếp theo: thuật toán &amp; cấu hình</span>
 									<ArrowRight className="w-4 h-4" />
 								</button>
 							</div>
 						</div>
 					) : currentStep === 'step-model' ? (
-						/* STEP 2: ALGORITHM & HYPERPARAMETERS */
-						<div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-							{/* Left Column: Algorithm Catalog (5 cols) */}
-							<div className="lg:col-span-5 bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-4">
-								<div className="flex items-center justify-between border-b border-dark-800 pb-3">
-									<div className="flex items-center gap-2">
+						/* STEP 2: ALGORITHM & TABBED CONFIGURATION */
+						<div className="flex flex-col lg:flex-row gap-4 items-start">
+							{/* Sticky Left Algorithm Catalog */}
+							<div className="bg-dark-900 border border-dark-800 rounded-xl p-3.5 w-full lg:w-[290px] shrink-0 lg:sticky lg:top-0 space-y-3">
+								<div className="flex items-center justify-between gap-2 pb-2 border-b border-dark-800">
+									<div className="flex items-center gap-1.5">
 										<BrainCircuit className="w-4 h-4 text-brand-400" />
-										<h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-											Algorithm Catalog ({models.length})
+										<h2 className="text-xs font-semibold text-slate-100">
+											Danh mục thuật toán ({models.length})
 										</h2>
 									</div>
 									<button
 										type="button"
 										onClick={() => setIsImportModalOpen(true)}
-										className="text-[11px] font-semibold text-brand-400 hover:text-brand-300 flex items-center gap-1"
+										className="text-xs font-medium px-2 py-1 rounded-md border border-dark-700 bg-dark-850 hover:bg-dark-800 text-brand-400 flex items-center gap-1 cursor-pointer"
 									>
 										<Code2 className="w-3.5 h-3.5" />
-										<span>+ Nhập plugin</span>
+										<span>+ Plugin</span>
 									</button>
 								</div>
 
-								<div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-									{models.map((m) => {
-										const isSelected = m.model_id === selectedModelId;
-										return (
-											<button
-												key={m.model_id}
-												type="button"
-												onClick={() => handleSelectModel(m)}
-												className={`w-full p-3.5 rounded-xl border text-left transition ${
-													isSelected
-														? 'bg-brand-500/15 border-brand-500/50 shadow-glow-blue'
-														: 'bg-dark-950 border-dark-800 hover:border-dark-700'
-												}`}
-											>
-												<div className="flex items-center justify-between gap-2">
-													<span className="text-xs font-bold text-slate-100">
-														{m.display_name || m.model_name}
-													</span>
-													<span
-														className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-															m.execution_type === 'BUILTIN'
-																? 'bg-brand-500/15 text-brand-400 border border-brand-500/30'
-																: 'bg-purple-500/15 text-purple-400 border border-purple-500/30'
-														}`}
-													>
-														{m.execution_type}
-													</span>
-												</div>
-												<div className="text-[11px] font-mono text-slate-400 mt-0.5">
-													{m.model_name}
-												</div>
-												{m.description && (
-													<p className="text-[11px] text-slate-400 mt-1.5 line-clamp-2">
-														{m.description}
-													</p>
-												)}
-											</button>
-										);
-									})}
+								<div className="space-y-3 max-h-[540px] overflow-y-auto pr-0.5">
+									{groupedModels.map((group) => (
+										<div key={group.title} className="space-y-1.5">
+											<div className="text-xs font-semibold text-slate-400 px-1">
+												{group.title}
+											</div>
+											<div className="space-y-1">
+												{group.items.map((m) => {
+													const isSelected = m.model_id === selectedModelId;
+													const isSeqOrGraph =
+														m.training_capabilities?.supports_resampling === false;
+													return (
+														<button
+															key={m.model_id}
+															type="button"
+															onClick={() => handleSelectModel(m)}
+															className={`w-full px-3 py-2.5 rounded-lg border text-left transition cursor-pointer ${
+																isSelected
+																	? 'bg-brand-500/10 border-brand-500'
+																	: 'bg-transparent border-transparent hover:bg-dark-850'
+															}`}
+														>
+															<div className="flex items-center justify-between gap-2">
+																<span
+																	className={`text-xs font-semibold ${
+																		isSelected ? 'text-brand-400' : 'text-slate-100'
+																	}`}
+																>
+																	{m.display_name || m.model_name}
+																</span>
+																{isSeqOrGraph && (
+																	<span className="px-1.5 py-0.5 rounded bg-dark-850 text-[11px] text-slate-400 shrink-0">
+																		Chuỗi/Đồ thị
+																	</span>
+																)}
+															</div>
+															{m.description && (
+																<p className="text-xs text-slate-400 mt-0.5 line-clamp-2">
+																	{m.description}
+																</p>
+															)}
+														</button>
+													);
+												})}
+											</div>
+										</div>
+									))}
 								</div>
 							</div>
 
-							{/* Right Column: Hyperparameters Form (7 cols) */}
-							<div className="lg:col-span-7 bg-dark-900 border border-dark-800 rounded-xl p-5 flex flex-col justify-between space-y-5">
-								<div className="space-y-4">
-									<div className="flex items-center justify-between border-b border-dark-800 pb-3">
-										<div className="flex items-center gap-2">
-											<Sliders className="w-4 h-4 text-brand-400" />
-											<h2 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-												Cấu hình siêu tham số
-											</h2>
-										</div>
-										<div className="flex items-center gap-2">
-											<button
-												type="button"
-												onClick={() => setJsonEditMode(!jsonEditMode)}
-												className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] font-mono text-slate-300 transition"
-											>
-												{jsonEditMode ? 'Chế độ biểu mẫu' : '{ } Chỉnh sửa JSON'}
-											</button>
-											<button
-												type="button"
-												onClick={handleResetHyperparams}
-												className="px-2.5 py-1 rounded-lg bg-dark-800 hover:bg-dark-700 border border-dark-700 text-[11px] text-slate-300 transition flex items-center gap-1"
-											>
-												<RotateCcw className="w-3 h-3" />
-												<span>Đặt lại mặc định</span>
-											</button>
-										</div>
+							{/* Right Config Workspace */}
+							<div className="flex-1 min-w-0 w-full space-y-3.5">
+								{/* 1-line Live Config Summary Strip */}
+								<div className="bg-dark-900 border border-dark-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+									<div className="flex flex-wrap items-center gap-2 text-xs min-w-0">
+										<span className="font-semibold text-slate-100">
+											{selectedModel?.display_name || selectedModel?.model_name || 'Chưa chọn'}
+										</span>
+										<span className="px-2.5 py-0.5 rounded-full bg-brand-500/15 text-brand-300 font-medium">
+											{modifiedHyperparamCount > 0
+												? `Siêu tham số: Đã chỉnh ${modifiedHyperparamCount} mục`
+												: 'Siêu tham số: Mặc định'}
+										</span>
+										<span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
+											Tiền xử lý: {preprocessingSummaryText}
+										</span>
+										<span className="px-2.5 py-0.5 rounded-full bg-purple-500/15 text-purple-300 font-medium">
+											Đặc trưng: {featureSummaryText}
+										</span>
+									</div>
+								</div>
+
+								{/* Tabbed Panel */}
+								<div className="bg-dark-900 border border-dark-800 rounded-xl overflow-hidden">
+									<div
+										className="flex items-center gap-1 px-3 border-b border-dark-800 overflow-x-auto"
+										role="tablist"
+										aria-label="Nhóm cấu hình huấn luyện"
+									>
+										{CONFIG_TABS.map((tab, idx) => {
+											const selected = activeConfigTab === tab.id;
+											return (
+												<button
+													key={tab.id}
+													id={`train-tab-${tab.id}`}
+													type="button"
+													role="tab"
+													aria-selected={selected}
+													aria-controls={`train-panel-${tab.id}`}
+													tabIndex={selected ? 0 : -1}
+													onClick={() => setActiveConfigTab(tab.id)}
+													onKeyDown={(e) => handleConfigTabKeyDown(e, idx)}
+													className={`px-3.5 py-2.5 text-xs font-medium border-b-2 -mb-px whitespace-nowrap transition cursor-pointer ${
+														selected
+															? 'border-brand-500 text-brand-400 font-semibold'
+															: 'border-transparent text-slate-400 hover:text-slate-100'
+													}`}
+												>
+													{tab.label}
+												</button>
+											);
+										})}
 									</div>
 
-									{selectedModel && (
-										<div className="p-3 rounded-xl bg-dark-950 border border-dark-800 text-[11px] text-slate-400">
-											<strong className="text-slate-200">Model-Owned Normalization:</strong> Mô hình{' '}
-											<span className="font-mono text-brand-400">{selectedModel.model_name}</span> tự động đóng gói bước chuẩn hóa đặc trưng (<span className="font-mono text-slate-300">preprocessor.joblib</span>) cùng tệp trọng số để đảm bảo đồng bộ tuyệt đối khi suy diễn.
-										</div>
-									)}
-
-									{jsonEditMode ? (
-										<div>
-											<label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-												JSON siêu tham số
-											</label>
-											<textarea
-												rows={10}
-												value={rawHyperparamsJson}
-												onChange={(e) => setRawHyperparamsJson(e.target.value)}
-												className="w-full p-3 bg-dark-950 border border-dark-700 rounded-xl text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
-											/>
-										</div>
-									) : normalizedHyperparamFields.length === 0 ? (
-										<div className="p-6 text-center text-xs text-slate-400 bg-dark-950 rounded-xl border border-dark-800">
-											Mô hình này không khai báo schema siêu tham số cố định. Bạn có thể chuyển sang chế độ{' '}
-											<button
-												type="button"
-												onClick={() => setJsonEditMode(true)}
-												className="text-brand-400 underline font-mono"
-											>
-												{'{ } Edit JSON'}
-											</button>{' '}
-											để truyền tham số tùy chỉnh.
-										</div>
-									) : (
-										<div className="space-y-4">
-											<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-												{basicHyperparamFields.map(({ key, spec }) =>
-													renderHyperparamField(key, spec)
-												)}
-											</div>
-
-											{advancedHyperparamFields.length > 0 && (
-												<div className="pt-2 border-t border-dark-800 space-y-3">
+									{/* Tab 1: Hyperparameters */}
+									<div
+										role="tabpanel"
+										id="train-panel-hyperparams"
+										aria-labelledby="train-tab-hyperparams"
+										hidden={activeConfigTab !== 'hyperparams'}
+									>
+										<div className="p-4 space-y-4">
+											<div className="flex flex-wrap items-center justify-between gap-2">
+												<span className="text-xs text-slate-400">
+													Tham số cơ bản cho{' '}
+													<strong className="text-slate-100">
+														{selectedModel?.display_name || selectedModel?.model_name}
+													</strong>
+												</span>
+												<div className="flex items-center gap-2">
 													<button
 														type="button"
-														onClick={() => setShowAdvancedHyperparams(!showAdvancedHyperparams)}
-														className="w-full px-3 py-2 rounded-xl bg-dark-950 hover:bg-dark-850 border border-dark-800 text-xs font-semibold text-slate-200 flex items-center justify-between transition"
+														onClick={() => setJsonEditMode(!jsonEditMode)}
+														className="px-2.5 py-1 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-mono text-slate-200 transition cursor-pointer"
 													>
-														<span>
-															Tham số nâng cao ({advancedHyperparamFields.length})
-														</span>
-														{showAdvancedHyperparams ? (
-															<ChevronUp className="w-4 h-4 text-slate-400" />
-														) : (
-															<ChevronDown className="w-4 h-4 text-slate-400" />
-														)}
+														{jsonEditMode ? 'Chế độ biểu mẫu' : '{ } Chế độ JSON'}
 													</button>
-													{showAdvancedHyperparams && (
-														<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-															{advancedHyperparamFields.map(({ key, spec }) =>
-																renderHyperparamField(key, spec)
+													<button
+														type="button"
+														onClick={handleResetHyperparams}
+														className="px-2.5 py-1 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs text-slate-200 transition flex items-center gap-1 cursor-pointer"
+													>
+														<RotateCcw className="w-3.5 h-3.5" />
+														<span>Đặt lại mặc định</span>
+													</button>
+												</div>
+											</div>
+
+											{jsonEditMode ? (
+												<textarea
+													rows={10}
+													aria-label="JSON siêu tham số"
+													value={rawHyperparamsJson}
+													onChange={(e) => setRawHyperparamsJson(e.target.value)}
+													className="w-full p-3 bg-dark-950 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
+												/>
+											) : normalizedHyperparamFields.length === 0 ? (
+												<div className="p-6 text-center text-xs text-slate-400 bg-dark-950 rounded-lg border border-dark-800">
+													Thuật toán này chưa khai báo danh sách siêu tham số. Bạn có thể chuyển sang{' '}
+													<button
+														type="button"
+														onClick={() => setJsonEditMode(true)}
+														className="text-brand-400 underline font-mono cursor-pointer"
+													>
+														Chế độ JSON
+													</button>{' '}
+													để nhập tùy chỉnh.
+												</div>
+											) : (
+												<div className="space-y-4">
+													<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+														{basicHyperparamFields.map(({ key, spec }) =>
+															renderHyperparamField(key, spec)
+														)}
+													</div>
+
+													{advancedHyperparamFields.length > 0 && (
+														<div className="pt-2 border-t border-dark-800 space-y-3">
+															<button
+																type="button"
+																onClick={() =>
+																	setShowAdvancedHyperparams(!showAdvancedHyperparams)
+																}
+																className="w-full px-3 py-2 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-semibold text-slate-200 flex items-center justify-between transition cursor-pointer"
+															>
+																<span>
+																	Tham số nâng cao ({advancedHyperparamFields.length})
+																</span>
+																{showAdvancedHyperparams ? (
+																	<ChevronUp className="w-4 h-4 text-slate-400" />
+																) : (
+																	<ChevronDown className="w-4 h-4 text-slate-400" />
+																)}
+															</button>
+															{showAdvancedHyperparams && (
+																<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+																	{advancedHyperparamFields.map(({ key, spec }) =>
+																		renderHyperparamField(key, spec)
+																	)}
+																</div>
 															)}
 														</div>
 													)}
 												</div>
 											)}
 										</div>
-									)}
+									</div>
 
-									<TrainingPreprocessingSection
-										config={preprocessingConfig}
-										onChange={setPreprocessingConfig}
-										onResetDefault={handleResetPreprocessingDefaults}
-										capabilities={selectedModel?.training_capabilities}
-										columns={artifactColumns}
-										nonMlColumns={nonMlColumns}
-										isLoadingColumns={isLoadingColumns}
-										columnsError={columnsError}
-										selectedFeatures={selectedFeatures}
-										onChangeSelectedFeatures={setSelectedFeatures}
-									/>
+									{/* Tab 2: Preprocessing */}
+									<div
+										role="tabpanel"
+										id="train-panel-preprocessing"
+										aria-labelledby="train-tab-preprocessing"
+										hidden={activeConfigTab !== 'preprocessing'}
+									>
+										<div className="p-4">
+											<TrainingPreprocessingSection
+												section="preprocessing"
+												config={preprocessingConfig}
+												onChange={setPreprocessingConfig}
+												onResetDefault={handleResetPreprocessingDefaults}
+												capabilities={selectedModel?.training_capabilities}
+												columns={artifactColumns}
+												nonMlColumns={nonMlColumns}
+												isLoadingColumns={isLoadingColumns}
+												columnsError={columnsError}
+												selectedFeatures={selectedFeatures}
+												onChangeSelectedFeatures={setSelectedFeatures}
+											/>
+										</div>
+									</div>
+
+									{/* Tab 3: Feature Selection */}
+									<div
+										role="tabpanel"
+										id="train-panel-features"
+										aria-labelledby="train-tab-features"
+										hidden={activeConfigTab !== 'features'}
+									>
+										<div className="p-4">
+											<TrainingPreprocessingSection
+												section="features"
+												config={preprocessingConfig}
+												onChange={setPreprocessingConfig}
+												onResetDefault={handleResetPreprocessingDefaults}
+												capabilities={selectedModel?.training_capabilities}
+												columns={artifactColumns}
+												nonMlColumns={nonMlColumns}
+												isLoadingColumns={isLoadingColumns}
+												columnsError={columnsError}
+												selectedFeatures={selectedFeatures}
+												onChangeSelectedFeatures={setSelectedFeatures}
+											/>
+										</div>
+									</div>
 								</div>
 
-								<div className="flex items-center justify-between pt-4 border-t border-dark-800">
+								<div className="flex items-center justify-between pt-1">
 									<button
 										type="button"
 										onClick={() => setCurrentStep('step-data')}
-										className="px-4 py-2 rounded-xl bg-dark-800 hover:bg-dark-700 text-xs font-medium text-slate-300 transition flex items-center gap-2"
+										className="px-4 py-2 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-medium text-slate-200 transition flex items-center gap-2 cursor-pointer"
 									>
 										<ArrowLeft className="w-4 h-4" />
 										<span>Quay lại</span>
@@ -958,9 +1139,9 @@ export const TrainingWizardView: React.FC = () => {
 										type="button"
 										disabled={!selectedModelId}
 										onClick={() => setCurrentStep('step-review')}
-										className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-600 disabled:opacity-40 text-white text-xs font-semibold transition flex items-center gap-2"
+										className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-semibold transition flex items-center gap-2 cursor-pointer"
 									>
-										<span>Tiếp theo: xem lại & khởi chạy</span>
+										<span>Tiếp theo: xem lại &amp; chạy</span>
 										<ArrowRight className="w-4 h-4" />
 									</button>
 								</div>
@@ -968,40 +1149,40 @@ export const TrainingWizardView: React.FC = () => {
 						</div>
 					) : (
 						/* STEP 3: REVIEW & LAUNCH */
-						<div className="bg-dark-900 border border-dark-800 rounded-xl p-6 space-y-5">
-							<div className="flex items-center gap-2.5 border-b border-dark-800 pb-3">
+						<div className="bg-dark-900 border border-dark-800 rounded-xl p-5 space-y-5">
+							<div className="flex items-center gap-2 border-b border-dark-800 pb-3">
 								<Play className="w-4 h-4 text-emerald-400" />
-								<h2 className="text-sm font-bold text-slate-100">
-									Bước 3: Kiểm tra cấu hình & khởi chạy huấn luyện
+								<h2 className="text-sm font-semibold text-slate-100">
+									Xem lại cấu hình &amp; khởi chạy
 								</h2>
 							</div>
 
-							<div>
+							<div className="space-y-1.5">
 								<label
 									htmlFor="training-run-name-input"
-									className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5"
+									className="block text-xs font-medium text-slate-300"
 								>
-									Tên lần chạy huấn luyện (run_name)
+									Tên lượt chạy huấn luyện
 								</label>
 								<input
 									id="training-run-name-input"
 									type="text"
 									value={runName}
 									onChange={(e) => setRunName(e.target.value)}
-									placeholder="Ví dụ: rf-fraud-baseline-v1"
+									placeholder="VD: xgb-ieee-cis-v1"
 									className="w-full max-w-md px-3 py-2 bg-dark-950 border border-dark-700 rounded-lg text-xs font-mono text-slate-100 focus:border-brand-500 focus:outline-none"
 								/>
 							</div>
 
 							<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-3">
 								<div className="flex items-center justify-between gap-2">
-									<div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-										<Cpu className="w-3.5 h-3.5 text-brand-400" />
-										<span>Môi trường tính toán (compute_target)</span>
+									<div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+										<Cpu className="w-4 h-4 text-brand-400" />
+										<span>Môi trường thực thi</span>
 									</div>
 									{isLoadingComputeTargets && (
-										<span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-											<Loader2 className="w-3 h-3 animate-spin" />
+										<span className="inline-flex items-center gap-1.5 text-xs text-slate-400">
+											<Loader2 className="w-3.5 h-3.5 animate-spin" />
 											<span>Đang kiểm tra tài nguyên...</span>
 										</span>
 									)}
@@ -1027,7 +1208,7 @@ export const TrainingWizardView: React.FC = () => {
 												},
 												{
 													target_id: 'local',
-													display_name: 'Local / Dedicated Worker',
+													display_name: 'Cục bộ (Local Worker)',
 													provider_type: 'local',
 													available: true,
 													reason: null,
@@ -1042,7 +1223,7 @@ export const TrainingWizardView: React.FC = () => {
 												type="button"
 												disabled={!target.available}
 												onClick={() => setComputeTarget(target.target_id)}
-												className={`p-3 rounded-xl border text-left transition ${
+												className={`p-3 rounded-lg border text-left transition ${
 													isSelected
 														? 'border-brand-500 bg-brand-500/10'
 														: 'border-dark-700 bg-dark-900 hover:border-dark-600'
@@ -1053,17 +1234,17 @@ export const TrainingWizardView: React.FC = () => {
 														{target.display_name}
 													</span>
 													<span
-														className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+														className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${
 															target.available
-																? 'bg-emerald-500/15 text-emerald-300'
-																: 'bg-slate-700/50 text-slate-400'
+																? 'bg-emerald-500/15 text-emerald-400'
+																: 'bg-dark-800 text-slate-400'
 														}`}
 													>
 														{target.available ? 'Khả dụng' : 'Không khả dụng'}
 													</span>
 												</div>
 												{target.reason && (
-													<p className="text-[11px] text-slate-400 mt-1 leading-snug">
+													<p className="text-xs text-slate-400 mt-1 leading-snug">
 														{target.reason}
 													</p>
 												)}
@@ -1077,8 +1258,11 @@ export const TrainingWizardView: React.FC = () => {
 										<Sparkles className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
 										<div className="space-y-0.5">
 											<div className="font-semibold text-slate-100">
-												Đề xuất tự động: <span className="font-mono text-brand-300">{computeRecommendation.resolved_target}</span>
-												{' '}({computeRecommendation.resource_tier.toUpperCase()})
+												Đề xuất tự động:{' '}
+												<span className="font-mono text-brand-400">
+													{computeRecommendation.resolved_target}
+												</span>{' '}
+												({computeRecommendation.resource_tier.toUpperCase()})
 											</div>
 											<div className="text-slate-300">
 												{computeRecommendation.selection_reason}
@@ -1089,85 +1273,95 @@ export const TrainingWizardView: React.FC = () => {
 							</div>
 
 							<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-								<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2.5 text-xs">
-									<div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-										Tập dữ liệu & Mô hình
+								<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2 text-xs">
+									<div className="font-semibold text-slate-200 mb-1">
+										Tập dữ liệu &amp; Mô hình
 									</div>
-									<div className="flex justify-between">
-										<span className="text-slate-400">Dataset:</span>
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Tập dữ liệu</span>
 										<span className="font-semibold text-slate-100">
 											{selectedDataset?.display_name || selectedDataset?.dataset_name || '—'}
 										</span>
 									</div>
-									<div className="flex justify-between">
-										<span className="text-slate-400">Artifact ID:</span>
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Phiên bản dữ liệu</span>
 										<span className="font-mono text-slate-200">
-											{selectedArtifact?.artifact_id.slice(0, 12)}... ({selectedArtifact?.pipeline_stage})
+											{selectedArtifact
+												? `${selectedArtifact.pipeline_stage} (${selectedArtifact.artifact_id.slice(0, 8)})`
+												: '—'}
 										</span>
 									</div>
-									<div className="flex justify-between">
-										<span className="text-slate-400">Target Model:</span>
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Mô hình mục tiêu</span>
 										<span className="font-semibold text-brand-400">
 											{selectedModel?.display_name || selectedModel?.model_name}
 										</span>
 									</div>
-									<div className="flex justify-between">
-										<span className="text-slate-400">Execution Type:</span>
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Loại thực thi</span>
 										<span className="font-mono text-slate-200">
-											{selectedModel?.execution_type}
+											{selectedModel?.execution_type === 'BUILTIN' ? 'Tích hợp sẵn' : 'Plugin tùy chỉnh'}
 										</span>
+									</div>
+									<div className="flex justify-between gap-2">
+										<span className="text-slate-400">Tiền xử lý</span>
+										<span className="text-slate-200 text-right">{preprocessingSummaryText}</span>
+									</div>
+									<div className="pt-1 border-t border-dark-800">
+										{selectedFeatures === null ? (
+											<div className="flex justify-between gap-2">
+												<span className="text-slate-400">Đặc trưng sử dụng</span>
+												<span className="text-slate-200">Toàn bộ đặc trưng hợp lệ</span>
+											</div>
+										) : selectedFeatures.length <= 8 ? (
+											<div className="space-y-1">
+												<span className="text-slate-400">
+													Đặc trưng sử dụng ({selectedFeatures.length} cột)
+												</span>
+												<div className="flex flex-wrap gap-1 font-mono">
+													{selectedFeatures.map((col) => (
+														<span
+															key={col}
+															className="px-1.5 py-0.5 rounded bg-dark-900 border border-dark-700 text-slate-200"
+														>
+															{col}
+														</span>
+													))}
+												</div>
+											</div>
+										) : (
+											<details className="group">
+												<summary className="list-none cursor-pointer flex items-center justify-between text-slate-200">
+													<span className="text-slate-400">Đặc trưng sử dụng</span>
+													<span className="inline-flex items-center gap-1 font-mono">
+														{selectedFeatures.length} cột
+														<ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" />
+													</span>
+												</summary>
+												<div className="pt-2 mt-1.5 border-t border-dark-800 flex flex-wrap gap-1 font-mono max-h-32 overflow-y-auto">
+													{selectedFeatures.map((col) => (
+														<span
+															key={col}
+															className="px-1.5 py-0.5 rounded bg-dark-900 border border-dark-700 text-slate-300"
+														>
+															{col}
+														</span>
+													))}
+												</div>
+											</details>
+										)}
 									</div>
 								</div>
 
 								<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2">
-									<div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-										Hyperparameters (hyperparameters)
+									<div className="text-xs font-semibold text-slate-200">
+										Siêu tham số
 									</div>
-									<pre className="text-[11px] font-mono text-slate-200 overflow-x-auto max-h-36">
+									<pre className="text-xs font-mono text-slate-200 overflow-x-auto max-h-48">
 										{jsonEditMode
 											? rawHyperparamsJson
 											: JSON.stringify(hyperparams, null, 2)}
 									</pre>
-								</div>
-							</div>
-
-							<div className="p-4 rounded-xl bg-dark-950 border border-dark-800 space-y-2 text-xs">
-								<div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-									Tiền xử lý &amp; Ablation đặc trưng
-								</div>
-								<div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-									<div>
-										<span className="text-slate-400">Scaler:</span>{' '}
-										<span className="font-mono text-slate-100">{preprocessingConfig.scaler}</span>
-									</div>
-									<div>
-										<span className="text-slate-400">Encoder:</span>{' '}
-										<span className="font-mono text-slate-100">
-											{preprocessingConfig.categorical_encoder}
-										</span>
-									</div>
-									<div>
-										<span className="text-slate-400">Giảm chiều:</span>{' '}
-										<span className="font-mono text-slate-100">
-											{preprocessingConfig.dim_reduction.method}
-										</span>
-									</div>
-									<div>
-										<span className="text-slate-400">Resampling:</span>{' '}
-										<span className="font-mono text-slate-100">
-											{selectedModel?.training_capabilities?.supports_resampling === false
-												? 'none (khóa)'
-												: preprocessingConfig.resampling.method}
-										</span>
-									</div>
-								</div>
-								<div className="text-[11px] text-slate-300">
-									<span className="text-slate-400">Đặc trưng sử dụng:</span>{' '}
-									<span className="font-mono">
-										{selectedFeatures === null
-											? 'Toàn bộ đặc trưng ML hợp lệ'
-											: `${selectedFeatures.length} cột (${selectedFeatures.join(', ')})`}
-									</span>
 								</div>
 							</div>
 
@@ -1176,7 +1370,7 @@ export const TrainingWizardView: React.FC = () => {
 									type="button"
 									disabled={isSubmitting}
 									onClick={() => setCurrentStep('step-model')}
-									className="px-4 py-2 rounded-xl bg-dark-800 hover:bg-dark-700 text-xs font-medium text-slate-300 transition flex items-center gap-2"
+									className="px-4 py-2 rounded-lg bg-dark-850 hover:bg-dark-800 border border-dark-700 text-xs font-medium text-slate-200 transition flex items-center gap-2 cursor-pointer"
 								>
 									<ArrowLeft className="w-4 h-4" />
 									<span>Quay lại</span>
@@ -1186,12 +1380,12 @@ export const TrainingWizardView: React.FC = () => {
 									type="button"
 									disabled={isSubmitting}
 									onClick={handleLaunchTraining}
-									className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-glow-green transition flex items-center gap-2"
+									className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-2 cursor-pointer"
 								>
 									{isSubmitting ? (
 										<>
 											<Loader2 className="w-4 h-4 animate-spin" />
-											<span>Đang thực thi huấn luyện mô hình...</span>
+											<span>Đang khởi chạy huấn luyện...</span>
 										</>
 									) : (
 										<>

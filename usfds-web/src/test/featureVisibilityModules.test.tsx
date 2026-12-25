@@ -511,7 +511,7 @@ describe('M5 Domain Modules Feature Visibility', () => {
 		const modelRender = renderWithProviders(<ModelHubView />);
 		await waitFor(() => expect(screen.getByText('Own Run')).toBeInTheDocument());
 		expect(screen.getByText('Other Run')).toBeInTheDocument();
-		await waitFor(() => expect(screen.getAllByText('Activate')).toHaveLength(1));
+		await waitFor(() => expect(screen.getAllByText('Kích hoạt')).toHaveLength(1));
 		modelRender.unmount();
 
 		// 2. project_admin with PROJECT scope on archive/deploy sees actions on BOTH rows

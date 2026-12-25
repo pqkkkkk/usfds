@@ -264,22 +264,36 @@ describe('ModelComparisonView & entry points (ISS-078)', () => {
 
 		// Default Baseline is run-1 (PR-AUC 0.8600 vs run-2 0.8000 -> -0.0600)
 		expect(screen.getByText('-0.0600')).toBeInTheDocument();
+		expect(screen.getByLabelText('Tóm tắt mô hình dẫn đầu')).toBeInTheDocument();
 
 		// Switch Baseline to run-2 -> run-1 delta becomes +0.0600
 		const baselineRadios = screen.getAllByRole('radio', { name: /Baseline/i });
 		fireEvent.click(baselineRadios[1]);
 		expect(await screen.findByText('+0.0600')).toBeInTheDocument();
 
-		// Switch to Shared Threshold (default 0.50 -> run-1 F1 becomes 0.7477)
-		fireEvent.click(screen.getByRole('button', { name: /Ngưỡng chung/i }));
+		// Column sorting updates aria-sort & live status region
+		const prAucSortBtn = screen.getByRole('button', { name: /PR-AUC/i });
+		fireEvent.click(prAucSortBtn);
+		expect(prAucSortBtn.closest('th')?.getAttribute('aria-sort')).toBe('ascending');
+		expect(screen.getByText(/Đã sắp xếp bảng theo PR-AUC tăng dần/i)).toBeInTheDocument();
+
+		// Switch to Shared Threshold via <select> (default 0.50 -> run-1 F1 becomes 0.7477)
+		fireEvent.change(screen.getByLabelText('Chế độ ngưỡng'), { target: { value: 'shared' } });
+		expect(screen.getByLabelText('Thanh trượt ngưỡng chung')).toBeInTheDocument();
 		expect(await screen.findByText('0.7477')).toBeInTheDocument();
 
-		// Config Diff: max_depth is identical (6), n_estimators differs (250 vs 100)
-		expect(screen.getByText('hyperparameters.max_depth')).toBeInTheDocument();
-		expect(screen.getByText('hyperparameters.n_estimators')).toBeInTheDocument();
-		fireEvent.click(screen.getByLabelText(/Chỉ hiện tham số khác biệt/i));
+		// Chart tabs & export preview modal
+		fireEvent.click(screen.getByRole('tab', { name: /Top-K Cảnh báo/i }));
+		fireEvent.click(screen.getByRole('tab', { name: /Đánh đổi Hiệu năng/i }));
+		fireEvent.click(screen.getByRole('button', { name: 'LaTeX' }));
+		expect(await screen.findByText(/\\begin\{tabular\}/)).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('button', { name: 'Đóng hộp thoại xuất bảng' }));
+
+		// Config Diff defaults to onlyDiff=true: max_depth (identical=6) hidden, n_estimators visible
 		expect(screen.queryByText('hyperparameters.max_depth')).not.toBeInTheDocument();
 		expect(screen.getByText('hyperparameters.n_estimators')).toBeInTheDocument();
+		fireEvent.click(screen.getByLabelText(/Chỉ hiện tham số khác biệt/i));
+		expect(screen.getByText('hyperparameters.max_depth')).toBeInTheDocument();
 
 		cmpView.unmount();
 

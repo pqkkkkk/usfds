@@ -173,4 +173,39 @@ describe('comparisonExport (ISS-078)', () => {
 		expect(missingGrid.f1_score).toBeNull();
 		expect(missingGrid.best_mcc).toBeNull();
 	});
+
+	it('resolves best_f2, best_mcc, fpr_1, fpr_5, recall_at_fpr_1, and auc_pr_card', () => {
+		const richRun: ComparableTrainingRunItem = {
+			...SAMPLE_RUNS[0],
+			custom_metrics: {
+				pr_auc: 0.88,
+				roc_auc: 0.96,
+				auc_pr_card: 0.84,
+				roc_curve: { fpr: [0, 0.01, 0.05, 1], tpr: [0, 0.62, 0.85, 1] },
+				threshold_tuning_grid: [
+					{ threshold: 0.25, precision: 0.5, recall: 0.9, f1_score: 0.64, f2_score: 0.78, accuracy: 0.94, mcc: 0.6, tp: 90, fp: 45, fn: 10, tn: 855 },
+					{ threshold: 0.45, precision: 0.8, recall: 0.8, f1_score: 0.8, f2_score: 0.8, accuracy: 0.98, mcc: 0.77, tp: 80, fp: 20, fn: 20, tn: 880 },
+					{ threshold: 0.75, precision: 0.92, recall: 0.6, f1_score: 0.73, f2_score: 0.64, accuracy: 0.98, mcc: 0.71, tp: 60, fp: 5, fn: 40, tn: 895 },
+				],
+			},
+		};
+
+		const f2 = resolveRunMetricsAtThreshold(richRun, 'best_f2', 0.5);
+		expect(f2.threshold).toBe(0.45);
+		expect(f2.auc_pr_card).toBe(0.84);
+		expect(f2.recall_at_fpr_1).toBeCloseTo(0.62, 4);
+		expect(f2.recall_at_fpr_5).toBeCloseTo(0.85, 4);
+
+		const mcc = resolveRunMetricsAtThreshold(richRun, 'best_mcc', 0.5);
+		expect(mcc.threshold).toBe(0.45);
+		expect(mcc.mcc).toBe(0.77);
+
+		const fpr1 = resolveRunMetricsAtThreshold(richRun, 'fpr_1', 0.5);
+		expect(fpr1.threshold).toBe(0.75);
+		expect(fpr1.fpr).toBeCloseTo(5 / 900, 5);
+
+		const fpr5 = resolveRunMetricsAtThreshold(richRun, 'fpr_5', 0.5);
+		expect(fpr5.threshold).toBe(0.25);
+	});
 });
+

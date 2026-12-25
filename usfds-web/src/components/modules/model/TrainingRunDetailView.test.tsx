@@ -107,12 +107,15 @@ describe('TrainingRunDetailView', () => {
 		expect(screen.getByText('Best MCC')).toBeInTheDocument();
 		expect(screen.getAllByText('0.7456').length).toBeGreaterThanOrEqual(1);
 		expect(screen.getByText('0.9012')).toBeInTheDocument();
-		expect(screen.getByText(/0\.8765/)).toBeInTheDocument();
+		expect(screen.getAllByText(/0\.8765/).length).toBeGreaterThanOrEqual(1);
 		expect(screen.getByText(/Best MCC \(0\.42\)/)).toBeInTheDocument();
 		expect(screen.getByText(/Đường cong PR theo Thẻ/)).toBeInTheDocument();
 		expect(screen.getByText(/card_id/)).toBeInTheDocument();
 		expect(screen.getByText('1,200')).toBeInTheDocument();
 		expect(screen.getByText('5')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Tỷ lệ %' })).toBeInTheDocument();
+		expect(screen.getAllByTestId('operating-point-marker').length).toBeGreaterThanOrEqual(2);
+		expect(screen.queryByText(/Row %/)).not.toBeInTheDocument();
 		expect(screen.queryByText(/Youden J/)).not.toBeInTheDocument();
 		expect(screen.queryByText(/Recall ≥ 90%/)).not.toBeInTheDocument();
 		expect(screen.queryByText(/Phân bố điểm/)).not.toBeInTheDocument();
