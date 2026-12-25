@@ -2,6 +2,17 @@
 
 Completed work, newest first. Updated at merge time (see `AGENTS.md` §0.1). Issue IDs refer to `docs/issues/README.md`.
 
+## 2026-12-25 — UI/UX Redesign (Model Comparison, Training Config, Run Detail & Detection Policy) & ISS-080 Evaluation Plan
+Plan: `.plan/usfds_e2e_evaluation_and_testing.md` (ISS-080) · Board: `.plan/BOARD.md`
+
+- Web (`usfds-web/src/{utils/comparisonExport,hooks/useModelComparison,components/modules/{model/{ModelComparisonView,ModelHubView,TrainingPreprocessingSection,TrainingWizardView,TrainingRunDetailView,comparison/{InteractiveCurveSvg,ComparisonKpiTable,ComparisonChartsPanel,ComparisonConfigDiff}},detection/{DecisionPolicyEditor,DetectionJobWizardView,DetectionResultExplorerView},project_management/ProjectSettingsView}}.ts(x)`):
+  - Added theme-aware `InteractiveCurveSvg` (`InteractiveLineChart`, `InteractiveGroupedBarChart`, `InteractiveTradeoffScatter` with Pareto frontier, crosshair tooltips, operating-point marker halo, and `useTheme()` tokens).
+  - Redesigned Model Comparison (`/models/compare`): 4-card Winner Summary Strip, `"Chỉ hiện cùng tập dữ liệu"` filter, 6 operating-point threshold modes (`Tối ưu F1/F2/MCC`, `FPR ≤ 1%`, `FPR ≤ 5%`, `Ngưỡng chung` + slider), Core/Full sortable KPI table (`aria-sort` + `role="status"` live region), 4-tab interactive charts (`ROC & PR` with `[0–10%]` FPR zoom, `PR theo thẻ (Card-level)`, `Top-K Cảnh báo`, `Đánh đổi Hiệu năng / Thời gian` Pareto scatter), collapsible Vietnamese Config Diff (`onlyDiff=true` default), and extended CSV / Markdown / LaTeX export preview modal.
+  - Redesigned Training Wizard & Run Detail: sticky grouped model catalog, 1-line live summary strip, 3-tab Step 2 (`Siêu tham số` | `Tiền xử lý` | `Chọn đặc trưng`), flattened `divide-y` preprocessing list, group & auto-detected `Nhóm cột V` (`≥10` `^V\d+$` cols) feature filter chips, collapsed `selected_features` disclosures, `TrainingRunDetailView` upgraded to `InteractiveLineChart` with live operating-point marker + `Recall @ FPR 1%` KPI/preset, and Vietnamese copy cleanup across `ModelHubView`, `DetectionResultExplorerView`, and `ProjectSettingsView`.
+  - Redesigned Detection Wizard & Decision Policy Editor: adaptive 1-vs-multi-model disclosure, clean Vietnamese copy (internal `M1..M5`/`H1..H4` codes removed), 4 native radio cards, color-coded 3×3 matrix, `% Mô hình / % Luật` blend slider, collapsible advanced guard, and sticky live `Thử nhanh chính sách quyết định` simulator reading actual `decisionPolicy`.
+- Docs & Planning: recorded `ISS-080` (`docs/issues/12-25-2026.md`, `docs/issues/README.md`, `.plan/BOARD.md`) and `.plan/usfds_e2e_evaluation_and_testing.md` (unblocked by this UI redesign), and synced `docs/design-system.md` & `docs/features/detection/user-flow-and-ui-design.md`.
+- Verified: `./scripts/test.sh web` (`3/3` pretest guards, `45/45` Vitest files / `159/159` tests), `npm --prefix usfds-web run build`, `npm --prefix usfds-web run lint` (`0 errors`, `88` pre-existing warnings).
+
 ## 2026-12-23 — ISS-079: Pluggable Multi-Model & Multi-Rule Detection Decision Engine (TASK-107)
 Plan: `.plan/detection_decision_engine.md` · Board: `.plan/BOARD.md`
 

@@ -1,5 +1,5 @@
 # UI/UX Design Foundation
-<!-- [26-11-28] English translation; synced Tailwind RGB tokens, Light Mode rules, type scale utilities, and stepper flow with usfds-web (ISS-059). -->
+<!-- [26-11-28] English translation; synced Tailwind RGB tokens, Light Mode rules, type scale utilities, and stepper flow with usfds-web (ISS-059). [26-12-25] Added interactive SVG chart primitives, clean Vietnamese UI copy rule, and tablist/table a11y notes. -->
 
 This document defines the **Design System Foundations**, the **Global Layout Architecture**, the three-layer design token architecture, and the **Accessibility & Interaction Guidelines** for the whole **USFDS** (Unified System for Fraud Detection & Scoring).
 
@@ -227,8 +227,9 @@ In `usfds-web`, Tailwind utility classes (`tailwind.config.js`) bind to RGB chan
 
 **Mandatory theme rules for `usfds-web` components:**
 1. **Never use `text-white` for headings, labels, or table cells on cards/panels** — `text-white` does not invert in Light Mode. Always use `text-slate-100` (primary) or `text-slate-200`. Reserve `text-white` strictly for solid colored buttons/pills (e.g. `bg-brand-600 text-white`).
-2. **Never hardcode hex colors in Recharts, Cytoscape, or custom SVG** — read `chartTokens` (`gridStroke`, `gridSubtleStroke`, `axisStroke`, `axisTick`, `axisLabel`, `tooltipBg`, `tooltipBorder`, `tooltipText`, `canvasDot`, `inactiveBar`) from `useTheme()`.
+2. **Never hardcode hex colors in Recharts, Cytoscape, or custom SVG** — read `chartTokens` (`gridStroke`, `gridSubtleStroke`, `axisStroke`, `axisTick`, `axisLabel`, `tooltipBg`, `tooltipBorder`, `tooltipText`, `canvasDot`, `inactiveBar`) from `useTheme()`. For custom interactive evaluation charts, reuse `InteractiveCurveSvg` (`InteractiveLineChart`, `InteractiveGroupedBarChart`, `InteractiveTradeoffScatter`, `getComparisonSeriesColor`). <!-- [26-12-25] -->
 3. **Reuse shared primitives** (`Card`, `Button`, `Badge`, `EmptyState`, `PageHeader`, `WorkspaceStepper`, `InspectorDrawer`) instead of reinventing surface styles.
+4. **Plain Vietnamese UI copy & progressive disclosure** — never surface internal architecture, issue, or policy codes (`INV-NNN`, `ISS-NNN`, `M1–M5`, `H1–H4`, `Tầng 1/2/3`, or raw JSON keys as sole labels) in user-facing labels; keep advanced controls behind adaptive or collapsible disclosure. <!-- [26-12-25] -->
 
 ---
 
@@ -344,3 +345,6 @@ To meet enterprise standards and pass UX testing:
 4. **Screen Reader Support:**
    - Complex data tables have a `caption`; columns have `scope="col"`.
    - Progress bars carry `role="progressbar"`, `aria-valuenow`, `aria-valuemin="0"`, `aria-valuemax="100"`.
+5. **Interactive Tabs & Sortable Tables:** <!-- [26-12-25] -->
+   - Interactive view tabs use `role="tablist"` / `role="tab"` / `aria-selected` with Left/Right/Home/End keyboard navigation.
+   - Sortable data tables expose `aria-sort` on headers and announce sort changes via a `role="status"` live region.
