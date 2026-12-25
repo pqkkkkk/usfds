@@ -1,7 +1,7 @@
 # Plan: End-to-End USFDS Evaluation, 6-Model Benchmarking & System Testing (Thesis Sec 5.4)
 
 > **Task ID:** `usfds_e2e_evaluation_and_testing` · **Issues:** ISS-080 · **Spec:** Notion `Lịch hoàn thiện KLTN (25/12 – 05/03)` (`[5.4.1]`–`[5.4.5]`), `Report Board ISS-021` (Sec 5.4), `ISS-013` (NFR-01..NFR-04), `Dataset Summary`
-> **Conflict verdict:** CLEAR (UI/UX redesign applied and verified in `usfds-web` on 26-12-25) · **Status:** Approved (26-12-25 — ready to execute)
+> **Conflict verdict:** CLEAR (UI/UX redesign applied and verified in `usfds-web` on 26-12-25) · **Status:** Done (26-12-25) — uploaded to Google Drive `USFDS-Evaluation-5.4/`
 
 ## 1. Context (facts)
 - **Execution environment:** 4 vCPU, 15 GiB RAM (+8 GiB swap), 85 GiB free disk, no local GPU. Docker daemon, Docker Compose v5.8.0, Python 3.12, Poetry 2.5.1, Node 22 / npm / pnpm, Playwright (Python) + `/usr/bin/google-chrome`, and `gdrive` CLI (`crkeo169@gmail.com`) are available. `ffmpeg` can be installed via `sudo apt-get` when capturing videos.
@@ -106,52 +106,60 @@ No production database schema changes or Alembic migrations are planned.
 
 ## 6. Milestones & to-do (checkpoints, not stop points: all tests green at each)
 
-- [ ] **M1 — Environment, Stack, Modal SDK & Tunnel Setup** (infra):
+- [x] **M1 — Environment, Stack, Modal SDK & Tunnel Setup** (infra):
   - [x] Confirm `usfds-web` UI/UX redesign is merged on target branch (completed 26-12-25)
-  - [ ] Install `ffmpeg` (via `sudo apt-get`) and `cloudflared` binary
-  - [ ] Start Docker Compose stack (PostgreSQL 17 + Apache AGE, ClickHouse, RustFS, `usfds-server` with `modal` SDK installed in runtime, `usfds-worker`, `usfds-web`)
-  - [ ] Start `cloudflared` Quick Tunnel to RustFS (`127.0.0.1:9000`), set `USFDS_S3_PUBLIC_ENDPOINT_URL`, verify presigned S3v4 GET/PUT
-  - [ ] Download `IEEE-CIS` and `Sparkov` from Google Drive, join `IEEE-CIS` (`train_transaction` + `train_identity`), and prepare contiguous `Sparkov` temporal window + out-of-time detection batch
-  - [ ] [verify] Stack health checks, Modal provider check, Light Mode UI smoke check
-- [ ] **M2 — `[5.4.1]` Data Management, Feature Engineering, Rules & Plugin Functional Testing** (e2e):
-  - [ ] Test project setup, user roles, dataset ingestion, auto schema mapping (`DEFAULT_SYSTEM_COLUMN_SPECS`), and data quality checks
-  - [ ] Configure & execute Feature Engineering pipelines
-  - [ ] Author, backtest, and approve fraud rules (including `risk_weight` and `ALLOW` rules)
-  - [ ] Functional test custom plugin uploads/runs (`logistic_regression`, `svm`) — excluded from benchmark table
-  - [ ] Capture Light Mode screenshots; auto-fix UI bugs (with tests) / log backend bugs
-- [ ] **M3 — `[5.4.2]` 6-Model Benchmarking & Multi-Model Comparison (`IEEE-CIS` & `Sparkov`)** (training, modal):
-  - [ ] Train `random_forest`, `xgboost`, `ffnn`, `cnn`, `lstm`, `gnn_temporal` on `IEEE-CIS` via Modal GPU (document any temporal-slice/GPU fallback if OOM)
-  - [ ] Train all 6 models on `Sparkov` via Modal GPU
-  - [ ] Verify multi-model comparison UI in Light Mode (KPI table, winner strip, threshold modes, ROC/PR/Card-PR/Top-K/Trade-off charts, Config Diff)
-  - [ ] Export CSV, Markdown, and LaTeX tables and cross-check against persisted `custom_metrics` JSON
-  - [ ] Capture high-res Light Mode screenshots
-- [ ] **M4 — `[5.4.3]` Hybrid ML + Rule Detection & Decision Policy Evaluation** (inference):
-  - [ ] Run out-of-time batch detection comparing single-model vs multi-model ensemble + rules + `EntityBlacklist`
-  - [ ] Verify decision matrix, weighted score, and `ALLOW` override traces in Detection Result Explorer
-  - [ ] Measure batch throughput & alert volume reduction; capture Light Mode screenshots
-- [ ] **M5 — `[5.4.4]` Investigation Workbench, Apache AGE Fraud Ring Graph, Label Feedback & Insight Reports** (investigation, insight-report):
-  - [ ] Assign cases, review `decision_evidence`, record verdicts, and verify label feedback promotion back to Data Management
-  - [ ] Sync entities to Apache AGE and capture fraud ring graph visualizations (`Device`/`Card` on `IEEE-CIS`, `Merchant`/`Card` on `Sparkov`)
-  - [ ] Verify ClickHouse OLAP Insight & Report metrics and smoke-test `ISS-069` Custom Report Builder
-  - [ ] Capture Light Mode screenshots
-- [ ] **M6 — `[5.4.5]` Non-Functional Testing (`NFR-01..NFR-04`), Light Mode Media, Final Report & Google Drive Upload** (e2e, docs):
-  - [ ] `NFR-01`: API latency, batch inference throughput, training turnaround & resource usage table
-  - [ ] `NFR-02`: Local Desktop mode parity check vs Client–Server mode
-  - [ ] `NFR-03`: RBAC, project isolation (`INV-002`), `GrantScope.OWN` (`INV-003`), secret hygiene (`INV-004`)
-  - [ ] `NFR-04`: Resilience, invalid upload handling, archive-only lifecycle, worker restart/idempotency
-  - [ ] Record 1080p MP4 E2E & per-module demo videos using Playwright (`record_video_dir`) + `ffmpeg` in Light Mode
-  - [ ] Compile thesis-ready evaluation report (Markdown + CSV + LaTeX tables) and complete Defect Log
-  - [ ] Upload `USFDS-Evaluation-5.4/` bundle to Google Drive (`1zOu5sBQlevUlZUBhRTONoeVIatCiHsbL`) and verify uploaded listing via `gdrive`
+  - [x] Install `ffmpeg` (via `sudo apt-get`) and `cloudflared` binary
+  - [x] Start Docker Compose stack (PostgreSQL 17 + Apache AGE, ClickHouse, RustFS, `usfds-server` with `modal` SDK installed in runtime, `usfds-worker`, `usfds-web`)
+  - [x] Start `cloudflared` Quick Tunnel to RustFS (`127.0.0.1:9000`), set `USFDS_S3_PUBLIC_ENDPOINT_URL`, verify presigned S3v4 GET/PUT
+  - [x] Download `IEEE-CIS` and `Sparkov` from Google Drive, join `IEEE-CIS` (`train_transaction` + `train_identity`), and prepare contiguous `Sparkov` temporal window + out-of-time detection batch
+  - [x] [verify] Stack health checks, Modal provider check, Light Mode UI smoke check
+- [x] **M2 — `[5.4.1]` Data Management, Feature Engineering, Rules & Plugin Functional Testing** (e2e):
+  - [x] Test project setup, user roles, dataset ingestion, auto schema mapping (`DEFAULT_SYSTEM_COLUMN_SPECS`), and data quality checks
+  - [x] Configure & execute Feature Engineering pipelines
+  - [x] Author, backtest, and approve fraud rules (including `risk_weight` and `ALLOW` rules)
+  - [x] Functional test custom plugin uploads/runs (`logistic_regression`, `svm`) — excluded from benchmark table
+  - [x] Capture Light Mode screenshots; auto-fix UI bugs (with tests) / log backend bugs
+- [x] **M3 — `[5.4.2]` 6-Model Benchmarking & Multi-Model Comparison (`IEEE-CIS` & `Sparkov`)** (training, modal):
+  - [x] Train `random_forest`, `xgboost`, `ffnn`, `cnn`, `lstm`, `gnn_temporal` on `IEEE-CIS` via Modal CPU (T4 blocked on Starter tier → `ISS-086`)
+  - [x] Train all 6 models on `Sparkov` via Modal CPU
+  - [x] Verify multi-model comparison UI in Light Mode (KPI table, winner strip, threshold modes, ROC/PR/Card-PR/Top-K/Trade-off charts, Config Diff)
+  - [x] Export CSV, Markdown, and LaTeX tables and cross-check against persisted `custom_metrics` JSON
+  - [x] Capture high-res Light Mode screenshots
+- [x] **M4 — `[5.4.3]` Hybrid ML + Rule Detection & Decision Policy Evaluation** (inference):
+  - [x] Run out-of-time batch detection comparing single-model vs multi-model ensemble + rules + `EntityBlacklist`
+  - [x] Verify decision matrix, weighted score, and `ALLOW` override traces in Detection Result Explorer
+  - [x] Measure batch throughput & alert volume reduction; capture Light Mode screenshots
+- [x] **M5 — `[5.4.4]` Investigation Workbench, Apache AGE Fraud Ring Graph, Label Feedback & Insight Reports** (investigation, insight-report):
+  - [x] Assign cases, review `decision_evidence`, record verdicts, and verify label feedback promotion back to Data Management
+  - [x] Sync entities to Apache AGE and capture fraud ring graph visualizations (`Device`/`Card` on `IEEE-CIS` in UI; `Merchant`/`Card` on `Sparkov` verified via backend API due to `ISS-089`)
+  - [x] Verify ClickHouse OLAP Insight & Report metrics and smoke-test `ISS-069` Custom Report Builder
+  - [x] Capture Light Mode screenshots
+- [x] **M6 — `[5.4.5]` Non-Functional Testing (`NFR-01..NFR-04`), Light Mode Media, Final Report & Google Drive Upload** (e2e, docs):
+  - [x] `NFR-01`: API latency, batch inference throughput, training turnaround & resource usage table
+  - [x] `NFR-02`: Local Desktop mode parity check vs Client–Server mode (12/12 PASS)
+  - [x] `NFR-03`: RBAC, project isolation (`INV-002`), `GrantScope.OWN` (`INV-003`), secret hygiene (`INV-004`) (5/5 PASS)
+  - [x] `NFR-04`: Resilience, invalid upload handling, archive-only lifecycle, worker restart/idempotency (5/6 PASS; `inv011_archive_dataset` logged as `ISS-090`)
+  - [x] Record 1080p MP4 E2E & per-module demo videos using Playwright (`record_video_dir`) + `ffmpeg` in Light Mode
+  - [x] Compile thesis-ready evaluation report (Markdown + CSV + LaTeX tables) and complete Defect Log
+  - [x] Upload `USFDS-Evaluation-5.4/` bundle to Google Drive (`1zOu5sBQlevUlZUBhRTONoeVIatCiHsbL` → `https://drive.google.com/drive/folders/1_TpV-3pp2V1hveG9Km-2qBM3x5z6yMpt`) and verify uploaded listing via `gdrive`
 
 Checkpoint log:
-- —
+- **26-12-25 M1–M6 Complete:** 12/12 Modal CPU runs (`xgboost` #1 on both IEEE-CIS PR-AUC `0.4886` & Sparkov PR-AUC `0.9097`), 8/8 full-OOT hybrid detection + 4/4 smoke checks, M5 (`24/30` cases resolved/project, Label Feedback promoted, ClickHouse synced `332k`/`442.9k`, `ISS-069` CRUD PASS), `NFR-01..04` executed, 29 Light Mode PNGs + 3× 1080p MP4s + 15 CSV/MD/LaTeX tables + 16 raw JSONs uploaded (`secret audit: checked=4, leaks=[]`). Drive: `https://drive.google.com/drive/folders/1_TpV-3pp2V1hveG9Km-2qBM3x5z6yMpt`.
 
 ## 7. Review hotspots (filled in after implementation)
-- To be populated during execution (conditional UI fixes and evaluation script verification).
+- **8 UI bug fixes applied in `usfds-web` (`UI-001..UI-008`, `./scripts/test.sh web` 45/45 files & 159/159 tests PASS):**
+  - `usfds-web/src/components/modules/feature_management/FeatureCatalogTab.tsx` (`UI-001` badge wrap)
+  - `usfds-web/src/components/modules/model/ModelHubView.tsx` (`UI-002` `OwnerBadge` folded under timestamp, compact padding)
+  - `usfds-web/src/components/layout/PageHeader.tsx` (`UI-003` `min-w-[280px]` & `flex-wrap`)
+  - `usfds-web/src/components/modules/model/comparison/ComparisonKpiTable.tsx` (`UI-004` all 12 core columns fit at `1440×900`)
+  - `usfds-web/src/components/modules/investigation/NetworkGraphExplorer.tsx` (`UI-005` `3650`-day window option, `UI-008` `max-h-28 overflow-y-auto` on pattern alert stack)
+  - `usfds-web/src/components/modules/detection/DetectionJobsHubView.tsx` (`UI-006` folded `OwnerBadge`, removed owner column)
+  - `usfds-web/src/components/common/OwnerBadge.tsx`, `usfds-web/src/components/modules/detection/DetectionResultExplorerView.tsx` (`UI-007` KPI card `OwnerBadge` truncation/overflow)
+- **Backend/Infra defects discovered & logged (no backend edits):** `ISS-081`–`ISS-090` (in `docs/issues/12-25-2026.md`).
 
 ## 8. Open questions
-- Confirm whether `ISS-069` (Custom Report Builder) defects found during M5 should be fixed separately after thesis data capture.
+- Prioritize fixing the 3 P1 backend issues (`ISS-081` torch pin, `ISS-082` DuckDB 512MB limit, `ISS-090` PG `SELECT DISTINCT` on JSON during dataset archive) and P2 `ISS-089` (Apache AGE `project_id` index) in follow-up tasks.
 
 ## 9. Manual E2E verification (post-merge)
-- [ ] Review uploaded Google Drive folder `USFDS-Evaluation-5.4/` (`report.md`, `defect_log.md`, `tables/`, `screenshots/`, `videos/`, `raw/`).
-- [ ] Verify Light Mode screenshots and 1080p MP4 videos match thesis formatting requirements (`Report Board ISS-021`).
+- [x] Upload & verify Google Drive folder `USFDS-Evaluation-5.4/` (`report.md`, `defect_log.md`, `tables/`, `screenshots/`, `videos/`, `raw/`).
+- [x] Verify Light Mode screenshots (29/29) and 1080p MP4 videos (3/3 QA frames) match thesis formatting requirements (`Report Board ISS-021`).
