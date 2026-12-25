@@ -271,12 +271,12 @@ export function FeatureCatalogTab({
 												}`}
 											>
 												<td className="py-2.5 px-3">
-													<div className="flex items-center gap-2">
+													<div className="flex items-center flex-wrap gap-1.5">
 														<span className="font-mono font-semibold text-slate-100">
 															{item.feature_key}
 														</span>
 														<span
-															className={`px-1.5 py-0.5 rounded text-[10px] border ${
+															className={`px-1.5 py-0.5 rounded text-[10px] border whitespace-nowrap shrink-0 ${
 																item.is_builtin
 																	? 'bg-slate-800 text-slate-300 border-slate-700'
 																	: 'bg-brand-500/10 text-brand-300 border-brand-500/30'
@@ -285,12 +285,12 @@ export function FeatureCatalogTab({
 															{item.is_builtin ? 'Built-in' : 'Custom'}
 														</span>
 														{item.requires_label && (
-															<span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/30">
+															<span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/30 whitespace-nowrap shrink-0">
 																Cần nhãn
 															</span>
 														)}
 														{item.status === 'ARCHIVED' && (
-															<span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">
+															<span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 whitespace-nowrap shrink-0">
 																<Archive className="w-3 h-3" />
 																<span>Đã lưu trữ</span>
 															</span>

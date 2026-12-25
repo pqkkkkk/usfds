@@ -638,6 +638,7 @@ export function NetworkGraphExplorer({
 						<option value={30}>30 ngày</option>
 						<option value={90}>90 ngày</option>
 						<option value={365}>365 ngày</option>
+						<option value={3650}>10 năm (toàn bộ)</option>
 					</select>
 
 					<button type="submit" className={`${BUTTON_PRIMARY_CLASS} focus-ring`}>
@@ -724,7 +725,7 @@ export function NetworkGraphExplorer({
 			)}
 
 			{patterns.length > 0 && (
-				<div className="flex flex-wrap gap-2">
+				<div className="max-h-28 overflow-y-auto pr-1 flex flex-wrap gap-2">
 					{patterns.map((pattern) => {
 						const key = `${pattern.pattern_type}:${pattern.node_id}`;
 						const isActive = activePatternKey === key;

@@ -452,24 +452,23 @@ export const ModelHubView: React.FC = () => {
 							<table className="w-full text-left border-collapse">
 								<caption className="sr-only">Danh sách các lần chạy huấn luyện mô hình</caption>
 								<thead>
-									<tr className="border-b border-dark-800 bg-dark-950/40 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-										<th scope="col" className="py-3 px-3 w-10">Chọn</th>
-										<th scope="col" className="py-3 px-4">Tên lượt chạy</th>
-										<th scope="col" className="py-3 px-4">Thuật toán / Mô hình</th>
-										<th scope="col" className="py-3 px-4">Phiên bản</th>
-										<th scope="col" className="py-3 px-4">Trạng thái</th>
-										<th scope="col" className="py-3 px-4">Chủ sở hữu</th>
-										<th scope="col" className="py-3 px-4 text-right">PR-AUC</th>
-										<th scope="col" className="py-3 px-4 text-right">ROC-AUC</th>
-										<th scope="col" className="py-3 px-4 text-right">F1-Score</th>
-										<th scope="col" className="py-3 px-4 text-right">CP@100</th>
-										<th scope="col" className="py-3 px-4 text-right">P@100</th>
-										<th scope="col" className="py-3 px-4 text-right">Best MCC</th>
-										<th scope="col" className="py-3 px-4 text-right">Thời lượng</th>
-										<th scope="col" className="py-3 px-4 text-right">Thao tác</th>
+									<tr className="border-b border-dark-800 bg-dark-950/40 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+										<th scope="col" className="py-2.5 px-2 w-8 text-center">Chọn</th>
+										<th scope="col" className="py-2.5 px-2">Lượt chạy</th>
+										<th scope="col" className="py-2.5 px-2">Mô hình</th>
+										<th scope="col" className="py-2.5 px-2 whitespace-nowrap">Phiên bản</th>
+										<th scope="col" className="py-2.5 px-2 whitespace-nowrap">Trạng thái</th>
+										<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">PR-AUC</th>
+										<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">ROC-AUC</th>
+										<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">F1</th>
+										<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">CP@100</th>
+										<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">P@100</th>
+										<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">Best MCC</th>
+										<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">Tgian</th>
+										<th scope="col" className="py-2.5 px-2 text-right whitespace-nowrap">Thao tác</th>
 									</tr>
 								</thead>
-								<tbody className="divide-y divide-dark-800/70 text-xs">
+								<tbody className="divide-y divide-dark-800/70 text-[11px]">
 									{filteredRuns.map((run) => {
 											const modelObj = run.model_id ? modelMap[run.model_id] : undefined;
 											const versionObj = run.version_id ? versionByIdMap[run.version_id] : undefined;
@@ -485,7 +484,7 @@ export const ModelHubView: React.FC = () => {
 													key={run.run_id}
 													className="hover:bg-dark-800/40 transition"
 												>
-													<td className="py-3 px-3">
+													<td className="py-2.5 px-2 text-center">
 														<input
 															type="checkbox"
 															aria-label={`Chọn lượt chạy ${run.run_name}`}
@@ -498,20 +497,27 @@ export const ModelHubView: React.FC = () => {
 															className="rounded border-dark-700 bg-dark-950 text-brand-500 disabled:opacity-30"
 														/>
 													</td>
-													<td className="py-3 px-4">
+													<td className="py-2.5 px-2 max-w-[190px]">
 														<button
 															type="button"
 															onClick={() => navigate(`/models/runs/${run.run_id}`)}
-															className="font-semibold text-slate-100 hover:text-brand-400 transition text-left"
+															className="font-semibold text-slate-100 hover:text-brand-400 transition text-left truncate block max-w-full"
+															title={run.run_name}
 														>
 															{run.run_name}
 														</button>
-														<div className="text-[10px] font-mono text-slate-500 mt-0.5">
-															{new Date(run.created_at).toLocaleString('vi-VN')}
+														<div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+															<span className="text-[10px] font-mono text-slate-500 whitespace-nowrap">
+																{new Date(run.created_at).toLocaleString('vi-VN')}
+															</span>
+															<OwnerBadge owner={run.owner} userId={run.user_id} />
 														</div>
 													</td>
-													<td className="py-3 px-4">
-														<div className="font-medium text-slate-200">
+													<td className="py-2.5 px-2 max-w-[150px]">
+														<div
+															className="font-medium text-slate-200 truncate"
+															title={modelObj?.display_name || modelObj?.model_name || 'Mô hình không xác định'}
+														>
 															{modelObj?.display_name || modelObj?.model_name || 'Mô hình không xác định'}
 														</div>
 														{modelObj && (
@@ -520,9 +526,9 @@ export const ModelHubView: React.FC = () => {
 															</span>
 														)}
 													</td>
-													<td className="py-3 px-4 font-mono">
+													<td className="py-2.5 px-2 font-mono whitespace-nowrap">
 														{versionObj ? (
-															<div className="flex items-center gap-1.5">
+															<div className="flex items-center gap-1">
 																<span className="text-slate-200">{formatModelVersion(versionObj.semver)}</span>
 																{renderVersionStatusBadge(versionObj.status)}
 															</div>
@@ -530,39 +536,36 @@ export const ModelHubView: React.FC = () => {
 															<span className="text-slate-500">—</span>
 														)}
 													</td>
-													<td className="py-3 px-4">{renderRunStatusBadge(run.status)}</td>
-													<td className="py-3 px-4">
-														<OwnerBadge owner={run.owner} userId={run.user_id} />
-													</td>
-													<td className="py-3 px-4 text-right font-mono tabular-nums text-slate-100">
+													<td className="py-2.5 px-2 whitespace-nowrap">{renderRunStatusBadge(run.status)}</td>
+													<td className="py-2.5 px-1.5 text-right font-mono tabular-nums text-slate-100 whitespace-nowrap">
 														{typeof prAuc === 'number' ? prAuc.toFixed(4) : '—'}
 													</td>
-													<td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200">
+													<td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
 														{typeof rocAuc === 'number' ? rocAuc.toFixed(4) : '—'}
 													</td>
-													<td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200">
+													<td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
 														{typeof run.f1_score === 'number' ? run.f1_score.toFixed(4) : '—'}
 													</td>
-													<td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-300">
+													<td className="py-2.5 px-2 text-right font-mono tabular-nums text-emerald-300 whitespace-nowrap">
 														{typeof cpAt100 === 'number' ? cpAt100.toFixed(4) : '—'}
 													</td>
-													<td className="py-3 px-4 text-right font-mono tabular-nums text-brand-300">
+													<td className="py-2.5 px-2 text-right font-mono tabular-nums text-brand-300 whitespace-nowrap">
 														{typeof pAt100 === 'number' ? pAt100.toFixed(4) : '—'}
 													</td>
-													<td className="py-3 px-4 text-right font-mono tabular-nums text-amber-300">
+													<td className="py-2.5 px-2 text-right font-mono tabular-nums text-amber-300 whitespace-nowrap">
 														{typeof bestMcc === 'number' ? bestMcc.toFixed(4) : '—'}
 													</td>
-													<td className="py-3 px-4 text-right font-mono text-slate-400">
+													<td className="py-2.5 px-2 text-right font-mono text-slate-400 whitespace-nowrap">
 														{typeof run.duration_seconds === 'number'
 															? `${run.duration_seconds}s`
 															: '—'}
 													</td>
-													<td className="py-3 px-4 text-right">
-														<div className="inline-flex items-center gap-1.5">
+													<td className="py-2.5 px-2.5 text-right whitespace-nowrap">
+														<div className="inline-flex items-center gap-1">
 															<button
 																type="button"
 																onClick={() => navigate(`/models/runs/${run.run_id}`)}
-																className="px-2.5 py-1 rounded-lg bg-dark-800/70 hover:bg-dark-700 text-[11px] font-medium text-slate-200 transition inline-flex items-center gap-1"
+																className="px-2 py-1 rounded-lg bg-dark-800/70 hover:bg-dark-700 text-[11px] font-medium text-slate-200 transition inline-flex items-center gap-1"
 															>
 																<Eye className="w-3.5 h-3.5 text-brand-400" />
 																<span>Xem</span>
@@ -579,7 +582,7 @@ export const ModelHubView: React.FC = () => {
 																			model: modelObj,
 																		})
 																	}
-																	className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-300 transition inline-flex items-center gap-1"
+																	className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-semibold text-emerald-300 transition inline-flex items-center gap-1"
 																>
 																	<Rocket className="w-3 h-3" />
 																	<span>Kích hoạt</span>

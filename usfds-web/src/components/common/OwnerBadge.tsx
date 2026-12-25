@@ -35,11 +35,11 @@ export const OwnerBadge: React.FC<OwnerBadgeProps> = ({
 
 	return (
 		<span
-			className={`inline-flex items-center gap-1.5 text-xs text-slate-200 ${className}`}
+			className={`inline-flex items-center gap-1.5 text-xs text-slate-200 max-w-full min-w-0 ${className}`}
 			title={tooltipParts.join(' • ')}
 		>
 			<UserIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-			<span className="truncate max-w-[160px]">{primaryLabel}</span>
+			<span className="truncate min-w-0 max-w-[160px]">{primaryLabel}</span>
 		</span>
 	);
 };

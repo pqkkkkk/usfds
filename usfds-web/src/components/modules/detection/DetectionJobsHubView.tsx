@@ -305,15 +305,14 @@ export function DetectionJobsHubView() {
 								<caption className="sr-only">Danh sách phiên phát hiện gian lận</caption>
 								<thead>
 									<tr className="border-b border-dark-800 bg-dark-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-										<th scope="col" className="py-3 px-4">Phiên phát hiện</th>
-										<th scope="col" className="py-3 px-4">Nguồn đầu vào</th>
-										<th scope="col" className="py-3 px-4">Cấu hình kết hợp</th>
-										<th scope="col" className="py-3 px-4">Trạng thái</th>
-										<th scope="col" className="py-3 px-4">Chủ sở hữu</th>
-										<th scope="col" className="py-3 px-4 text-right">Bản ghi</th>
-										<th scope="col" className="py-3 px-4 text-right">Phân bổ quyết định</th>
-										<th scope="col" className="py-3 px-4 text-right">Thời lượng</th>
-										<th scope="col" className="py-3 px-4 text-right">Thao tác</th>
+										<th scope="col" className="py-3 px-2.5">Phiên phát hiện</th>
+										<th scope="col" className="py-3 px-2.5">Nguồn đầu vào</th>
+										<th scope="col" className="py-3 px-2.5">Cấu hình kết hợp</th>
+										<th scope="col" className="py-3 px-2.5">Trạng thái</th>
+										<th scope="col" className="py-3 px-2.5 text-right whitespace-nowrap">Bản ghi</th>
+										<th scope="col" className="py-3 px-2.5 text-right whitespace-nowrap">Phân bổ quyết định</th>
+										<th scope="col" className="py-3 px-2.5 text-right whitespace-nowrap">Thời lượng</th>
+										<th scope="col" className="py-3 px-2.5 text-right whitespace-nowrap">Thao tác</th>
 									</tr>
 								</thead>
 								<tbody className="divide-y divide-dark-800/70 text-xs">
@@ -351,13 +350,17 @@ export function DetectionJobsHubView() {
 												onClick={() => navigate(`/detection/jobs/${job.job_id}`)}
 												className="hover:bg-dark-850/70 cursor-pointer transition group"
 											>
-												<td className="py-3.5 px-4">
-													<div className="font-semibold text-slate-100 group-hover:text-brand-300 transition">
+												<td className="py-3 px-2.5 max-w-[205px]">
+													<div
+														className="font-semibold text-slate-100 group-hover:text-brand-300 transition truncate"
+														title={job.job_name || `Phiên-${job.job_id.slice(0, 8)}`}
+													>
 														{job.job_name || `Phiên-${job.job_id.slice(0, 8)}`}
 													</div>
-													<div className="text-[11px] text-slate-500 font-mono mt-0.5">
+													<div className="text-[11px] text-slate-500 font-mono mt-0.5 whitespace-nowrap">
 														{new Date(job.created_at).toLocaleString()}
 													</div>
+													<OwnerBadge owner={job.owner} userId={job.user_id} className="mt-1" />
 													{job.status === 'FAILED' && job.error_message && (
 														<div
 															className="text-[11px] text-rose-400 mt-1 max-w-xs truncate"
@@ -368,37 +371,37 @@ export function DetectionJobsHubView() {
 													)}
 												</td>
 
-												<td className="py-3.5 px-4">
+												<td className="py-3 px-2.5">
 													<div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-dark-850 text-[11px] text-slate-300">
 														{isArtifactSource ? (
 															<Database className="w-3 h-3 text-sky-400 shrink-0" />
 														) : (
 															<FileSpreadsheet className="w-3 h-3 text-emerald-400 shrink-0" />
 														)}
-														<span className="truncate max-w-[180px]">
+														<span className="truncate max-w-[140px]" title={inputLabel}>
 															{inputLabel}
 														</span>
 													</div>
-													<div className="text-[10px] text-slate-500 mt-0.5">
+													<div className="text-[10px] text-slate-500 mt-0.5 whitespace-nowrap">
 														{isArtifactSource
 															? 'Artifact RAW của dự án'
 															: 'Tải tệp trực tiếp'}
 													</div>
 												</td>
 
-												<td className="py-3.5 px-4">
+												<td className="py-3 px-2.5 max-w-[180px]">
 													<div className="flex items-center gap-1.5 text-slate-200 font-medium">
 														<Cpu className="w-3.5 h-3.5 text-brand-400 shrink-0" />
-														<span>{modelTitle}</span>
+														<span className="truncate" title={modelTitle}>{modelTitle}</span>
 													</div>
-													<div className="flex items-center gap-2 mt-1 text-[11px] text-slate-400">
+													<div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-400">
 														{hasModel && (
-															<span className="font-mono text-slate-300">
-																θ = {job.score_threshold != null ? job.score_threshold.toFixed(2) : '0.50'}
+															<span className="font-mono text-slate-300 whitespace-nowrap">
+																θ={job.score_threshold != null ? job.score_threshold.toFixed(2) : '0.50'}
 															</span>
 														)}
 														<span
-															className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${job.use_rules
+															className={`px-1.5 py-0.5 rounded text-[10px] font-medium whitespace-nowrap ${job.use_rules
 																? 'bg-amber-500/15 text-amber-300'
 																: 'bg-dark-800 text-slate-500'
 																}`}
@@ -410,24 +413,20 @@ export function DetectionJobsHubView() {
 													</div>
 												</td>
 
-												<td className="py-3.5 px-4 whitespace-nowrap">
+												<td className="py-3 px-2.5 whitespace-nowrap">
 													<span
-														className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[10px] font-semibold whitespace-nowrap ${statusInfo.className}`}
+														className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold whitespace-nowrap ${statusInfo.className}`}
 													>
 														<StatusIcon className="w-3 h-3 shrink-0" />
 														{statusInfo.label}
 													</span>
 												</td>
 
-												<td className="py-3.5 px-4">
-													<OwnerBadge owner={job.owner} userId={job.user_id} />
-												</td>
-
-												<td className="py-3.5 px-4 text-right font-mono text-slate-200 whitespace-nowrap">
+												<td className="py-3 px-2.5 text-right font-mono text-slate-200 whitespace-nowrap">
 													{job.total_records != null ? job.total_records.toLocaleString() : '—'}
 												</td>
 
-												<td className="py-3.5 px-4 text-right whitespace-nowrap">
+												<td className="py-3 px-2.5 text-right whitespace-nowrap">
 													{job.status === 'FAILED' ? (
 														<div className="text-[11px] text-rose-400 font-mono flex items-center justify-end gap-1">
 															<AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -435,7 +434,7 @@ export function DetectionJobsHubView() {
 														</div>
 													) : (
 														<>
-															<div className="flex items-center justify-end gap-1.5 font-mono text-[11px] whitespace-nowrap">
+															<div className="flex items-center justify-end gap-1 font-mono text-[10px] whitespace-nowrap">
 																<span
 																	title="Chặn ngay (REJECT)"
 																	className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 whitespace-nowrap"
@@ -462,14 +461,14 @@ export function DetectionJobsHubView() {
 													)}
 												</td>
 
-												<td className="py-3.5 px-4 text-right font-mono text-slate-400 whitespace-nowrap">
+												<td className="py-3 px-2.5 text-right font-mono text-slate-400 whitespace-nowrap">
 													{job.execution_time_seconds != null
-														? `${job.execution_time_seconds.toFixed(2)}s`
+														? `${job.execution_time_seconds.toFixed(1)}s`
 														: '—'}
 												</td>
 
 												<td
-													className="py-3.5 px-4 text-right whitespace-nowrap"
+													className="py-3 px-2.5 text-right whitespace-nowrap"
 													onClick={(e) => e.stopPropagation()}
 												>
 													<button
@@ -477,7 +476,7 @@ export function DetectionJobsHubView() {
 														onClick={() =>
 															navigate(`/detection/jobs/${job.job_id}`)
 														}
-														className="px-2.5 py-1.5 rounded-lg bg-dark-800 hover:bg-brand-600 text-slate-200 hover:text-white text-[11px] font-medium inline-flex items-center gap-1 transition whitespace-nowrap"
+														className="px-2 py-1.5 rounded-lg bg-dark-800 hover:bg-brand-600 text-slate-200 hover:text-white text-[11px] font-medium inline-flex items-center gap-1 transition whitespace-nowrap"
 													>
 														Xem kết quả
 														<ArrowUpRight className="w-3.5 h-3.5 shrink-0" />

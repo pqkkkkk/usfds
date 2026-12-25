@@ -95,13 +95,13 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 			return [
 				{ key: 'pr_auc', label: 'PR-AUC', decimals: 4, higherIsBetter: true },
 				{ key: 'roc_auc', label: 'ROC-AUC', decimals: 4, higherIsBetter: true },
-				{ key: 'auc_pr_card', label: 'AUC-PR Thẻ', decimals: 4, higherIsBetter: true },
-				{ key: 'recall_at_fpr_1', label: 'Recall @ FPR 1%', decimals: 1, higherIsBetter: true, isPercent: true },
+				{ key: 'auc_pr_card', label: 'PR Thẻ', decimals: 4, higherIsBetter: true },
+				{ key: 'recall_at_fpr_1', label: 'R@FPR1%', decimals: 1, higherIsBetter: true, isPercent: true },
 				{ key: 'f1_score', label: f1Label, decimals: 4, higherIsBetter: true },
 				{ key: mccKey, label: mccLabel, decimals: 4, higherIsBetter: true },
 				{ key: 'precision_at_100', label: 'P@100', decimals: 4, higherIsBetter: true },
 				{ key: 'cp_at_100', label: 'CP@100', decimals: 4, higherIsBetter: true },
-				{ key: 'duration_seconds', label: 'Thời gian', decimals: 0, higherIsBetter: false, isDuration: true },
+				{ key: 'duration_seconds', label: 'Tgian', decimals: 0, higherIsBetter: false, isDuration: true },
 			];
 		}
 
@@ -361,14 +361,14 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 				<table className="w-full text-left border-collapse text-xs">
 					<caption className="sr-only">Bảng xếp hạng chỉ số hiệu năng các lượt huấn luyện mô hình</caption>
 					<thead>
-						<tr className="border-b border-dark-800 text-xs font-semibold text-slate-400 bg-dark-850">
-							<th scope="col" className="py-2.5 px-3 whitespace-nowrap">
+						<tr className="border-b border-dark-800 text-[11px] font-semibold text-slate-400 bg-dark-850">
+							<th scope="col" className="py-2.5 px-2 whitespace-nowrap">
 								Chuẩn
 							</th>
-							<th scope="col" className="py-2.5 px-3 whitespace-nowrap">
+							<th scope="col" className="py-2.5 px-2 whitespace-nowrap">
 								Lượt chạy / Mô hình
 							</th>
-							<th scope="col" className="py-2.5 px-3 text-right whitespace-nowrap">
+							<th scope="col" className="py-2.5 px-1.5 text-right whitespace-nowrap">
 								Ngưỡng
 							</th>
 							{columns.map((col) => {
@@ -383,12 +383,12 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 										key={col.key}
 										scope="col"
 										aria-sort={ariaSort}
-										className="py-2.5 px-3 text-right whitespace-nowrap"
+										className="py-2.5 px-1.5 text-right whitespace-nowrap"
 									>
 										<button
 											type="button"
 											onClick={() => handleSort(col)}
-											className={`inline-flex items-center justify-end gap-1 hover:text-slate-100 transition cursor-pointer ${
+											className={`inline-flex items-center justify-end gap-0.5 hover:text-slate-100 transition cursor-pointer ${
 												isSorted ? 'text-brand-400 font-bold' : ''
 											}`}
 										>
@@ -407,7 +407,7 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 								);
 							})}
 							{colMode === 'full' && (
-								<th scope="col" className="py-2.5 px-3 text-right whitespace-nowrap">
+								<th scope="col" className="py-2.5 px-2 text-right whitespace-nowrap">
 									TP / FP / FN
 								</th>
 							)}
@@ -426,8 +426,8 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 											: 'hover:bg-dark-800/50 transition'
 									}
 								>
-									<td className="py-2.5 px-3">
-										<label className="inline-flex items-center gap-1.5 cursor-pointer">
+									<td className="py-2 px-2">
+										<label className="inline-flex items-center gap-1 cursor-pointer">
 											<input
 												type="radio"
 												name="comparison-baseline"
@@ -439,8 +439,8 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 											<span className="sr-only">Baseline</span>
 										</label>
 									</td>
-									<td className="py-2.5 px-3 whitespace-nowrap">
-										<div className="flex items-center gap-2">
+									<td className="py-2 px-2 max-w-[205px]">
+										<div className="flex items-center gap-1.5 min-w-0">
 											{dotColor && (
 												<span
 													className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -448,17 +448,17 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 												/>
 											)}
 											<div className="min-w-0">
-												<div className="flex items-center gap-2">
-													<span className="font-semibold text-slate-100">
+												<div className="flex items-center gap-1.5 min-w-0">
+													<span className="font-semibold text-slate-100 truncate" title={run.run_name}>
 														{run.run_name}
 													</span>
 													{isBaseline && (
-														<span className="px-1.5 py-0.5 rounded bg-brand-500/15 border border-brand-500/30 text-[11px] font-medium text-brand-300">
-															Baseline
+														<span className="px-1 py-0.5 rounded bg-brand-500/15 border border-brand-500/30 text-[10px] font-medium text-brand-300 shrink-0 whitespace-nowrap">
+															Base
 														</span>
 													)}
 												</div>
-												<div className="text-xs text-slate-400">
+												<div className="text-[11px] text-slate-400 truncate">
 													{run.display_name || run.model_name || '—'}
 													{run.version_semver
 														? ` · ${formatModelVersion(run.version_semver)}`
@@ -467,7 +467,7 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 											</div>
 										</div>
 									</td>
-									<td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
+									<td className="py-2 px-1.5 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
 										{metrics.threshold.toFixed(2)}
 									</td>
 									{columns.map((col) => {
@@ -494,7 +494,7 @@ export const ComparisonKpiTable: React.FC<ComparisonKpiTableProps> = ({
 										return (
 											<td
 												key={col.key}
-												className={`py-2.5 px-3 text-right font-mono tabular-nums align-top ${
+												className={`py-2 px-1.5 text-right font-mono tabular-nums align-top whitespace-nowrap ${
 													isBest ? 'bg-emerald-500/10' : ''
 												}`}
 											>

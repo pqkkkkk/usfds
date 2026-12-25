@@ -277,7 +277,7 @@ export function DetectionResultExplorerView() {
 						</div>
 					</div>
 
-					<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800">
+					<div className="p-3.5 rounded-xl bg-dark-900 border border-dark-800 min-w-0 overflow-hidden">
 						<span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
 							Tổng bị gắn cờ
 						</span>
@@ -286,7 +286,7 @@ export function DetectionResultExplorerView() {
 						</div>
 						<div className="text-[10px] text-slate-400 font-mono mt-0.5 flex flex-wrap items-center justify-between gap-1.5 min-w-0">
 							<span>Tỷ lệ: {flagRatePct}%</span>
-							{job && <OwnerBadge owner={job.owner} userId={job.user_id} />}
+							{job && <OwnerBadge owner={job.owner} userId={job.user_id} className="max-w-full" />}
 						</div>
 					</div>
 

@@ -40,7 +40,7 @@ export const PageHeader = ({
 	return (
 		<div className="border-b border-dark-700/80 bg-dark-900/40 px-6 py-4 flex flex-wrap items-start justify-between gap-4 select-none shrink-0">
 			{/* Left: Breadcrumbs & Page Titles */}
-			<div className="space-y-1.5 min-w-0 flex-1">
+			<div className="space-y-1.5 min-w-[280px] flex-1">
 				{/* Breadcrumb line */}
 				<nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[11px] text-slate-400">
 					<button 
@@ -94,12 +94,12 @@ export const PageHeader = ({
 				</nav>
 
 				{/* Title and Badges */}
-				<div className="flex items-center gap-3">
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
 					<h1 className="text-lg md:text-xl font-bold text-slate-100 tracking-tight font-sans">
 						{title}
 					</h1>
 					{badge && (
-						<span className={`text-[11px] uppercase font-semibold px-2 py-0.5 rounded border font-mono ${badgeStyles[badgeColor]}`}>
+						<span className={`text-[11px] uppercase font-semibold px-2 py-0.5 rounded border font-mono whitespace-nowrap shrink-0 ${badgeStyles[badgeColor]}`}>
 							{badge}
 						</span>
 					)}
