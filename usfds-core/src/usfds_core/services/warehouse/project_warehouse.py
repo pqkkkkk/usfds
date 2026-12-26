@@ -10,6 +10,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import json
 import logging
+import os
 from pathlib import Path
 import tempfile
 from typing import Any, Iterator, Optional, Sequence
@@ -94,17 +95,21 @@ _BATCH_COLUMNS = [
 
 
 def create_bounded_duckdb_connection(
-	threads: int = 2,
-	memory_limit: str = "512MB",
+	threads: Optional[int] = None,
+	memory_limit: Optional[str] = None,
 	temp_directory: Optional[str] = None,
+	preserve_insertion_order: bool = True,
 ) -> duckdb.DuckDBPyConnection:
-	"""In-memory DuckDB with a RAM/CPU cap (default DuckDB takes ~80% RAM and every core). Spills to `temp_directory`."""
+	"""In-memory DuckDB with a RAM/CPU cap (default 2GB/2 threads via USFDS_DUCKDB_* env vars). Spills to `temp_directory`."""
+	resolved_memory_limit = (memory_limit or os.getenv("USFDS_DUCKDB_MEMORY_LIMIT", "2GB")).strip() or "2GB"
+	resolved_threads = threads if threads is not None else max(1, int(os.getenv("USFDS_DUCKDB_THREADS", "2")))
 	return duckdb.connect(
 		":memory:",
 		config={
-			"threads": threads,
-			"memory_limit": memory_limit,
+			"threads": resolved_threads,
+			"memory_limit": resolved_memory_limit,
 			"temp_directory": temp_directory or str(Path(tempfile.gettempdir()) / "usfds_duckdb_tmp"),
+			"preserve_insertion_order": bool(preserve_insertion_order),
 		},
 	)
 

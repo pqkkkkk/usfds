@@ -355,3 +355,30 @@ def test_eval_metrics_use_serving_context_without_train_history():
 	assert not np.allclose(served, with_history)  # the two contexts really differ for CNN
 	eval_preds = pd.read_parquet(io.BytesIO(storage.read_bytes(result.eval_predictions_uri)))
 	np.testing.assert_allclose(eval_preds["y_prob"].to_numpy(), served, atol=1e-6)
+
+
+def test_tabular_encoder_prepare_no_fragmentation_warning():
+	"""ISS-088: TabularEncoder._prepare() builds the prepared frame in one shot with 0 PerformanceWarning."""
+	import warnings
+	from usfds_core.services.training.models.deep.frame_features import TabularEncoder
+
+	num_cols = [f"n_{i}" for i in range(320)]
+	cat_cols = [f"c_{i}" for i in range(80)]
+	data = {c: np.arange(10, dtype="float32") for c in num_cols}
+	data.update({c: ["a" if j % 2 == 0 else "b" for j in range(10)] for c in cat_cols})
+	df = pd.DataFrame(data)
+
+	enc = TabularEncoder(excluded=set())
+	enc.num_cols = num_cols
+	enc.cat_cols = cat_cols
+
+	with warnings.catch_warnings(record=True) as caught:
+		warnings.simplefilter("always", pd.errors.PerformanceWarning)
+		out = enc._prepare(df)
+
+	perf_warnings = [w for w in caught if issubclass(w.category, pd.errors.PerformanceWarning)]
+	assert perf_warnings == [], f"Unexpected PerformanceWarning(s): {[str(w.message) for w in perf_warnings]}"
+	assert list(out.columns) == num_cols + cat_cols
+	assert all(str(out[c].dtype) == "float64" for c in num_cols[:5])
+	assert list(out["c_0"]) == ["a", "b"] * 5
+

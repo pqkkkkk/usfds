@@ -22,6 +22,7 @@ class WorkerSettings:
 	s3_region: str = "us-east-1"
 	bullmq_schema: str = "bullmq"
 	concurrency: int = 1
+	batch_inference_concurrency: int = 1
 	lock_duration_ms: int = 60_000
 	enabled_queues: tuple[str, ...] = ALL_QUEUES
 	graph_engine: str = "ladybug"
@@ -62,7 +63,8 @@ class WorkerSettings:
 			s3_secret_key=_require("USFDS_S3_SECRET_KEY"),
 			s3_region=os.getenv("USFDS_S3_REGION", "us-east-1"),
 			bullmq_schema=os.getenv("USFDS_BULLMQ_SCHEMA", "bullmq"),
-			concurrency=int(os.getenv("USFDS_WORKER_CONCURRENCY", "1")),
+			concurrency=max(1, int(os.getenv("USFDS_WORKER_CONCURRENCY", "1"))),
+			batch_inference_concurrency=max(1, int(os.getenv("USFDS_WORKER_BATCH_INFERENCE_CONCURRENCY", "1"))),
 			lock_duration_ms=int(os.getenv("USFDS_WORKER_LOCK_MS", "60000")),
 			enabled_queues=queues,
 			graph_engine=os.getenv("USFDS_GRAPH_ENGINE", "ladybug").strip().lower(),

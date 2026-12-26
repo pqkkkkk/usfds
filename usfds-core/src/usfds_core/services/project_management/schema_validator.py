@@ -534,6 +534,16 @@ class ProjectSchemaValidator:
                     col_logical_type = canonical_types[col_name]
 
             if col_logical_type is None:
+                if (
+                    active_by_key is not None
+                    and not var_path.startswith(("raw.", "raw_features.", "mapped.", "mapped_features."))
+                    and col_name in active_by_key
+                ):
+                    errors.append(
+                        f"Trường '{col_name}' là đặc trưng làm giàu (Feature Management) đang hoạt động — "
+                        f"hãy dùng tiền tố 'enriched.{col_name}' trong điều kiện Rule."
+                    )
+                    continue
                 errors.append(
                     f"Trường '{var_path}' (cột '{col_name}') không tồn tại trong RAW schema hoặc schema chuẩn hóa của dự án. "
                     f"Các cột hợp lệ: {', '.join(schema.columns.keys())}."

@@ -110,6 +110,8 @@ def get_network_engine_status(
 	authz.require_project_permission(actor, "case:read", project_id)
 	_project(session, project_id)
 	jobs = SqliteDetectionJobRepository(session).list_by_project(project_id)
+	session.commit()
+	session.close()
 	return ApiResponse.ok(sync_service.get_engine_status(project_id, jobs))
 
 
@@ -234,6 +236,8 @@ def list_network_hubs(
 		sync_missing_warehouse=not graph_service.engine.requires_sync,
 	)
 	overlay = _load_overlay(session, project_id)
+	session.commit()
+	session.close()
 	try:
 		result = graph_service.list_hubs(
 			project_id, jobs, overlay=overlay, days=days, limit=limit, artifact_path=artifact_path,
@@ -269,6 +273,8 @@ def get_network_subgraph(
 		sync_missing_warehouse=not graph_service.engine.requires_sync,
 	)
 	overlay = _load_overlay(session, project_id)
+	session.commit()
+	session.close()
 	try:
 		result = graph_service.get_subgraph(
 			project_id,
@@ -308,6 +314,8 @@ def expand_network_node(
 		sync_missing_warehouse=not graph_service.engine.requires_sync,
 	)
 	overlay = _load_overlay(session, request.project_id)
+	session.commit()
+	session.close()
 	try:
 		result = graph_service.expand_node(
 			request.project_id,
@@ -347,6 +355,8 @@ def get_network_edge_transactions(
 	_project(session, project_id)
 	jobs, artifact_path = _resolve_sources(session, fact_source, project_id, case_id)
 	overlay = _load_overlay(session, project_id)
+	session.commit()
+	session.close()
 	try:
 		result = graph_service.get_edge_transactions(
 			project_id,

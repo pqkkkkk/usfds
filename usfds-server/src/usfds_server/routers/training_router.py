@@ -857,6 +857,9 @@ def start_training_run(
     service: TrainingOrchestrationService = Depends(get_training_service),
     user_repo: IUserRepository = Depends(get_user_repo),
 ) -> ApiResponse[TrainingRunResponse]:
+    from usfds_core.domain.exceptions import RemoteComputeProviderError
+    from usfds_server.services.remote_poller import notify_remote_poller
+
     authz.require_project_permission(actor, "training:create", request.project_id, action="create")
     try:
         config = TrainingRunConfig(
@@ -874,13 +877,28 @@ def start_training_run(
         updated_run = service.get_training_run(run.run_id)
         artifact_id = service.get_run_dataset_artifact_id(updated_run.run_id)
         owner = resolve_owners(user_repo, [updated_run.user_id]).get(updated_run.user_id)
+        status_str = (
+            updated_run.status.value
+            if hasattr(updated_run.status, "value")
+            else str(updated_run.status)
+        )
+        if status_str == "PENDING" and updated_run.external_job_id is None:
+            sess = getattr(service.training_run_repo, "session", None)
+            if sess is not None:
+                sess.commit()
+            notify_remote_poller()
         return ApiResponse.ok(
             data=_to_training_run_response(updated_run, dataset_artifact_id=artifact_id, owner=owner),
             status_code=status.HTTP_201_CREATED,
-            message=f"Training run '{updated_run.run_name}' completed with status {updated_run.status}",
+            message=f"Training run '{updated_run.run_name}' created with status {status_str}",
         )
     except ResourceConflictError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except RemoteComputeProviderError as e:
+        sess = getattr(service.training_run_repo, "session", None)
+        if sess is not None:
+            sess.commit()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except ValueError as e:
         err_msg = str(e)
         code = status.HTTP_404_NOT_FOUND if "not found" in err_msg.lower() else status.HTTP_400_BAD_REQUEST

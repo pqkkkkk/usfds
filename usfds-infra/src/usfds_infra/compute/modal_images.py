@@ -17,8 +17,8 @@ RUNTIME_PROFILE_DEPS: Dict[str, Tuple[str, ...]] = {
 	"tabular-gbdt": BASE_TRAINING_DEPS + ("xgboost>=3.4.1,<4.0.0",),
 	"tabular-lightgbm": BASE_TRAINING_DEPS + ("lightgbm>=4.0.0",),
 	"tabular-onnx": BASE_TRAINING_DEPS + ("onnxruntime>=1.17.0",),
-	"dl-pytorch-gpu": BASE_TRAINING_DEPS + ("torch>=2.2.0",),
-	"dl-pyg-gpu": BASE_TRAINING_DEPS + ("torch>=2.2.0", "torch-geometric>=2.5.0"),
+	"dl-pytorch-gpu": BASE_TRAINING_DEPS + ("torch==2.10.0",),
+	"dl-pyg-gpu": BASE_TRAINING_DEPS + ("torch==2.10.0", "torch-geometric>=2.5.0,<3.0.0"),
 }
 
 

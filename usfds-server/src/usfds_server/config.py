@@ -180,6 +180,10 @@ class Settings(BaseModel):
         default_factory=lambda: int(os.getenv("USFDS_MODAL_TIMEOUT_SECONDS", "14400")),
         description="Execution timeout in seconds for Modal training sandboxes and SCRIPT plugins",
     )
+    modal_allow_cpu_fallback: bool = Field(
+        default_factory=lambda: os.getenv("USFDS_MODAL_ALLOW_CPU_FALLBACK", "false").lower() == "true",
+        description="Allow automatic fallback from Modal GPU to CPU when GPU creation is rejected",
+    )
     auto_compute_row_threshold: int = Field(
         default_factory=lambda: int(os.getenv("USFDS_AUTO_COMPUTE_ROW_THRESHOLD", "100000")),
         description="Dataset row count threshold above which 'auto' selects remote CPU compute",

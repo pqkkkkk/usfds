@@ -921,3 +921,24 @@ def test_worker_failed_listener_queues_include_analytics_for_storage_sync():
 		JOB_OLAP_SYNC,
 		JOB_GRAPH_SYNC,
 	}.issubset(set(_TERMINAL_SYNC_JOB_NAMES))
+
+
+def test_worker_batch_inference_concurrency_env_override(monkeypatch):
+	"""ISS-088: USFDS_WORKER_BATCH_INFERENCE_CONCURRENCY overrides concurrency strictly for batch_inference."""
+	from usfds_worker.config import WorkerSettings
+
+	monkeypatch.setenv("USFDS_DB_URL", "postgresql+psycopg://u:p@localhost:5432/db")
+	monkeypatch.setenv("USFDS_S3_ENDPOINT_URL", "http://localhost:9000")
+	monkeypatch.setenv("USFDS_S3_ACCESS_KEY", "ak")
+	monkeypatch.setenv("USFDS_S3_SECRET_KEY", "sk")
+	monkeypatch.setenv("USFDS_WORKER_CONCURRENCY", "2")
+	monkeypatch.setenv("USFDS_WORKER_BATCH_INFERENCE_CONCURRENCY", "1")
+
+	settings = WorkerSettings.from_env()
+	assert settings.concurrency == 2
+	assert settings.batch_inference_concurrency == 1
+
+	monkeypatch.setenv("USFDS_WORKER_BATCH_INFERENCE_CONCURRENCY", "0")
+	settings_clamped = WorkerSettings.from_env()
+	assert settings_clamped.batch_inference_concurrency == 1
+

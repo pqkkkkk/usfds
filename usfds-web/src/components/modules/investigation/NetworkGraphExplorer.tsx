@@ -54,6 +54,7 @@ export function NetworkGraphExplorer({
 	readOnly,
 	initialSeedType = 'USER_ID',
 	initialSeedValue = '',
+	initialDays = 90,
 	caseId = null,
 	compact = false,
 }: {
@@ -61,6 +62,7 @@ export function NetworkGraphExplorer({
 	readOnly: boolean;
 	initialSeedType?: EntityType;
 	initialSeedValue?: string;
+	initialDays?: number;
 	caseId?: string | null;
 	compact?: boolean;
 }) {
@@ -131,6 +133,7 @@ export function NetworkGraphExplorer({
 		projectId,
 		initialSeedType,
 		initialSeedValue,
+		initialDays,
 		caseId,
 	});
 

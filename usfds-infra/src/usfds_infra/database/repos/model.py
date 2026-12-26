@@ -570,17 +570,16 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
         if not artifact_ids:
             return []
         str_ids = [str(aid) for aid in artifact_ids]
+        subq = select(RunDatasetModel.run_id).where(RunDatasetModel.dataset_artifact_id.in_(str_ids))
         stmt = (
             select(TrainingRunModel)
-            .join(RunDatasetModel, RunDatasetModel.run_id == TrainingRunModel.run_id)
             .where(
-                RunDatasetModel.dataset_artifact_id.in_(str_ids),
+                TrainingRunModel.run_id.in_(subq),
                 TrainingRunModel.status.in_([
                     TrainingRunStatus.PENDING.value,
                     TrainingRunStatus.RUNNING.value,
                 ]),
             )
-            .distinct()
             .order_by(TrainingRunModel.created_at.desc())
         )
         records = self.session.execute(stmt).scalars().all()
@@ -612,3 +611,21 @@ class SqliteTrainingRunRepository(ITrainingRunRepository):
         )
         records = self.session.execute(stmt).scalars().all()
         return [self._to_entity(r) for r in records]
+
+    def list_pending_remote_runs(self) -> List[TrainingRun]:
+        stmt = (
+            select(TrainingRunModel)
+            .where(
+                TrainingRunModel.status == TrainingRunStatus.PENDING.value,
+                TrainingRunModel.external_job_id.is_(None),
+            )
+            .order_by(TrainingRunModel.created_at.asc())
+        )
+        records = self.session.execute(stmt).scalars().all()
+        result: List[TrainingRun] = []
+        for r in records:
+            target = (r.compute_target or "").strip().lower()
+            meta = r.compute_metadata if isinstance(r.compute_metadata, dict) else {}
+            if target not in ("", "local", "worker") and meta.get("provider"):
+                result.append(self._to_entity(r))
+        return result

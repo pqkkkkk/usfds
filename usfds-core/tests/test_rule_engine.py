@@ -460,7 +460,232 @@ class TestRuleExecutor(unittest.TestCase):
         errs = ProjectSchemaValidator.validate_rule_condition(bad_cond, schema)
         self.assertEqual(len(errs), 1)
 
+    def test_rule_validator_hints_enriched_prefix_for_bare_active_feature(self):
+        """ISS-084: Referencing an active Feature Management key without 'enriched.' yields an actionable hint."""
+        from types import SimpleNamespace
+        from usfds_core.domain.entities.enums import LogicalDataType
+        from usfds_core.domain.schemas.project_schema import ColumnSchemaSpec, ProjectRawSchema
+        from usfds_core.services.project_management.schema_validator import ProjectSchemaValidator
 
+        schema = ProjectRawSchema(
+            columns={
+                "amount": ColumnSchemaSpec(
+                    logical_type=LogicalDataType.NUMERIC,
+                    physical_dtype="float64",
+                    nullable=False,
+                ),
+            }
+        )
+        is_night_feat = SimpleNamespace(feature_key="is_night", output_type=LogicalDataType.BOOLEAN)
+
+        bare_errors = ProjectSchemaValidator.validate_rule_condition(
+            {"==": [{"var": "is_night"}, 1]}, schema, active_features=[is_night_feat]
+        )
+        self.assertEqual(len(bare_errors), 1)
+        self.assertIn("enriched.is_night", bare_errors[0])
+
+        prefixed_errors = ProjectSchemaValidator.validate_rule_condition(
+            {"==": [{"var": "enriched.is_night"}, 1]}, schema, active_features=[is_night_feat]
+        )
+        self.assertEqual(prefixed_errors, [])
+
+    def test_backtest_from_storage_duckdb_pushdown_matches_python_evaluator(self):
+        """ISS-083 / INV-010: DuckDB SQL pushdown matches Python evaluator across operators and label mappings."""
+        import tempfile
+        from pathlib import Path
+        import pandas as pd
+        from usfds_core.domain.schemas.compute_payloads import RuleBacktestPayload
+        from usfds_core.storage.in_memory_storage import InMemoryFileStorage
+
+        df = pd.DataFrame(
+            {
+                "event_id": [f"E{i}" for i in range(10)],
+                "timestamp": [f"2026-10-01 0{i}:00:00" for i in range(10)],
+                "user_id": [f"U{i % 3}" for i in range(10)],
+                "amount": [100.0, 600.0, 1200.0, None, 750.0, 50.0, 2000.0, 900.0, 400.0, 1500.0],
+                "flag": [True, False, True, False, True, False, False, True, False, True],
+                "channel": ["web", "mobile", "atm", "web", "mobile", "pos", "web", "atm", "pos", "mobile"],
+                "note": ["ok", "urgent wire", "normal", "vip", "urgent", "ok", "test urgent", "ok", "ok", "ok"],
+                "is_fraud": ["legit", "fraud", "fraud", "legit", "legit", "legit", "fraud", "fraud", "legit", "fraud"],
+            }
+        )
+        storage = InMemoryFileStorage()
+        with tempfile.TemporaryDirectory() as td:
+            pq_path = Path(td) / "sample.parquet"
+            df.to_parquet(pq_path, index=False)
+            storage.save_bytes("datasets/d1/sample.parquet", pq_path.read_bytes())
+
+        conditions = [
+            {">": [{"var": "amount"}, 700]},
+            {"and": [{">=": [{"var": "raw.amount"}, 600]}, {"in": [{"var": "mapped.channel"}, ["web", "mobile"]]}]},
+            {"!": {"in": [{"var": "channel"}, ["pos", "atm"]]}},
+            {"regex": ["urgent", {"var": "note"}]},
+            {"or": [{"==": [{"var": "channel"}, "atm"]}, {"<": [1000, {"var": "amount"}, 1600]}]},
+            {"in": [{"var": "channel"}, "web,mobile"]},
+            {"in": [{"var": "amount"}, [None, 600.0]]},
+            {"==": [{"var": "flag"}, True]},
+            {"==": [{"var": "flag"}, 1]},
+            {"==": [{"var": "amount"}, 100]},
+            {"==": [{"var": "amount"}, "100.00"]},
+        ]
+        mapping = {"fraud": 1, "legit": 0}
+        for idx, cond in enumerate(conditions):
+            ref = self.executor.backtest_dataframe(
+                df=df,
+                condition=cond,
+                dataset_artifact_id="art-1",
+                rule_code=f"R{idx}",
+                label_value_mapping=mapping,
+            )
+            payload = RuleBacktestPayload(
+                dataset_artifact_id="art-1",
+                artifact_paths=["datasets/d1/sample.parquet"],
+                condition=cond,
+                action="REVIEW",
+                rule_code=f"R{idx}",
+                label_value_mapping=mapping,
+            )
+            got = self.executor.backtest_from_storage(payload, storage)
+            self.assertEqual(got.total_transactions, ref.total_transactions, cond)
+            self.assertEqual(got.total_hits, ref.total_hits, cond)
+            self.assertEqual((got.tp, got.fp, got.tn, got.fn), (ref.tp, ref.fp, ref.tn, ref.fn), cond)
+            self.assertAlmostEqual(got.fraud_amount_caught, ref.fraud_amount_caught, places=2, msg=str(cond))
+            self.assertEqual(len(got.sample_hits), len(ref.sample_hits), cond)
+
+    def test_backtest_from_storage_falls_back_to_pyarrow_batches_for_complex_ops(self):
+        """ISS-083 / INV-016: Unsupported JsonLogic ops fall back to streamed PyArrow batches without full to_dict."""
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import pandas as pd
+        from usfds_core.domain.schemas.compute_payloads import RuleBacktestPayload
+        from usfds_core.storage.in_memory_storage import InMemoryFileStorage
+
+        df = pd.DataFrame(
+            {
+                "event_id": [f"E{i}" for i in range(6)],
+                "timestamp": [f"2026-10-01 10:0{i}:00" for i in range(6)],
+                "user_id": [f"U{i}" for i in range(6)],
+                "amount": [10.0, 200.0, 50.0, 300.0, 400.0, 5.0],
+                "is_fraud": [0, 1, 0, 0, 1, 0],
+            }
+        )
+        storage = InMemoryFileStorage()
+        with tempfile.TemporaryDirectory() as td:
+            pq_path = Path(td) / "complex.parquet"
+            df.to_parquet(pq_path, index=False)
+            storage.save_bytes("datasets/d2/complex.parquet", pq_path.read_bytes())
+
+        # {"var": ["amount", 0]} triggers default-var fallback to PyArrow batches
+        cond = {">": [{"var": ["amount", 0]}, 150]}
+        payload = RuleBacktestPayload(
+            dataset_artifact_id="art-2",
+            artifact_paths=["datasets/d2/complex.parquet"],
+            condition=cond,
+            action="REJECT",
+            rule_code="R_COMPLEX",
+        )
+        with patch.object(pd.DataFrame, "to_dict", side_effect=AssertionError("Must not call to_dict")):
+            got = self.executor.backtest_from_storage(payload, storage)
+
+        self.assertEqual(got.total_transactions, 6)
+        self.assertEqual(got.total_hits, 3)
+        self.assertEqual((got.tp, got.fp, got.tn, got.fn), (2, 1, 3, 0))
+        self.assertAlmostEqual(got.fraud_amount_caught, 600.0, places=2)
+
+    def test_backtest_from_storage_with_enriched_features_succeeds(self):
+        """ISS-083 / ISS-084: backtest_from_storage evaluates enriched.* both when precomputed and when materialized."""
+        import tempfile
+        from pathlib import Path
+        import pandas as pd
+        from usfds_core.domain.schemas.compute_payloads import RuleBacktestPayload
+        from usfds_core.services.features.builtin_catalog import build_builtin_features_and_sets
+        from usfds_core.storage.in_memory_storage import InMemoryFileStorage
+
+        storage = InMemoryFileStorage()
+        precomp_df = pd.DataFrame(
+            {
+                "event_id": ["E1", "E2", "E3"],
+                "timestamp": ["2026-10-01 02:00:00", "2026-10-01 12:00:00", "2026-10-01 04:30:00"],
+                "user_id": ["U1", "U2", "U3"],
+                "amount": [100.0, 200.0, 300.0],
+                "is_night": [True, False, True],
+                "is_fraud": [1, 0, 0],
+            }
+        )
+        raw_df = precomp_df.drop(columns=["is_night"])
+        with tempfile.TemporaryDirectory() as td:
+            p1 = Path(td) / "fe.parquet"
+            p2 = Path(td) / "mapped.parquet"
+            precomp_df.to_parquet(p1, index=False)
+            raw_df.to_parquet(p2, index=False)
+            storage.save_bytes("datasets/d3/fe.parquet", p1.read_bytes())
+            storage.save_bytes("datasets/d3/mapped.parquet", p2.read_bytes())
+
+        cond = {"==": [{"var": "enriched.is_night"}, True]}
+        got_precomp = self.executor.backtest_from_storage(
+            RuleBacktestPayload(
+                dataset_artifact_id="art-fe",
+                artifact_paths=["datasets/d3/fe.parquet"],
+                condition=cond,
+                action="REVIEW",
+                rule_code="R_NIGHT_FE",
+            ),
+            storage,
+        )
+        self.assertEqual(got_precomp.total_hits, 2)
+        self.assertEqual((got_precomp.tp, got_precomp.fp), (1, 1))
+
+        builtin_feats, _ = build_builtin_features_and_sets()
+        is_night_defs = [f.to_dict() for f in builtin_feats if f.feature_key == "is_night"]
+        self.assertTrue(is_night_defs)
+        got_mat = self.executor.backtest_from_storage(
+            RuleBacktestPayload(
+                dataset_artifact_id="art-mapped",
+                artifact_paths=["datasets/d3/mapped.parquet"],
+                condition=cond,
+                action="REVIEW",
+                rule_code="R_NIGHT_MAT",
+                feature_definitions=is_night_defs,
+            ),
+            storage,
+        )
+        self.assertEqual(got_mat.total_hits, 2)
+        self.assertEqual((got_mat.tp, got_mat.fp), (1, 1))
+
+    def test_backtest_dataframe_avoids_full_to_dict_records_and_preserves_json_primitives(self):
+        """ISS-083 / ISS-062: backtest_dataframe does not call to_dict(orient='records') and emits strict JSON primitives."""
+        from dataclasses import asdict
+        import json
+        from unittest.mock import patch
+        import numpy as np
+        import pandas as pd
+
+        df = pd.DataFrame(
+            {
+                "event_id": ["TX-1", "TX-2", "TX-3"],
+                "timestamp": [pd.Timestamp("2026-10-01 08:00:00", tz="UTC"), pd.NaT, pd.Timestamp("2026-10-01 09:00:00")],
+                "user_id": ["U1", "U2", "U3"],
+                "amount": [np.float64(150.0), float("inf"), float("nan")],
+                "flag": [np.int64(1), np.int64(1), np.int64(0)],
+                "is_fraud": [1, 0, 0],
+            }
+        )
+        with patch.object(pd.DataFrame, "to_dict", side_effect=AssertionError("Must not call to_dict(orient='records')")):
+            bt = self.executor.backtest_dataframe(
+                df=df,
+                condition={"==": [{"var": "flag"}, 1]},
+                action=RuleAction.REVIEW,
+                dataset_artifact_id="art-chunk",
+                rule_code="R_CHUNK",
+            )
+        parsed = json.loads(json.dumps(asdict(bt), allow_nan=False))
+        self.assertEqual(parsed["total_hits"], 2)
+        self.assertEqual(parsed["tp"], 1)
+        self.assertEqual(parsed["fp"], 1)
+        self.assertEqual(parsed["tn"], 1)
+        self.assertEqual(parsed["sample_hits"][0]["features"]["timestamp"], "2026-10-01T08:00:00+00:00")
+        self.assertIsNone(parsed["sample_hits"][1]["features"]["amount"])
 
 
 if __name__ == "__main__":

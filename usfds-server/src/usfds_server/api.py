@@ -114,12 +114,16 @@ async def lifespan(app: FastAPI):
     setup_infrastructure()
     remote_poller: RemoteTrainingPoller | None = None
     if settings.remote_poller_enabled:
+        from usfds_server.services.remote_poller import set_active_remote_poller
+
         remote_poller = RemoteTrainingPoller(
             session_factory_getter=lambda: _server_deps._session_factory,
             provider_registry_getter=lambda: get_remote_provider_registry(get_storage()),
+            storage_getter=get_storage,
             interval_seconds=settings.remote_poll_interval_seconds,
         )
         remote_poller.start()
+        set_active_remote_poller(remote_poller)
     ingestion_poller: IngestionSchedulerPoller | None = None
     if settings.ingestion_scheduler_enabled:
         ingestion_poller = IngestionSchedulerPoller(
@@ -159,6 +163,9 @@ async def lifespan(app: FastAPI):
     if ingestion_poller is not None:
         await ingestion_poller.stop()
     if remote_poller is not None:
+        from usfds_server.services.remote_poller import set_active_remote_poller
+
+        set_active_remote_poller(None)
         await remote_poller.stop()
     teardown_infrastructure()
 

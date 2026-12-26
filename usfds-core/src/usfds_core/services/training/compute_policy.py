@@ -194,6 +194,10 @@ class ComputeSelectionPolicy:
 			raise ValueError(
 				f"Compute target '{req}' is not available: {reason or 'provider chưa sẵn sàng'}."
 			)
+		if needs_gpu and "gpu" not in provider.supported_tiers:
+			raise ValueError(
+				f"Compute target '{req}' hiện không hỗ trợ tầng GPU (kiểm tra cấu hình USFDS_MODAL_GPU_TYPE)."
+			)
 		tier = "gpu" if (needs_gpu and "gpu" in provider.supported_tiers) else "cpu"
 		return ComputeRecommendation(
 			requested_target=req,

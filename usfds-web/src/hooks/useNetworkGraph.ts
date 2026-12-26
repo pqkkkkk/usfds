@@ -18,6 +18,7 @@ export interface UseNetworkGraphOptions {
 	projectId: string;
 	initialSeedType?: EntityType;
 	initialSeedValue?: string;
+	initialDays?: number;
 	caseId?: string | null;
 }
 
@@ -25,6 +26,7 @@ export function useNetworkGraph({
 	projectId,
 	initialSeedType = 'USER_ID',
 	initialSeedValue = '',
+	initialDays = 90,
 	caseId = null,
 }: UseNetworkGraphOptions) {
 	const queryClient = useQueryClient();
@@ -37,7 +39,7 @@ export function useNetworkGraph({
 			: null
 	);
 	const [hops, setHops] = useState<1 | 2>(2);
-	const [days, setDays] = useState<number>(90);
+	const [days, setDays] = useState<number>(initialDays);
 	const [entityTypes, setEntityTypes] = useState<EntityType[]>(SECONDARY_TYPES);
 	const [hideSuperNodes, setHideSuperNodes] = useState<boolean>(false);
 
@@ -69,7 +71,7 @@ export function useNetworkGraph({
 
 	const hubsQuery = useQuery({
 		queryKey: [...NETWORK_GRAPH_QUERY_KEY, projectId, 'hubs', days, caseId],
-		queryFn: () => investigationApi.networkHubs(projectId, days, 20, caseId),
+		queryFn: ({ signal }) => investigationApi.networkHubs(projectId, days, 20, caseId, signal),
 		enabled: Boolean(projectId),
 	});
 
@@ -86,16 +88,20 @@ export function useNetworkGraph({
 			hideSuperNodes,
 			caseId,
 		],
-		queryFn: () =>
-			investigationApi.networkSubgraph(projectId, {
-				seedType: activeSeed!.type,
-				seedValue: activeSeed!.value,
-				hops,
-				days,
-				entityTypes,
-				hideSuperNodes,
-				caseId,
-			}),
+		queryFn: ({ signal }) =>
+			investigationApi.networkSubgraph(
+				projectId,
+				{
+					seedType: activeSeed!.type,
+					seedValue: activeSeed!.value,
+					hops,
+					days,
+					entityTypes,
+					hideSuperNodes,
+					caseId,
+				},
+				signal
+			),
 		enabled: Boolean(projectId && activeSeed?.value),
 	});
 
@@ -126,15 +132,19 @@ export function useNetworkGraph({
 			days,
 			caseId,
 		],
-		queryFn: () =>
-			investigationApi.networkEdgeTransactions(projectId, {
-				userId: selectedEdge!.user_id,
-				entityType: selectedEdge!.entity_type,
-				entityValue: selectedEdge!.entity_value,
-				days,
-				limit: 100,
-				caseId,
-			}),
+		queryFn: ({ signal }) =>
+			investigationApi.networkEdgeTransactions(
+				projectId,
+				{
+					userId: selectedEdge!.user_id,
+					entityType: selectedEdge!.entity_type,
+					entityValue: selectedEdge!.entity_value,
+					days,
+					limit: 100,
+					caseId,
+				},
+				signal
+			),
 		enabled: Boolean(projectId && selectedEdge),
 	});
 

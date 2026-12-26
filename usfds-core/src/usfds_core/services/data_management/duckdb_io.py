@@ -66,15 +66,17 @@ def quote_literal(value: str) -> str:
 
 
 def create_utc_bounded_duckdb_connection(
-	threads: int = 2,
-	memory_limit: str = "512MB",
+	threads: Optional[int] = None,
+	memory_limit: Optional[str] = None,
 	temp_directory: Optional[str] = None,
+	preserve_insertion_order: bool = True,
 ) -> duckdb.DuckDBPyConnection:
 	"""Create a bounded DuckDB connection pinned to UTC timezone."""
 	conn = create_bounded_duckdb_connection(
 		threads=threads,
 		memory_limit=memory_limit,
 		temp_directory=temp_directory,
+		preserve_insertion_order=preserve_insertion_order,
 	)
 	conn.execute("SET TimeZone = 'UTC'")
 	return conn

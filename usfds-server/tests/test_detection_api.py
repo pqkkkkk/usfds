@@ -809,3 +809,130 @@ def test_decision_policy_rbac_own_scope_and_archived_project(server_settings, mo
 		)
 		assert res_arch.status_code == 409
 
+
+def test_create_detection_job_idempotency_key_returns_existing_job(client_queue_mode, server_settings, monkeypatch):
+	"""ISS-088: Re-sending POST /api/v1/detection/jobs with the same Idempotency-Key returns the existing job without re-enqueueing."""
+	from usfds_core.domain.entities.case import BlacklistEntityType, EntityBlacklist
+	from usfds_infra.database.case_repositories import SqliteBlacklistRepository
+	from usfds_infra.job_queue import JOB_BATCH_INFERENCE
+	from usfds_server import dependencies
+
+	monkeypatch.setattr(server_settings, "auth_mode", "local_auto")
+	proj_res = client_queue_mode.post("/api/v1/projects", json={"project_name": "Idemp Det Proj"})
+	assert proj_res.status_code in (200, 201), proj_res.text
+	proj_id = proj_res.json()["data"]["project_id"]
+	raw_id, _, _ = _seed_project_and_datasets(proj_id)
+
+	with dependencies._session_factory() as sess:
+		SqliteBlacklistRepository(sess).save(
+			EntityBlacklist(
+				project_id=UUID(proj_id),
+				entity_type=BlacklistEntityType.USER_ID,
+				entity_value="usr_0",
+				reason="Seed blacklist",
+				created_by="system",
+			)
+		)
+		sess.commit()
+
+	payload = {
+		"project_id": proj_id,
+		"target_artifact_id": raw_id,
+		"use_rules": False,
+		"decision_policy": {"hybrid_mode": "RULE_AST_ONLY", "use_rules": False, "use_blacklist": True},
+	}
+	res1 = client_queue_mode.post(
+		"/api/v1/detection/jobs",
+		json=payload,
+		headers={"Idempotency-Key": "det-key-abc-123"},
+	)
+	assert res1.status_code == 201, res1.text
+	job_id_1 = res1.json()["data"]["job_id"]
+	enqueued_after_1 = [j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_BATCH_INFERENCE]
+	assert len(enqueued_after_1) == 1
+
+	# Same key via header -> returns identical job_id, zero extra enqueue
+	res2 = client_queue_mode.post(
+		"/api/v1/detection/jobs",
+		json=payload,
+		headers={"Idempotency-Key": "det-key-abc-123"},
+	)
+	assert res2.status_code == 201, res2.text
+	assert res2.json()["data"]["job_id"] == job_id_1
+	enqueued_after_2 = [j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_BATCH_INFERENCE]
+	assert len(enqueued_after_2) == 1
+
+	# Same key via body field -> also returns identical job_id
+	res3 = client_queue_mode.post(
+		"/api/v1/detection/jobs",
+		json={**payload, "idempotency_key": "det-key-abc-123"},
+	)
+	assert res3.status_code == 201, res3.text
+	assert res3.json()["data"]["job_id"] == job_id_1
+	assert len([j for j in client_queue_mode.job_queue.jobs if j["name"] == JOB_BATCH_INFERENCE]) == 1
+
+
+def test_create_detection_job_blocks_concurrent_duplicate_in_flight_with_409(client, server_settings, monkeypatch):
+	"""ISS-088: Without Idempotency-Key, duplicate PENDING/RUNNING job with same artifact & policy returns 409; once COMPLETED it returns 201."""
+	from usfds_core.domain.entities.case import BlacklistEntityType, EntityBlacklist
+	from usfds_core.domain.entities.enums import DetectionJobStatus
+	from usfds_infra.database import SqliteDetectionJobRepository
+	from usfds_infra.database.case_repositories import SqliteBlacklistRepository
+	from usfds_server import dependencies
+
+	monkeypatch.setattr(server_settings, "auth_mode", "local_auto")
+	proj_res = client.post("/api/v1/projects", json={"project_name": "DupGuard Det Proj"})
+	assert proj_res.status_code in (200, 201), proj_res.text
+	proj_id = proj_res.json()["data"]["project_id"]
+	raw_id, _, _ = _seed_project_and_datasets(proj_id)
+
+	with dependencies._session_factory() as sess:
+		SqliteBlacklistRepository(sess).save(
+			EntityBlacklist(
+				project_id=UUID(proj_id),
+				entity_type=BlacklistEntityType.USER_ID,
+				entity_value="usr_0",
+				reason="Seed blacklist",
+				created_by="system",
+			)
+		)
+		sess.commit()
+
+	payload = {
+		"project_id": proj_id,
+		"target_artifact_id": raw_id,
+		"use_rules": False,
+		"decision_policy": {"hybrid_mode": "RULE_AST_ONLY", "use_rules": False, "use_blacklist": True},
+	}
+	res1 = client.post("/api/v1/detection/jobs", json=payload)
+	assert res1.status_code == 201, res1.text
+	job1_id = UUID(res1.json()["data"]["job_id"])
+
+	# Force job1 to RUNNING to simulate an in-flight worker job
+	with dependencies._session_factory() as sess:
+		repo = SqliteDetectionJobRepository(sess)
+		j1 = repo.get_by_id(job1_id)
+		assert j1 is not None
+		j1.status = DetectionJobStatus.RUNNING
+		repo.save(j1)
+		sess.commit()
+
+	# Duplicate request without Idempotency-Key -> 409 Conflict
+	res_dup = client.post("/api/v1/detection/jobs", json=payload)
+	assert res_dup.status_code == 409, res_dup.text
+	assert str(job1_id) in res_dup.text
+
+	# Mark job1 COMPLETED -> re-running the same payload succeeds with 201
+	with dependencies._session_factory() as sess:
+		repo = SqliteDetectionJobRepository(sess)
+		j1 = repo.get_by_id(job1_id)
+		assert j1 is not None
+		j1.status = DetectionJobStatus.COMPLETED
+		repo.save(j1)
+		sess.commit()
+
+	res_rerun = client.post("/api/v1/detection/jobs", json=payload)
+	assert res_rerun.status_code == 201, res_rerun.text
+	assert res_rerun.json()["data"]["job_id"] != str(job1_id)
+
+

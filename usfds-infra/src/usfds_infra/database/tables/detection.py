@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from uuid import uuid4
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from usfds_infra.database.base import Base
 
@@ -10,6 +10,13 @@ from usfds_infra.database.base import Base
 class DetectionJobModel(Base):
 	"""SQLAlchemy model for batch fraud detection jobs (SUC-15, SUC-16, SUC-19)."""
 	__tablename__ = "detection_jobs"
+	__table_args__ = (
+		UniqueConstraint(
+			"project_id",
+			"idempotency_key",
+			name="uq_detection_jobs_project_idempotency_key",
+		),
+	)
 
 	job_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
 	project_id: Mapped[str] = mapped_column(
@@ -48,4 +55,6 @@ class DetectionJobModel(Base):
 	)
 	started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 	completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+	idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+	policy_fingerprint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
 

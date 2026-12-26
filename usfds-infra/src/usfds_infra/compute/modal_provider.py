@@ -4,6 +4,7 @@ import os
 from typing import Any, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from usfds_core.domain.exceptions import RemoteComputeProviderError
 from usfds_core.domain.schemas.training_payload import (
 	RemoteJobStatus,
 	RemoteTrainingJobSpec,
@@ -16,6 +17,23 @@ from usfds_infra.compute.modal_images import build_modal_image
 
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 _STDERR_TAIL_LIMIT = 2000
+_GPU_PAYMENT_ERROR_TOKENS = (
+	"payment",
+	"billing",
+	"credit",
+	"card",
+	"gpu",
+	"quota",
+	"invaliderror",
+)
+
+
+def _is_modal_gpu_restriction_error(exc: Exception) -> bool:
+	cls_name = type(exc).__name__.lower()
+	msg = str(exc or "").lower()
+	if cls_name == "invaliderror":
+		return any(tok in msg for tok in ("payment", "billing", "credit", "card", "gpu", "quota"))
+	return "payment method" in msg or ("billing" in msg and "gpu" in msg)
 
 
 def _read_stream_text(stream: Any) -> str:
@@ -48,10 +66,11 @@ class ModalTrainingProvider(IRemoteComputeProvider):
 		token_secret: Optional[str] = None,
 		s3_public_endpoint_url: Optional[str] = None,
 		allow_localhost_presigned: bool = False,
+		allow_cpu_fallback: bool = False,
 	):
 		self._enabled = enabled
 		self._app_name = app_name
-		self._gpu_type = gpu_type
+		self._gpu_type = (gpu_type or "").strip()
 		self._cpu_cores = float(cpu_cores)
 		self._memory_mb = int(memory_mb)
 		self._gpu_memory_mb = int(gpu_memory_mb)
@@ -68,6 +87,7 @@ class ModalTrainingProvider(IRemoteComputeProvider):
 			else (os.getenv("USFDS_S3_PUBLIC_ENDPOINT_URL") or os.getenv("USFDS_S3_ENDPOINT_URL") or "")
 		)
 		self._allow_localhost_presigned = allow_localhost_presigned
+		self._allow_cpu_fallback = bool(allow_cpu_fallback)
 
 	@property
 	def provider_id(self) -> str:
@@ -79,7 +99,7 @@ class ModalTrainingProvider(IRemoteComputeProvider):
 
 	@property
 	def supported_tiers(self) -> List[str]:
-		return ["cpu", "gpu"]
+		return ["cpu", "gpu"] if self._gpu_type else ["cpu"]
 
 	def _load_modal_sdk(self) -> Optional[Any]:
 		if self._modal_module is not None:
@@ -148,7 +168,7 @@ class ModalTrainingProvider(IRemoteComputeProvider):
 	def submit(self, job_spec: RemoteTrainingJobSpec) -> str:
 		ok, reason = self.is_available()
 		if not ok:
-			raise RuntimeError(f"ModalTrainingProvider is not available: {reason}")
+			raise RemoteComputeProviderError(f"ModalTrainingProvider không khả dụng: {reason}")
 		modal_mod = self._load_modal_sdk()
 		assert modal_mod is not None
 
@@ -157,6 +177,16 @@ class ModalTrainingProvider(IRemoteComputeProvider):
 		image = build_modal_image(modal_mod, runtime_profile=job_spec.runtime_profile)
 
 		is_gpu = str(job_spec.resource_tier).lower() == "gpu"
+		if is_gpu and not self._gpu_type:
+			if self._allow_cpu_fallback:
+				job_spec.metadata["gpu_fallback_reason"] = "USFDS_MODAL_GPU_TYPE chưa được cấu hình; tự động chuyển sang CPU."
+				job_spec.metadata["effective_resource_tier"] = "cpu"
+				is_gpu = False
+			else:
+				raise RemoteComputeProviderError(
+					"Không thể chạy tác vụ GPU trên Modal vì USFDS_MODAL_GPU_TYPE đang trống."
+				)
+
 		memory = self._gpu_memory_mb if is_gpu else self._memory_mb
 		timeout = int(job_spec.payload.timeout_seconds or self._timeout_seconds)
 
@@ -171,13 +201,43 @@ class ModalTrainingProvider(IRemoteComputeProvider):
 		if is_gpu and self._gpu_type:
 			create_kwargs["gpu"] = self._gpu_type
 
-		sb = modal_mod.Sandbox.create(
-			"python",
-			"-m",
-			"usfds_core.services.training.remote_entrypoint",
-			**create_kwargs,
-		)
-		return str(sb.object_id)
+		try:
+			sb = modal_mod.Sandbox.create(
+				"python",
+				"-m",
+				"usfds_core.services.training.remote_entrypoint",
+				**create_kwargs,
+			)
+			job_spec.metadata["effective_resource_tier"] = "gpu" if is_gpu else "cpu"
+			return str(sb.object_id)
+		except Exception as exc:
+			if is_gpu and _is_modal_gpu_restriction_error(exc):
+				if self._allow_cpu_fallback:
+					cpu_kwargs = {k: v for k, v in create_kwargs.items() if k != "gpu"}
+					cpu_kwargs["memory"] = self._memory_mb
+					try:
+						sb = modal_mod.Sandbox.create(
+							"python",
+							"-m",
+							"usfds_core.services.training.remote_entrypoint",
+							**cpu_kwargs,
+						)
+					except Exception as cpu_exc:
+						raise RemoteComputeProviderError(
+							f"Tài khoản Modal từ chối GPU ({exc}) và fallback sang CPU cũng thất bại: {cpu_exc}"
+						) from cpu_exc
+					job_spec.metadata["gpu_fallback_reason"] = f"Modal GPU bị từ chối ({exc}); đã chuyển sang CPU."
+					job_spec.metadata["effective_resource_tier"] = "cpu"
+					return str(sb.object_id)
+				raise RemoteComputeProviderError(
+					"Không thể khởi tạo GPU Sandbox trên Modal: tài khoản chưa cấu hình phương thức thanh toán hoặc vượt hạn mức GPU. "
+					f"Hãy thêm phương thức thanh toán trên Modal, chuyển sang CPU/local, hoặc bật USFDS_MODAL_ALLOW_CPU_FALLBACK=true. (Chi tiết: {exc})"
+				) from exc
+			if type(exc).__name__.lower() == "invaliderror":
+				raise RemoteComputeProviderError(
+					f"Yêu cầu khởi tạo Modal Sandbox không hợp lệ: {exc}"
+				) from exc
+			raise
 
 	def poll(self, external_job_id: str, timeout_seconds: float = 5.0) -> RemoteJobStatus:
 		modal_mod = self._load_modal_sdk()

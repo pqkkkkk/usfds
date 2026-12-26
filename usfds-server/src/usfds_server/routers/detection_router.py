@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 import pandas as pd
@@ -125,6 +125,7 @@ def list_detection_jobs(
 )
 def start_detection_job(
 	request: StartDetectionJobRequest,
+	idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 	actor: ActorContext = Depends(get_actor_context),
 	authz: AuthzService = Depends(get_authz_service),
 	service: InferenceService = Depends(get_inference_service),
@@ -145,6 +146,11 @@ def start_detection_job(
 			owner_id=existing_proj.user_id,
 			action="mutate",
 		)
+	effective_idempotency_key = (
+		idempotency_key_header.strip()
+		if idempotency_key_header and idempotency_key_header.strip()
+		else request.idempotency_key
+	)
 	try:
 		job = service.start_detection_job(
 			project_id=request.project_id,
@@ -158,6 +164,7 @@ def start_detection_job(
 			job_name=request.job_name,
 			user_name=actor.username,
 			user_id=actor.user_id,
+			idempotency_key=effective_idempotency_key,
 		)
 		owner = resolve_owners(user_repo, [job.user_id]).get(job.user_id)
 		return ApiResponse.ok(

@@ -2,6 +2,7 @@ import base64
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import io
+import logging
 import math
 import time
 import re
@@ -25,6 +26,8 @@ from usfds_core.domain.schemas.rule_schemas import (
     RuleExecutionResult,
 )
 from usfds_core.storage.base_storage import IFileStorage
+
+logger = logging.getLogger(__name__)
 
 
 def _to_json_primitive(v: Any) -> Any:
@@ -83,6 +86,27 @@ def _to_json_primitive(v: Any) -> Any:
         except Exception:
             pass
     return str(v)
+
+
+def _to_eval_scalar(v: Any) -> Any:
+    """Fast scalar normalization (NaN/NaT/NA -> None, numpy scalars -> Python) for JsonLogic evaluation."""
+    if v is None:
+        return None
+    if isinstance(v, (bool, str)):
+        return v
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return None if math.isnan(v) else v
+    tname = type(v).__name__
+    if tname in ("NAType", "NaTType"):
+        return None
+    if isinstance(v, (np.bool_, np.integer)):
+        return v.item()
+    if isinstance(v, np.floating):
+        val = float(v)
+        return None if math.isnan(val) else val
+    return v
 
 
 class JsonLogicEvaluator:
@@ -442,78 +466,102 @@ class RuleExecutor:
         fraud_amount_caught = 0.0
         sample_hits: List[RuleBacktestSampleHit] = []
 
-        records = work_df.to_dict(orient="records")
-        for idx, row in enumerate(records):
-            # Sanitize all values to strict JSON primitives (ISS-062)
-            clean_row: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in row.items()}
+        # ISS-083: Iterate in bounded chunks without materializing the whole DataFrame via to_dict(orient="records").
+        chunk_size = 10_000
+        global_idx = 0
+        for start in range(0, total_transactions, chunk_size):
+            end = min(start + chunk_size, total_transactions)
+            chunk_df = work_df.iloc[start:end]
+            col_lists = {col: chunk_df[col].tolist() for col in cols}
+            chunk_len = end - start
+            for local_idx in range(chunk_len):
+                idx = global_idx
+                global_idx += 1
+                raw_row: Dict[str, Any] = {col: col_lists[col][local_idx] for col in cols}
+                # Normalize scalar NaN/NaT only for evaluation fields; sanitize full row strictly for sample hits.
+                clean_row_cache: Optional[Dict[str, Any]] = None
+                eval_row: Dict[str, Any] = {k: _to_eval_scalar(v) for k, v in raw_row.items()}
 
-            tx_id = str(clean_row.get(resolved_id) if resolved_id and clean_row.get(resolved_id) is not None else f"TX-{idx + 1:06d}")
-            payload: Dict[str, Any] = {
-                **clean_row,
-                "transaction_id": tx_id,
-                "raw": clean_row,
-                "raw_features": clean_row,
-                "mapped": clean_row,
-                "mapped_features": clean_row,
-                "enriched": clean_row,
-                "enriched_features": clean_row,
-            }
+                raw_id_val = eval_row.get(resolved_id) if resolved_id else None
+                tx_id = str(raw_id_val) if raw_id_val is not None else f"TX-{idx + 1:06d}"
+                payload: Dict[str, Any] = {
+                    **eval_row,
+                    "transaction_id": tx_id,
+                    "raw": eval_row,
+                    "raw_features": eval_row,
+                    "mapped": eval_row,
+                    "mapped_features": eval_row,
+                    "enriched": eval_row,
+                    "enriched_features": eval_row,
+                }
 
-            try:
-                is_triggered = bool(JsonLogicEvaluator.evaluate(condition, payload))
-            except Exception:
-                is_triggered = False
-
-            gt_val: Optional[int] = None
-            if has_ground_truth and resolved_target:
-                gt_val = apply_label_mapping(
-                    clean_row.get(resolved_target),
-                    validated_label_mapping,
-                )
-
-            amt_val = 0.0
-            if resolved_amount and clean_row.get(resolved_amount) is not None:
                 try:
-                    parsed_amt = float(clean_row[resolved_amount])
-                    if math.isfinite(parsed_amt):
-                        amt_val = parsed_amt
-                except (ValueError, TypeError):
-                    amt_val = 0.0
+                    is_triggered = bool(JsonLogicEvaluator.evaluate(condition, payload))
+                except Exception:
+                    is_triggered = False
 
-            if is_triggered:
-                total_hits += 1
-                if gt_val == 1:
-                    tp += 1
-                    if math.isfinite(fraud_amount_caught + amt_val):
-                        fraud_amount_caught += amt_val
-                elif gt_val == 0:
-                    fp += 1
-                else:
-                    if math.isfinite(fraud_amount_caught + amt_val):
-                        fraud_amount_caught += amt_val
-
-                if len(sample_hits) < max_samples:
-                    matched_clauses = self._extract_matched_clauses(condition, payload)
-                    if not matched_clauses:
-                        matched_clauses = [f"{rule_code} triggered"]
-                    ts_str = str(clean_row.get(resolved_ts) or "—") if resolved_ts else "—"
-                    user_str = str(clean_row.get(resolved_user) or "—") if resolved_user else "—"
-                    sample_hits.append(
-                        RuleBacktestSampleHit(
-                            event_id=tx_id,
-                            timestamp=ts_str,
-                            amount=round(amt_val, 2),
-                            user_id=user_str,
-                            ground_truth=gt_val,
-                            matched_clauses=matched_clauses,
-                            features=clean_row,
-                        )
+                gt_val: Optional[int] = None
+                if has_ground_truth and resolved_target:
+                    gt_val = apply_label_mapping(
+                        eval_row.get(resolved_target),
+                        validated_label_mapping,
                     )
-            else:
-                if gt_val == 1:
-                    fn += 1
-                elif gt_val == 0:
-                    tn += 1
+
+                amt_val = 0.0
+                if resolved_amount and eval_row.get(resolved_amount) is not None:
+                    try:
+                        parsed_amt = float(eval_row[resolved_amount])
+                        if math.isfinite(parsed_amt):
+                            amt_val = parsed_amt
+                    except (ValueError, TypeError):
+                        amt_val = 0.0
+
+                if is_triggered:
+                    total_hits += 1
+                    if gt_val == 1:
+                        tp += 1
+                        if math.isfinite(fraud_amount_caught + amt_val):
+                            fraud_amount_caught += amt_val
+                    elif gt_val == 0:
+                        fp += 1
+                    else:
+                        if math.isfinite(fraud_amount_caught + amt_val):
+                            fraud_amount_caught += amt_val
+
+                    if len(sample_hits) < max_samples:
+                        # ISS-062: strict JSON primitives for BullMQ serialization
+                        clean_row_cache = {str(k): _to_json_primitive(v) for k, v in raw_row.items()}
+                        hit_payload: Dict[str, Any] = {
+                            **clean_row_cache,
+                            "transaction_id": tx_id,
+                            "raw": clean_row_cache,
+                            "raw_features": clean_row_cache,
+                            "mapped": clean_row_cache,
+                            "mapped_features": clean_row_cache,
+                            "enriched": clean_row_cache,
+                            "enriched_features": clean_row_cache,
+                        }
+                        matched_clauses = self._extract_matched_clauses(condition, hit_payload)
+                        if not matched_clauses:
+                            matched_clauses = [f"{rule_code} triggered"]
+                        ts_str = str(clean_row_cache.get(resolved_ts) or "—") if resolved_ts else "—"
+                        user_str = str(clean_row_cache.get(resolved_user) or "—") if resolved_user else "—"
+                        sample_hits.append(
+                            RuleBacktestSampleHit(
+                                event_id=tx_id,
+                                timestamp=ts_str,
+                                amount=round(amt_val, 2),
+                                user_id=user_str,
+                                ground_truth=gt_val,
+                                matched_clauses=matched_clauses,
+                                features=clean_row_cache,
+                            )
+                        )
+                else:
+                    if gt_val == 1:
+                        fn += 1
+                    elif gt_val == 0:
+                        tn += 1
 
         execution_time_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
         avg_execution_time_ms = round(execution_time_ms / max(1, total_transactions), 4)
@@ -549,31 +597,457 @@ class RuleExecutor:
             feature_warnings=feature_warnings,
         )
 
+    def _build_backtest_result(
+        self,
+        *,
+        action: RuleAction,
+        dataset_artifact_id: str,
+        rule_id: Optional[str],
+        rule_version_id: Optional[str],
+        version_number: int,
+        rule_code: str,
+        rule_name: str,
+        total_transactions: int,
+        total_hits: int,
+        has_ground_truth: bool,
+        target_column: Optional[str],
+        tp: int,
+        fp: int,
+        tn: int,
+        fn: int,
+        fraud_amount_caught: float,
+        start_time: float,
+        sample_hits: List[RuleBacktestSampleHit],
+        feature_warnings: List[str],
+    ) -> RuleBacktestResult:
+        execution_time_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+        avg_execution_time_ms = round(execution_time_ms / max(1, total_transactions), 4)
+        hit_rate = round(total_hits / total_transactions, 6) if total_transactions > 0 else 0.0
+        precision = round(tp / (tp + fp), 4) if (tp + fp) > 0 else 0.0
+        recall = round(tp / (tp + fn), 4) if (tp + fn) > 0 else 0.0
+        fpr = round(fp / (fp + tn), 6) if (fp + tn) > 0 else 0.0
+        return RuleBacktestResult(
+            rule_id=rule_id,
+            rule_version_id=rule_version_id,
+            version_number=version_number,
+            rule_code=rule_code,
+            rule_name=rule_name,
+            action=action,
+            dataset_artifact_id=dataset_artifact_id,
+            total_transactions=total_transactions,
+            total_hits=total_hits,
+            hit_rate=hit_rate,
+            has_ground_truth=has_ground_truth,
+            target_column=target_column,
+            tp=tp,
+            fp=fp,
+            tn=tn,
+            fn=fn,
+            precision=precision,
+            recall=recall,
+            fpr=fpr,
+            fraud_amount_caught=round(fraud_amount_caught, 2) if math.isfinite(fraud_amount_caught) else 0.0,
+            execution_time_ms=execution_time_ms,
+            avg_execution_time_ms=avg_execution_time_ms,
+            sample_hits=sample_hits,
+            feature_warnings=feature_warnings,
+        )
+
+    def _backtest_via_duckdb(
+        self,
+        *,
+        conn: Any,
+        view_name: str,
+        cols: List[str],
+        types: Dict[str, str],
+        payload: RuleBacktestPayload,
+        action: RuleAction,
+        validated_label_mapping: Optional[Dict[str, int]],
+        start_time: float,
+    ) -> Optional[RuleBacktestResult]:
+        from usfds_core.domain.schemas.label_normalization import build_label_parse_sql
+        from usfds_core.services.data_management.duckdb_io import quote_ident
+        from usfds_core.services.rule_engine.sql_compiler import compile_jsonlogic_to_duckdb_sql
+
+        resolved_target = resolve_canonical_column(cols, SystemColumn.LABEL, requested_col=payload.target_column)
+        resolved_amount = resolve_canonical_column(cols, SystemColumn.AMOUNT, requested_col=payload.amount_column)
+        resolved_id = resolve_canonical_column(cols, SystemColumn.EVENT_ID)
+        resolved_ts = resolve_canonical_column(cols, SystemColumn.TIMESTAMP)
+        resolved_user = resolve_canonical_column(cols, SystemColumn.USER_ID)
+
+        compiled = compile_jsonlogic_to_duckdb_sql(
+            payload.condition,
+            types,
+            resolved_id_col=resolved_id,
+        )
+        if compiled is None:
+            return None
+
+        where_sql, params = compiled
+        v_ident = quote_ident(view_name)
+        has_ground_truth = resolved_target is not None
+        if has_ground_truth and resolved_target:
+            label_sql = build_label_parse_sql(
+                quote_ident(resolved_target),
+                types[resolved_target],
+                validated_label_mapping,
+            )
+        else:
+            label_sql = "CAST(NULL AS BIGINT)"
+
+        if resolved_amount:
+            amt_cast = f"TRY_CAST({quote_ident(resolved_amount)} AS DOUBLE)"
+            amt_sql = f"CASE WHEN {amt_cast} IS NOT NULL AND isfinite({amt_cast}) THEN {amt_cast} ELSE 0.0 END"
+        else:
+            amt_sql = "0.0"
+
+        agg_sql = (
+            f"SELECT "
+            f"COUNT(*), "
+            f"COALESCE(SUM(CASE WHEN _hit THEN 1 ELSE 0 END), 0), "
+            f"COALESCE(SUM(CASE WHEN _hit AND _lbl = 1 THEN 1 ELSE 0 END), 0), "
+            f"COALESCE(SUM(CASE WHEN _hit AND _lbl = 0 THEN 1 ELSE 0 END), 0), "
+            f"COALESCE(SUM(CASE WHEN NOT _hit AND _lbl = 0 THEN 1 ELSE 0 END), 0), "
+            f"COALESCE(SUM(CASE WHEN NOT _hit AND _lbl = 1 THEN 1 ELSE 0 END), 0), "
+            f"COALESCE(SUM(CASE WHEN _hit AND (_lbl IS NULL OR _lbl = 1) THEN _amt ELSE 0.0 END), 0.0) "
+            f"FROM (SELECT ({where_sql}) AS _hit, ({label_sql}) AS _lbl, ({amt_sql}) AS _amt FROM {v_ident}) AS _bt"
+        )
+        row = conn.execute(agg_sql, params).fetchone()
+        total_transactions = int(row[0] or 0) if row else 0
+        total_hits = int(row[1] or 0) if row else 0
+        tp = int(row[2] or 0) if row else 0
+        fp = int(row[3] or 0) if row else 0
+        tn = int(row[4] or 0) if row else 0
+        fn = int(row[5] or 0) if row else 0
+        fraud_amount_caught = float(row[6] or 0.0) if row else 0.0
+
+        sample_hits: List[RuleBacktestSampleHit] = []
+        if total_hits > 0 and payload.max_samples > 0:
+            sample_cur = conn.execute(
+                f"SELECT * FROM {v_ident} WHERE ({where_sql}) LIMIT {int(payload.max_samples)}",
+                params,
+            )
+            sample_cols = [desc[0] for desc in sample_cur.description]
+            for s_idx, s_row in enumerate(sample_cur.fetchall()):
+                clean_row = {str(sample_cols[i]): _to_json_primitive(s_row[i]) for i in range(len(sample_cols))}
+                tx_id = str(
+                    clean_row.get(resolved_id)
+                    if resolved_id and clean_row.get(resolved_id) is not None
+                    else f"TX-{s_idx + 1:06d}"
+                )
+                hit_payload: Dict[str, Any] = {
+                    **clean_row,
+                    "transaction_id": tx_id,
+                    "raw": clean_row,
+                    "raw_features": clean_row,
+                    "mapped": clean_row,
+                    "mapped_features": clean_row,
+                    "enriched": clean_row,
+                    "enriched_features": clean_row,
+                }
+                matched_clauses = self._extract_matched_clauses(payload.condition, hit_payload)
+                if not matched_clauses:
+                    matched_clauses = [f"{payload.rule_code} triggered"]
+                gt_val = (
+                    apply_label_mapping(clean_row.get(resolved_target), validated_label_mapping)
+                    if has_ground_truth and resolved_target
+                    else None
+                )
+                amt_val = 0.0
+                if resolved_amount and clean_row.get(resolved_amount) is not None:
+                    try:
+                        parsed = float(clean_row[resolved_amount])
+                        if math.isfinite(parsed):
+                            amt_val = parsed
+                    except (ValueError, TypeError):
+                        amt_val = 0.0
+                ts_str = str(clean_row.get(resolved_ts) or "—") if resolved_ts else "—"
+                user_str = str(clean_row.get(resolved_user) or "—") if resolved_user else "—"
+                sample_hits.append(
+                    RuleBacktestSampleHit(
+                        event_id=tx_id,
+                        timestamp=ts_str,
+                        amount=round(amt_val, 2),
+                        user_id=user_str,
+                        ground_truth=gt_val,
+                        matched_clauses=matched_clauses,
+                        features=clean_row,
+                    )
+                )
+
+        return self._build_backtest_result(
+            action=action,
+            dataset_artifact_id=payload.dataset_artifact_id,
+            rule_id=payload.rule_id,
+            rule_version_id=payload.rule_version_id,
+            version_number=payload.version_number,
+            rule_code=payload.rule_code,
+            rule_name=payload.rule_name,
+            total_transactions=total_transactions,
+            total_hits=total_hits,
+            has_ground_truth=has_ground_truth,
+            target_column=resolved_target,
+            tp=tp,
+            fp=fp,
+            tn=tn,
+            fn=fn,
+            fraud_amount_caught=fraud_amount_caught,
+            start_time=start_time,
+            sample_hits=sample_hits,
+            feature_warnings=[],
+        )
+
+    def _backtest_via_record_batches(
+        self,
+        *,
+        batches: Any,
+        cols: List[str],
+        payload: RuleBacktestPayload,
+        action: RuleAction,
+        validated_label_mapping: Optional[Dict[str, int]],
+        start_time: float,
+    ) -> RuleBacktestResult:
+        resolved_target = resolve_canonical_column(cols, SystemColumn.LABEL, requested_col=payload.target_column)
+        resolved_amount = resolve_canonical_column(cols, SystemColumn.AMOUNT, requested_col=payload.amount_column)
+        resolved_id = resolve_canonical_column(cols, SystemColumn.EVENT_ID)
+        resolved_ts = resolve_canonical_column(cols, SystemColumn.TIMESTAMP)
+        resolved_user = resolve_canonical_column(cols, SystemColumn.USER_ID)
+        has_ground_truth = resolved_target is not None
+
+        total_transactions = 0
+        total_hits = 0
+        tp = 0
+        fp = 0
+        tn = 0
+        fn = 0
+        fraud_amount_caught = 0.0
+        sample_hits: List[RuleBacktestSampleHit] = []
+        idx = 0
+
+        for batch in batches:
+            for raw_row in batch.to_pylist():
+                idx += 1
+                total_transactions += 1
+                raw_id_val = raw_row.get(resolved_id) if resolved_id else None
+                tx_id = str(raw_id_val) if raw_id_val is not None else f"TX-{idx:06d}"
+                eval_row = {str(k): _to_eval_scalar(v) for k, v in raw_row.items()}
+                eval_payload: Dict[str, Any] = {
+                    **eval_row,
+                    "transaction_id": tx_id,
+                    "raw": eval_row,
+                    "raw_features": eval_row,
+                    "mapped": eval_row,
+                    "mapped_features": eval_row,
+                    "enriched": eval_row,
+                    "enriched_features": eval_row,
+                }
+                try:
+                    is_triggered = bool(JsonLogicEvaluator.evaluate(payload.condition, eval_payload))
+                except Exception:
+                    is_triggered = False
+
+                gt_val: Optional[int] = None
+                if has_ground_truth and resolved_target:
+                    gt_val = apply_label_mapping(eval_row.get(resolved_target), validated_label_mapping)
+
+                amt_val = 0.0
+                if resolved_amount and eval_row.get(resolved_amount) is not None:
+                    try:
+                        parsed_amt = float(eval_row[resolved_amount])
+                        if math.isfinite(parsed_amt):
+                            amt_val = parsed_amt
+                    except (ValueError, TypeError):
+                        amt_val = 0.0
+
+                if is_triggered:
+                    total_hits += 1
+                    if gt_val == 1:
+                        tp += 1
+                        if math.isfinite(fraud_amount_caught + amt_val):
+                            fraud_amount_caught += amt_val
+                    elif gt_val == 0:
+                        fp += 1
+                    else:
+                        if math.isfinite(fraud_amount_caught + amt_val):
+                            fraud_amount_caught += amt_val
+
+                    if len(sample_hits) < payload.max_samples:
+                        clean_row = {str(k): _to_json_primitive(v) for k, v in raw_row.items()}
+                        hit_payload: Dict[str, Any] = {
+                            **clean_row,
+                            "transaction_id": tx_id,
+                            "raw": clean_row,
+                            "raw_features": clean_row,
+                            "mapped": clean_row,
+                            "mapped_features": clean_row,
+                            "enriched": clean_row,
+                            "enriched_features": clean_row,
+                        }
+                        matched_clauses = self._extract_matched_clauses(payload.condition, hit_payload)
+                        if not matched_clauses:
+                            matched_clauses = [f"{payload.rule_code} triggered"]
+                        ts_str = str(clean_row.get(resolved_ts) or "—") if resolved_ts else "—"
+                        user_str = str(clean_row.get(resolved_user) or "—") if resolved_user else "—"
+                        sample_hits.append(
+                            RuleBacktestSampleHit(
+                                event_id=tx_id,
+                                timestamp=ts_str,
+                                amount=round(amt_val, 2),
+                                user_id=user_str,
+                                ground_truth=gt_val,
+                                matched_clauses=matched_clauses,
+                                features=clean_row,
+                            )
+                        )
+                else:
+                    if gt_val == 1:
+                        fn += 1
+                    elif gt_val == 0:
+                        tn += 1
+
+        return self._build_backtest_result(
+            action=action,
+            dataset_artifact_id=payload.dataset_artifact_id,
+            rule_id=payload.rule_id,
+            rule_version_id=payload.rule_version_id,
+            version_number=payload.version_number,
+            rule_code=payload.rule_code,
+            rule_name=payload.rule_name,
+            total_transactions=total_transactions,
+            total_hits=total_hits,
+            has_ground_truth=has_ground_truth,
+            target_column=resolved_target,
+            tp=tp,
+            fp=fp,
+            tn=tn,
+            fn=fn,
+            fraud_amount_caught=fraud_amount_caught,
+            start_time=start_time,
+            sample_hits=sample_hits,
+            feature_warnings=[],
+        )
+
     def backtest_from_storage(
         self,
         payload: RuleBacktestPayload,
         file_storage: IFileStorage,
     ) -> RuleBacktestResult:
-        """Load dataset artifact files from IFileStorage and evaluate a rule condition (0 DB)."""
+        """Stream dataset artifacts from IFileStorage using DuckDB SQL pushdown with PyArrow batch fallback (0 DB)."""
+        from contextlib import ExitStack
+        import pyarrow.parquet as pq
+        from usfds_core.services.data_management.duckdb_io import (
+            create_utc_bounded_duckdb_connection,
+            quote_ident,
+            register_file_view,
+        )
+        from usfds_core.services.project_management.schema_validator import ProjectSchemaValidator
+
         if not payload.artifact_paths:
             raise ValueError("RuleBacktestPayload.artifact_paths cannot be empty.")
 
-        dfs: List[pd.DataFrame] = []
+        validated_label_mapping = validate_label_value_mapping(payload.label_value_mapping)
+        start_time = time.perf_counter()
+        raw_action = payload.action or RuleAction.REVIEW.value
+        action = RuleAction(raw_action) if not isinstance(raw_action, RuleAction) else raw_action
+
         for path in payload.artifact_paths:
             if not file_storage.exists(path):
                 raise FileNotFoundError(f"Dataset artifact file not found at '{path}'")
-            raw_bytes = file_storage.read_bytes(path)
-            lower = path.lower()
-            if lower.endswith(".csv"):
-                dfs.append(pd.read_csv(io.BytesIO(raw_bytes)))
-            elif lower.endswith(".json"):
-                dfs.append(pd.read_json(io.BytesIO(raw_bytes)))
-            else:
-                dfs.append(pd.read_parquet(io.BytesIO(raw_bytes)))
 
-        df = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
-        raw_action = payload.action or RuleAction.REVIEW.value
-        action = RuleAction(raw_action) if not isinstance(raw_action, RuleAction) else raw_action
+        with ExitStack() as stack:
+            local_paths = [
+                (path, stack.enter_context(file_storage.open_local_path(path)))
+                for path in payload.artifact_paths
+            ]
+            conn = create_utc_bounded_duckdb_connection(preserve_insertion_order=False)
+            try:
+                if len(local_paths) == 1:
+                    src_path, local_path = local_paths[0]
+                    cols, types = register_file_view(conn, local_path, view_name="bt_src", source_hint=src_path)
+                else:
+                    sub_views: List[str] = []
+                    for i, (src_path, local_path) in enumerate(local_paths):
+                        vname = f"bt_src_{i}"
+                        register_file_view(conn, local_path, view_name=vname, source_hint=src_path)
+                        sub_views.append(f"SELECT * FROM {quote_ident(vname)}")
+                    conn.execute(f'CREATE OR REPLACE VIEW "bt_src" AS {" UNION ALL BY NAME ".join(sub_views)}')
+                    described = conn.execute('DESCRIBE SELECT * FROM "bt_src"').fetchall()
+                    cols = [str(r[0]) for r in described]
+                    types = {str(r[0]): str(r[1]) for r in described}
+
+                col_set = set(cols)
+                enriched_keys = ProjectSchemaValidator.extract_enriched_feature_keys(payload.condition)
+                needs_materialization = bool(
+                    payload.feature_definitions and any(k not in col_set for k in enriched_keys)
+                )
+
+                # 1. Fast path: DuckDB SQL pushdown (bounded RAM, 1 aggregation scan + LIMIT max_samples)
+                if not needs_materialization:
+                    try:
+                        duck_result = self._backtest_via_duckdb(
+                            conn=conn,
+                            view_name="bt_src",
+                            cols=cols,
+                            types=types,
+                            payload=payload,
+                            action=action,
+                            validated_label_mapping=validated_label_mapping,
+                            start_time=start_time,
+                        )
+                        if duck_result is not None:
+                            return duck_result
+                    except MemoryError:
+                        raise
+                    except Exception as exc:
+                        # Fall back cleanly if e.g. a regex pattern is rejected by RE2 at runtime
+                        logger.warning(
+                            "DuckDB backtest pushdown failed (%s: %s); falling back to batched evaluation",
+                            type(exc).__name__,
+                            exc,
+                        )
+
+                # 2. Complex-op fallback without materialization: stream PyArrow RecordBatches (bounded RAM)
+                if not needs_materialization:
+                    all_parquet = all(p.lower().endswith((".parquet", ".pq")) for p, _ in local_paths)
+                    if all_parquet:
+                        def _iter_parquet_batches():
+                            for _, lp in local_paths:
+                                pf = pq.ParquetFile(lp)
+                                for batch in pf.iter_batches(batch_size=20_000):
+                                    yield batch
+
+                        return self._backtest_via_record_batches(
+                            batches=_iter_parquet_batches(),
+                            cols=cols,
+                            payload=payload,
+                            action=action,
+                            validated_label_mapping=validated_label_mapping,
+                            start_time=start_time,
+                        )
+
+                    reader = conn.execute('SELECT * FROM "bt_src"').fetch_record_batch(rows_per_batch=20_000)
+                    return self._backtest_via_record_batches(
+                        batches=iter(reader),
+                        cols=cols,
+                        payload=payload,
+                        action=action,
+                        validated_label_mapping=validated_label_mapping,
+                        start_time=start_time,
+                    )
+            finally:
+                conn.close()
+
+            # 3. On-the-fly enriched feature materialization (uses chunked backtest_dataframe)
+            dfs: List[pd.DataFrame] = []
+            for src_path, local_path in local_paths:
+                lower = src_path.lower()
+                if lower.endswith(".csv"):
+                    dfs.append(pd.read_csv(local_path))
+                elif lower.endswith(".json"):
+                    dfs.append(pd.read_json(local_path))
+                else:
+                    dfs.append(pd.read_parquet(local_path))
+            df = pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
 
         return self.backtest_dataframe(
             df=df,
@@ -591,4 +1065,5 @@ class RuleExecutor:
             feature_definitions=payload.feature_definitions,
             label_value_mapping=payload.label_value_mapping,
         )
+
 

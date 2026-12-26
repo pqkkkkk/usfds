@@ -125,6 +125,25 @@ class InMemoryTrainingRunRepository(ITrainingRunRepository):
             and (r.status.value if hasattr(r.status, "value") else str(r.status)) in ("PENDING", "RUNNING")
         ]
 
+    def list_active_remote_runs(self) -> List[TrainingRun]:
+        return [
+            r for r in self._runs.values()
+            if (r.status.value if hasattr(r.status, "value") else str(r.status)) == "RUNNING"
+            and r.external_job_id is not None
+        ]
+
+    def list_pending_remote_runs(self) -> List[TrainingRun]:
+        result: List[TrainingRun] = []
+        for r in self._runs.values():
+            status_str = r.status.value if hasattr(r.status, "value") else str(r.status)
+            if status_str != "PENDING" or r.external_job_id is not None:
+                continue
+            target = (r.compute_target or "").strip().lower()
+            meta = r.compute_metadata if isinstance(r.compute_metadata, dict) else {}
+            if target not in ("", "local", "worker") and meta.get("provider"):
+                result.append(r)
+        return result
+
 
 class InMemoryModelVersionRepository(IModelVersionRepository):
     """In-memory store for model versions."""
@@ -506,6 +525,23 @@ class InMemoryDetectionJobRepository(IDetectionJobRepository):
             if j.target_artifact_id in target_ids
             and (j.status.value if hasattr(j.status, "value") else str(j.status)) in ("PENDING", "RUNNING")
         ]
+
+    def get_by_idempotency_key(self, project_id: UUID, idempotency_key: str) -> Optional[DetectionJob]:
+        for j in self._jobs.values():
+            if j.project_id == project_id and j.idempotency_key == idempotency_key:
+                return j
+        return None
+
+    def find_active_duplicate(self, project_id: UUID, policy_fingerprint: str) -> Optional[DetectionJob]:
+        for j in self._jobs.values():
+            status_str = j.status.value if hasattr(j.status, "value") else str(j.status)
+            if (
+                j.project_id == project_id
+                and j.policy_fingerprint == policy_fingerprint
+                and status_str in ("PENDING", "RUNNING")
+            ):
+                return j
+        return None
 
 
 class InMemoryRuleRepository(IRuleRepository):

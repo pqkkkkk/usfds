@@ -502,10 +502,14 @@ class CompiledFeaturePipeline:
 		# Combined frame for causal DuckDB velocity continuity across train->test boundary
 		if self.train_history_tail is not None and len(self.train_history_tail) > 0:
 			tail = self.train_history_tail.copy().reset_index(drop=True)
-			# Align missing columns in tail with target columns safely (dtype-aligned)
-			for c in target_df.columns:
-				if c not in tail.columns and c not in ("_row_idx", "_is_target"):
-					tail[c] = _empty_series_like(target_df[c], len(tail))
+			# Align missing columns in tail with target columns in one batch (dtype-aligned, avoids fragmentation)
+			missing_tail_cols = {
+				c: _empty_series_like(target_df[c], len(tail))
+				for c in target_df.columns
+				if c not in tail.columns and c not in ("_row_idx", "_is_target")
+			}
+			if missing_tail_cols:
+				tail = pd.concat([tail, pd.DataFrame(missing_tail_cols, index=tail.index)], axis=1)
 			tail = tail[[c for c in target_df.columns if c not in ("_row_idx", "_is_target")]].copy()
 			tail["_row_idx"] = np.arange(-len(tail), 0, dtype=np.int64)
 			tail["_is_target"] = 0
@@ -525,6 +529,9 @@ class CompiledFeaturePipeline:
 			target_feats = [f for f in level_feats if f.compute_kind == FeatureComputeKind.TARGET_RATE]
 			python_feats = [f for f in level_feats if f.compute_kind == FeatureComputeKind.PYTHON_CODE]
 
+			new_target_cols: Dict[str, pd.Series] = {}
+			new_combined_cols: Dict[str, pd.Series] = {}
+
 			if duckdb_feats:
 				has_velocity = any(f.compute_kind == FeatureComputeKind.VELOCITY for f in duckdb_feats)
 				if has_velocity and self.train_history_tail is not None and len(self.train_history_tail) > 0:
@@ -537,14 +544,18 @@ class CompiledFeaturePipeline:
 					)
 					duck_indexed = duck_all.set_index("_row_idx")
 					target_slice = duck_indexed.loc[target_df["_row_idx"]].reset_index(drop=True)
+					combined_slice = duck_indexed.loc[combined_work["_row_idx"]].reset_index(drop=True)
 					for f in duckdb_feats:
 						series = _coerce_column_series(target_slice[f.feature_key], f.output_type.value)
-						target_df[f.feature_key] = series
-						# Propagate into combined_work so stacked velocity/expressions on next level see values
-						combined_work[f.feature_key] = _coerce_column_series(
-							duck_indexed.loc[combined_work["_row_idx"], f.feature_key].reset_index(drop=True),
-							f.output_type.value,
-						)
+						comb_series = _coerce_column_series(combined_slice[f.feature_key], f.output_type.value)
+						if f.feature_key in target_df.columns:
+							target_df[f.feature_key] = series
+						else:
+							new_target_cols[f.feature_key] = series
+						if f.feature_key in combined_work.columns:
+							combined_work[f.feature_key] = comb_series
+						else:
+							new_combined_cols[f.feature_key] = comb_series
 				else:
 					duck_res = FeatureCompiler.execute_duckdb_level(
 						target_df,
@@ -555,17 +566,26 @@ class CompiledFeaturePipeline:
 					duck_indexed = duck_res.set_index("_row_idx").loc[target_df["_row_idx"]].reset_index(drop=True)
 					for f in duckdb_feats:
 						series = _coerce_column_series(duck_indexed[f.feature_key], f.output_type.value)
-						target_df[f.feature_key] = series
+						if f.feature_key in target_df.columns:
+							target_df[f.feature_key] = series
+						else:
+							new_target_cols[f.feature_key] = series
 						_assign_target_series(combined_work, f.feature_key, series, f.output_type.value)
 
 			for f in target_feats:
 				spec = TargetRateSpec.model_validate(f.config_json or {})
 				state = self.fitted_states.get(f.feature_key, {})
 				series = TargetRateEncoder.transform(target_df, spec.group_col, state)
-				target_df[f.feature_key] = series
+				if f.feature_key in target_df.columns:
+					target_df[f.feature_key] = series
+				else:
+					new_target_cols[f.feature_key] = series
 				_assign_target_series(combined_work, f.feature_key, series, LogicalDataType.NUMERIC.value)
 
 			if python_feats:
+				if new_target_cols:
+					target_df = pd.concat([target_df, pd.DataFrame(new_target_cols, index=target_df.index)], axis=1)
+					new_target_cols = {}
 				py_res, _ = runner.run_level(
 					target_df.drop(columns=["_is_target"], errors="ignore"),
 					python_feats,
@@ -575,8 +595,16 @@ class CompiledFeaturePipeline:
 				py_indexed = py_res.set_index("_row_idx").loc[target_df["_row_idx"]].reset_index(drop=True)
 				for f in python_feats:
 					series = _coerce_column_series(py_indexed[f.feature_key], f.output_type.value)
-					target_df[f.feature_key] = series
+					if f.feature_key in target_df.columns:
+						target_df[f.feature_key] = series
+					else:
+						new_target_cols[f.feature_key] = series
 					_assign_target_series(combined_work, f.feature_key, series, f.output_type.value)
+
+			if new_target_cols:
+				target_df = pd.concat([target_df, pd.DataFrame(new_target_cols, index=target_df.index)], axis=1)
+			if new_combined_cols:
+				combined_work = pd.concat([combined_work, pd.DataFrame(new_combined_cols, index=combined_work.index)], axis=1)
 
 		return target_df.drop(columns=["_row_idx", "_is_target"], errors="ignore")
 

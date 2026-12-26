@@ -266,3 +266,157 @@ def test_remote_training_poller_releases_db_session_before_provider_poll(server_
 		assert len(versions) == 1
 		assert run.version_id == versions[0].version_id
 
+
+def test_remote_poller_submits_pending_run_with_zero_db_session_and_handles_gpu_error(
+	server_session_factory,
+	local_storage,
+):
+	"""ISS-085 / ISS-086 / INV-008: RemoteTrainingPoller submits PENDING remote runs with 0 DB sessions held and handles errors."""
+	from usfds_core.domain.exceptions import RemoteComputeProviderError
+	from usfds_core.domain.schemas.training_payload import TrainingRunPayload
+	from usfds_server import dependencies
+
+	project_id = uuid4()
+	model_id = uuid4()
+	ok_run_id = uuid4()
+	err_run_id = uuid4()
+	observed_checkedout: list[int] = []
+
+	ok_spec = RemoteTrainingJobSpec(
+		payload=TrainingRunPayload(
+			run_id=ok_run_id,
+			model_id=model_id,
+			model_name="random_forest",
+			execution_type="BUILTIN",
+			train_storage_path="datasets/p/train.parquet",
+			compute_target="modal",
+		),
+		resource_tier="cpu",
+		runtime_profile="tabular-sklearn",
+		read_urls={"datasets/p/train.parquet": "https://example.com/train.parquet"},
+		write_urls={},
+		metadata={"provider": "modal"},
+	)
+	err_spec = RemoteTrainingJobSpec(
+		payload=TrainingRunPayload(
+			run_id=err_run_id,
+			model_id=model_id,
+			model_name="pytorch_mlp",
+			execution_type="BUILTIN",
+			train_storage_path="datasets/p/train.parquet",
+			compute_target="modal",
+		),
+		resource_tier="gpu",
+		runtime_profile="dl-pytorch-gpu",
+		read_urls={"datasets/p/train.parquet": "https://example.com/train.parquet"},
+		write_urls={},
+		metadata={"provider": "modal"},
+	)
+	ok_spec_path = f"models/{model_id}/runs/{ok_run_id}/remote_job_spec.json"
+	err_spec_path = f"models/{model_id}/runs/{err_run_id}/remote_job_spec.json"
+	local_storage.save_bytes(ok_spec_path, ok_spec.model_dump_json().encode("utf-8"))
+	local_storage.save_bytes(err_spec_path, err_spec.model_dump_json().encode("utf-8"))
+
+	class _SubmitInspectingProvider(IRemoteComputeProvider):
+		@property
+		def provider_id(self) -> str:
+			return "modal"
+
+		@property
+		def display_name(self) -> str:
+			return "Modal Serverless"
+
+		def is_available(self) -> Tuple[bool, Optional[str]]:
+			return True, None
+
+		def submit(self, job_spec: RemoteTrainingJobSpec) -> str:
+			assert dependencies._engine is not None
+			observed_checkedout.append(dependencies._engine.pool.checkedout())
+			if job_spec.payload.run_id == err_run_id:
+				raise RemoteComputeProviderError("Tài khoản Modal chưa bật thanh toán GPU.")
+			job_spec.metadata["effective_resource_tier"] = "cpu"
+			return "sb-async-ok-1"
+
+		def poll(self, external_job_id: str, timeout_seconds: float = 5.0) -> RemoteJobStatus:
+			return RemoteJobStatus(state="RUNNING")
+
+	with session_scope(server_session_factory) as session:
+		admin = SqlUserRepository(session).get_by_username("admin")
+		assert admin is not None
+		SqliteProjectRepository(session).save(
+			Project(project_id=project_id, user_id=admin.user_id, project_name="AsyncSubmitProj")
+		)
+		SqliteModelRepository(session).save(
+			Model(
+				model_id=model_id,
+				project_id=project_id,
+				user_id=admin.user_id,
+				model_name="random_forest",
+				execution_type=ExecutionType.BUILTIN,
+			)
+		)
+		run_repo = SqliteTrainingRunRepository(session)
+		run_repo.save(
+			TrainingRun(
+				run_id=ok_run_id,
+				project_id=project_id,
+				user_id=admin.user_id,
+				model_id=model_id,
+				run_name="async-ok-run",
+				status=TrainingRunStatus.PENDING,
+				compute_target="modal",
+				external_job_id=None,
+				compute_metadata={
+					"provider": "modal",
+					"resolved_target": "modal",
+					"spec_storage_path": ok_spec_path,
+					"submission_state": "QUEUED",
+				},
+				created_by="admin",
+			)
+		)
+		run_repo.save(
+			TrainingRun(
+				run_id=err_run_id,
+				project_id=project_id,
+				user_id=admin.user_id,
+				model_id=model_id,
+				run_name="async-gpu-err-run",
+				status=TrainingRunStatus.PENDING,
+				compute_target="modal",
+				external_job_id=None,
+				compute_metadata={
+					"provider": "modal",
+					"resolved_target": "modal",
+					"spec_storage_path": err_spec_path,
+					"submission_state": "QUEUED",
+				},
+				created_by="admin",
+			)
+		)
+
+	registry = RemoteProviderRegistry()
+	registry.register(_SubmitInspectingProvider())
+	poller = RemoteTrainingPoller(
+		session_factory_getter=lambda: server_session_factory,
+		provider_registry_getter=lambda: registry,
+		storage_getter=lambda: local_storage,
+		interval_seconds=1.0,
+	)
+
+	submitted = poller.submit_pending_once()
+	assert submitted == 2
+	assert observed_checkedout == [0, 0], (
+		f"Expected 0 DB connections checked out during provider.submit(), got {observed_checkedout}"
+	)
+	with session_scope(server_session_factory) as session:
+		run_repo = SqliteTrainingRunRepository(session)
+		r_ok = run_repo.get_by_id(ok_run_id)
+		r_err = run_repo.get_by_id(err_run_id)
+		assert r_ok is not None and r_ok.status == TrainingRunStatus.RUNNING
+		assert r_ok.external_job_id == "sb-async-ok-1"
+		assert r_ok.started_at is not None
+		assert r_err is not None and r_err.status == TrainingRunStatus.FAILED
+		assert r_err.error_message is not None and "thanh toán GPU" in r_err.error_message
+
+

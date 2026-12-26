@@ -58,3 +58,7 @@ class ITrainingRunRepository(ABC):
     def list_active_remote_runs(self) -> List[TrainingRun]:
         """List RUNNING training runs that have an external_job_id for remote polling (ISS-009)."""
         return []
+
+    def list_pending_remote_runs(self) -> List[TrainingRun]:
+        """List PENDING remote training runs awaiting asynchronous provider submission (ISS-085)."""
+        return []

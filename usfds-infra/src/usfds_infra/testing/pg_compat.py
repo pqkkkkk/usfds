@@ -11,7 +11,7 @@ Deliberate dialect branches: wrap them in `usfds_infra.database.compat.sqlite_on
 import re
 from typing import List, Tuple
 
-from sqlalchemy import event
+from sqlalchemy import JSON as SA_JSON, event
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import CompileError
@@ -58,6 +58,25 @@ def _check(sql: str, origin: str) -> None:
 		)
 
 
+def _check_distinct_json(clauseelement) -> None:
+	"""PostgreSQL rejects SELECT DISTINCT over plain `json` columns (no equality operator, ISS-090)."""
+	if not getattr(clauseelement, "_distinct", False) or getattr(clauseelement, "_distinct_on", None):
+		return
+	selected = getattr(clauseelement, "selected_columns", None)
+	if not selected:
+		return
+	bad_cols = [
+		getattr(col, "name", str(col))
+		for col in selected
+		if isinstance(getattr(col, "type", None), SA_JSON) and not isinstance(col.type, postgresql.JSONB)
+	]
+	if bad_cols:
+		raise PostgresCompatibilityError(
+			f"SELECT DISTINCT over JSON column(s) {bad_cols} fails on PostgreSQL "
+			"('could not identify an equality operator for type json'). Use IN (subquery) or EXISTS instead."
+		)
+
+
 def _skip(conn) -> bool:
 	return conn.dialect.name != "sqlite" or in_sqlite_only_block()
 
@@ -65,6 +84,7 @@ def _skip(conn) -> bool:
 def _before_execute(conn, clauseelement, multiparams, params, execution_options):
 	if _skip(conn) or not hasattr(clauseelement, "compile"):
 		return
+	_check_distinct_json(clauseelement)
 	try:
 		pg_sql = str(clauseelement.compile(dialect=_PG_DIALECT))
 	except CompileError as e:

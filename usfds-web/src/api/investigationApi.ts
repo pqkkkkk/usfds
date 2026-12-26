@@ -66,14 +66,18 @@ export const investigationApi = {
 				analyst_notes: analystNotes || null,
 			})
 		),
-	networkHubs: (projectId: string, days = 90, limit = 20, caseId?: string | null) =>
+	networkHubs: (projectId: string, days = 90, limit = 20, caseId?: string | null, signal?: AbortSignal) =>
 		unwrap(
-			apiClient.get<NetworkHubsResult>('/v1/network/hubs', {
-				project_id: projectId,
-				days,
-				limit,
-				...(caseId ? { case_id: caseId } : {}),
-			})
+			apiClient.get<NetworkHubsResult>(
+				'/v1/network/hubs',
+				{
+					project_id: projectId,
+					days,
+					limit,
+					...(caseId ? { case_id: caseId } : {}),
+				},
+				{ timeout: 60000, signal }
+			)
 		),
 	networkSubgraph: (
 		projectId: string,
@@ -85,19 +89,24 @@ export const investigationApi = {
 			entityTypes?: EntityType[];
 			hideSuperNodes?: boolean;
 			caseId?: string | null;
-		}
+		},
+		signal?: AbortSignal
 	) =>
 		unwrap(
-			apiClient.get<NetworkSubgraph>('/v1/network/subgraph', {
-				project_id: projectId,
-				seed_type: params.seedType,
-				seed_value: params.seedValue,
-				hops: params.hops,
-				days: params.days,
-				...(params.entityTypes && params.entityTypes.length > 0 ? { entity_types: params.entityTypes } : {}),
-				hide_super_nodes: Boolean(params.hideSuperNodes),
-				...(params.caseId ? { case_id: params.caseId } : {}),
-			})
+			apiClient.get<NetworkSubgraph>(
+				'/v1/network/subgraph',
+				{
+					project_id: projectId,
+					seed_type: params.seedType,
+					seed_value: params.seedValue,
+					hops: params.hops,
+					days: params.days,
+					...(params.entityTypes && params.entityTypes.length > 0 ? { entity_types: params.entityTypes } : {}),
+					hide_super_nodes: Boolean(params.hideSuperNodes),
+					...(params.caseId ? { case_id: params.caseId } : {}),
+				},
+				{ timeout: 60000, signal }
+			)
 		),
 	networkExpand: (payload: {
 		project_id: string;
@@ -108,7 +117,7 @@ export const investigationApi = {
 		entity_types?: EntityType[];
 		hide_super_nodes?: boolean;
 		case_id?: string | null;
-	}) => unwrap(apiClient.post<NetworkExpandResult>('/v1/network/expand', payload)),
+	}) => unwrap(apiClient.post<NetworkExpandResult>('/v1/network/expand', payload, undefined, { timeout: 60000 })),
 	networkEdgeTransactions: (
 		projectId: string,
 		params: {
@@ -118,18 +127,23 @@ export const investigationApi = {
 			days: number;
 			limit?: number;
 			caseId?: string | null;
-		}
+		},
+		signal?: AbortSignal
 	) =>
 		unwrap(
-			apiClient.get<EdgeTransactionsResult>('/v1/network/edge-transactions', {
-				project_id: projectId,
-				user_id: params.userId,
-				entity_type: params.entityType,
-				entity_value: params.entityValue,
-				days: params.days,
-				limit: params.limit ?? 100,
-				...(params.caseId ? { case_id: params.caseId } : {}),
-			})
+			apiClient.get<EdgeTransactionsResult>(
+				'/v1/network/edge-transactions',
+				{
+					project_id: projectId,
+					user_id: params.userId,
+					entity_type: params.entityType,
+					entity_value: params.entityValue,
+					days: params.days,
+					limit: params.limit ?? 100,
+					...(params.caseId ? { case_id: params.caseId } : {}),
+				},
+				{ timeout: 60000, signal }
+			)
 		),
 	networkEngineStatus: (projectId: string) =>
 		unwrap(

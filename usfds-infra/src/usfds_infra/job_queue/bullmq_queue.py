@@ -59,6 +59,8 @@ def raise_from_failed_reason(failed_reason: Optional[str]) -> None:
 		raise LookupError(reason.split(":", 1)[1].strip())
 	if reason.startswith("ValueError:"):
 		raise ValueError(reason.split(":", 1)[1].strip())
+	if reason.startswith("MemoryError:"):
+		raise MemoryError(reason.split(":", 1)[1].strip())
 	raise RuntimeError(reason)
 
 

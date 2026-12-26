@@ -14,11 +14,13 @@ COPY usfds-server ./usfds-server
 
 WORKDIR /app/usfds-server
 RUN poetry install --only main --no-interaction
-# ISS-068: deep-learning built-in models (usfds-core extras `dl` / `gnn`), CPU wheels.
-RUN pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2.0" \
-    && pip install "torch-geometric>=2.5.0"
+# ISS-068 / ISS-081: deep-learning built-in models (usfds-core extras `dl` / `gnn`), pinned CPU wheels.
+RUN pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.10.0" \
+    && pip install "torch-geometric>=2.5.0,<3.0.0"
 # ISS-067: optional ClickHouse OLAP backend driver
 RUN pip install "clickhouse-connect>=0.8.0"
+# ISS-085: Modal SDK for worker-less remote training submission & polling
+RUN pip install "modal>=0.73.0"
 
 EXPOSE 8000
 CMD ["usfds-server"]

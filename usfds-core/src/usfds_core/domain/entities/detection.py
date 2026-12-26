@@ -65,5 +65,7 @@ class DetectionJob:
 	created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 	started_at: Optional[datetime] = None
 	completed_at: Optional[datetime] = None
+	idempotency_key: Optional[str] = None
+	policy_fingerprint: Optional[str] = None
 
 

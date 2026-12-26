@@ -200,8 +200,11 @@ erDiagram
         string model_version_id "soft"
         string deployment_id "legacy, holds model_version_id"
         json decision_policy "nullable, ISS-079"
+        string idempotency_key "nullable, UQ(project_id, idempotency_key), ISS-088"
+        string policy_fingerprint "nullable, indexed, ISS-088"
     }
 ```
+<!-- [26-12-26] ISS-088: detection_jobs adds idempotency_key (uq_detection_jobs_project_idempotency_key) and policy_fingerprint (ix_detection_jobs_policy_fingerprint) via rev f17efd305203. -->
 
 ## 5. Investigation — [module 5](modules/investigation-and-graph.md)
 

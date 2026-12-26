@@ -94,9 +94,11 @@ def test_apache_age_engine_cypher_scoping_day_bucket_and_unavailable_on_sqlite()
 			return [(r["id"], f"11258999068426{idx}") for idx, r in enumerate(rows)]
 		if "AS edge_days" in sql:
 			return [("2026-11-30",)]
-		if "WITH edge_pairs AS" in sql:
+		if "AS edge_probe" in sql:
+			return [(1,)]
+		if "SELECT (" in sql and 'COUNT(*) FROM "usfds_graph"."User"' in sql:
 			return [(3, 2)]
-		if "WHERE distinct_users >= 2 OR flagged_tx_count > 0" in sql:
+		if "HAVING COUNT(DISTINCT r.start_id) >= 2" in sql:
 			if "Device" in sql:
 				return [('"DEV-1"', "4", "2", "3", "0.91")]
 			return []
@@ -212,16 +214,16 @@ def test_apache_age_engine_cypher_scoping_day_bucket_and_unavailable_on_sqlite()
 	assert hubs[0].max_model_score == pytest.approx(0.91)
 
 	hub_conn = created_conns[-1]
-	hub_cyphers = [(sql, p) for sql, p in hub_conn.executed if "WHERE distinct_users >= 2 OR flagged_tx_count > 0" in sql]
-	assert hub_cyphers
-	for sql, p in hub_cyphers:
-		assert ", %s)" in sql
-		assert "::agtype" not in sql
-		assert "day_bucket >= $cutoff_day" in sql
-		assert "LIMIT 60" in sql
-		payload = json.loads(p[0])
-		assert payload["project_id"] == str(project_id)
-		assert payload["cutoff_day"] == "2026-10-31"
+	hub_sqls = [(sql, p) for sql, p in hub_conn.executed if "HAVING COUNT(DISTINCT r.start_id) >= 2" in sql]
+	assert hub_sqls
+	for sql, p in hub_sqls:
+		assert "cypher(" not in sql
+		assert "day_bucket" in sql
+		assert "LIMIT %s" in sql
+		assert p[0] == str(project_id)
+		assert p[1] == str(project_id)
+		assert p[2] == "2026-10-31"
+		assert p[4] == 60
 
 	# 1-hop queries parse agtype scalars accurately
 	sec_nodes, sec_edges = engine.query_1hop_from_user(ctx, "U-1", ["DEVICE_ID"])
@@ -274,15 +276,19 @@ def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_
 		if "AS edge_days" in sql:
 			days_all = [e["day_bucket"] for e in edges if e["project_id"] == params[0] and e["day_bucket"]]
 			return [(max(days_all),)] if days_all else [(None,)]
-		if "WITH edge_pairs AS" in sql:
+		if "AS edge_probe" in sql:
+			pid, cutoff = params[0], params[1]
+			matched = [e for e in edges if e["project_id"] == pid and _in_window(e["day_bucket"], cutoff)]
+			return [(1 if matched else 0,)]
+		if "SELECT (" in sql and 'COUNT(*) FROM "usfds_graph"."User"' in sql:
 			pid = params[0]
-			cutoff = params[1]
+			cutoff = params[6]
 			matched = [e for e in edges if e["project_id"] == pid and _in_window(e["day_bucket"], cutoff)]
 			distinct_pairs = {(e["user_id"], e["entity_value"]) for e in matched}
 			distinct_nodes = {e["user_id"] for e in matched} | {e["entity_value"] for e in matched}
 			return [(len(distinct_nodes), len(distinct_pairs))]
 		if "WITH user_edges AS" in sql and "USED_DEVICE" in sql:
-			pid, cutoff, uid = params[0], params[1], params[4]
+			pid, cutoff, uid = params[0], params[1], params[5]
 			u_edges = [e for e in edges if e["project_id"] == pid and e["user_id"] == uid and _in_window(e["day_bucket"], cutoff)]
 			if not u_edges:
 				return []
@@ -336,16 +342,8 @@ def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_
 			return rows
 		if "ag_catalog.ag_graph" in sql:
 			return [(1,)] if graph_exists else []
-		if "cypher(" not in sql:
-			return [(1,)]
-		assert ", %s)" in sql and "::agtype" not in sql
-		p = json.loads(params[0])
-		pid = p["project_id"]
-		cutoff = p.get("cutoff_day", "")
-
-		# query_node("USER_ID") -> uses :UserDay filtered by cutoff_day
-		if "MATCH (ud:UserDay {project_id: $project_id, user_id: $id})" in sql:
-			uid = p["id"]
+		if 'FROM "usfds_graph"."UserDay" ud' in sql:
+			pid, uid, cutoff = params[0], params[1], params[2]
 			uds = [ud for ud in user_days if ud["project_id"] == pid and ud["user_id"] == uid and _in_window(ud["day_bucket"], cutoff)]
 			if not uds:
 				return []
@@ -356,7 +354,8 @@ def test_apache_age_windowed_queries_exclude_pre_window_transactions_and_handle_
 				str(sum(x["total_amount"] for x in uds)),
 				str(max(x["max_model_score"] for x in uds)),
 			)]
-
+		if "cypher(" not in sql:
+			return [(1,)]
 		return []
 
 	engine = ApacheAgeGraphEngine(
@@ -462,8 +461,18 @@ def test_apache_age_ensure_schema_creates_labels_and_gin_property_indexes():
 	assert any('"uq_used_device_start_end_day"' in s for s in unique_indexes)
 	pid_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_pid"' in s]
 	assert len(pid_indexes) == 4
-	pid_day_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_pid_day"' in s]
+	pid_day_indexes = [
+		s for s in sqls
+		if 'CREATE INDEX IF NOT EXISTS "idx_' in s
+		and '_pid_day"' in s
+		and '_end_pid_day"' not in s
+		and '_start_pid_day"' not in s
+	]
 	assert len(pid_day_indexes) == 4
+	end_pid_day_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_end_pid_day"' in s]
+	start_pid_day_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_start_pid_day"' in s]
+	assert len(end_pid_day_indexes) == 4
+	assert len(start_pid_day_indexes) == 4
 	gin_indexes = [s for s in sqls if "USING gin (properties) WITH (fastupdate = on, gin_pending_list_limit = 512)" in s]
 	assert len(gin_indexes) == 10
 	assert any('ON "usfds_graph"."User" USING gin (properties) WITH (fastupdate = on, gin_pending_list_limit = 512)' in s for s in gin_indexes)
@@ -546,3 +555,74 @@ def test_apache_age_sync_batch_dedups_and_resolves_missing_vertex_graphids():
 	edge_payload = json.loads(edge_inserts[0][1][2])
 	assert len(edge_payload) == 1
 	assert edge_payload[0]["tx_count"] == 3
+
+
+def test_age_ensure_schema_creates_end_id_and_start_id_indexes():
+	"""ISS-089: ensure_schema creates B-tree endpoint indexes (end_id/start_id, project_id, day_bucket) for all edge labels."""
+	conns: list[_FakeConnection] = []
+
+	def _responder(sql: str, params: Any):
+		if "FROM ag_catalog.ag_graph" in sql:
+			return [(1,)]
+		if "FROM ag_catalog.ag_label" in sql:
+			return []
+		return []
+
+	engine = ApacheAgeGraphEngine(
+		db_url="postgresql://u:pw@localhost/db",
+		graph_name="usfds_graph",
+		connection_factory=lambda _c: (c := _FakeConnection(_responder), conns.append(c))[0],
+	)
+	engine.ensure_schema()
+	sqls = [sql for sql, _ in conns[0].executed]
+	end_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_end_pid_day"' in s]
+	start_indexes = [s for s in sqls if 'CREATE INDEX IF NOT EXISTS "idx_' in s and '_start_pid_day"' in s]
+	assert len(end_indexes) == 4
+	assert len(start_indexes) == 4
+	assert any("(end_id," in s for s in end_indexes)
+	assert any("(start_id," in s for s in start_indexes)
+	assert any("SET LOCAL statement_timeout = 55000" in s for s in sqls)
+
+
+def test_age_prepare_query_uses_indexed_exists_and_hub_candidates_uses_direct_sql():
+	"""ISS-089: prepare_query uses indexed EXISTS probe (no global SELECT DISTINCT sort); hub/node/1hop avoid cypher() and redundant User joins."""
+	conns: list[_FakeConnection] = []
+
+	def _responder(sql: str, params: Any):
+		if "FROM ag_catalog.ag_graph" in sql:
+			return [(1,)]
+		if "AS edge_days" in sql:
+			return [("2026-12-01",)]
+		if "AS edge_probe" in sql:
+			return [(1,)]
+		if "SELECT (" in sql and 'COUNT(*) FROM "usfds_graph"."User"' in sql:
+			return [(10, 20)]
+		if "HAVING COUNT(DISTINCT r.start_id) >= 2" in sql:
+			return []
+		if 'FROM "usfds_graph"."Device" e' in sql:
+			return [('"DEV-1"', "2", "1", "2", "0.8")]
+		if "WITH user_edges AS" in sql:
+			return []
+		return []
+
+	engine = ApacheAgeGraphEngine(
+		db_url="postgresql://u:pw@localhost/db",
+		graph_name="usfds_graph",
+		connection_factory=lambda _c: (c := _FakeConnection(_responder), conns.append(c))[0],
+	)
+	ctx = GraphQueryContext(project_id=uuid4(), jobs=(), days=3650)
+
+	snap = engine.prepare_query(ctx)
+	assert snap.available is True
+	assert (snap.total_nodes, snap.total_edges) == (10, 20)
+	engine.query_hub_candidates(ctx, limit=10)
+	node = engine.query_node(ctx, "DEVICE_ID", "DEV-1")
+	assert node is not None and node.id == "DEV-1"
+	engine.query_1hop_from_user(ctx, "U-1", ["DEVICE_ID"])
+
+	all_sqls = [sql for c in conns for sql, _ in c.executed]
+	assert not any("cypher(" in s for s in all_sqls)
+	assert not any("SELECT DISTINCT start_id, end_id" in s for s in all_sqls)
+	assert any("EXISTS (" in s and "LIMIT 1" in s for s in all_sqls)
+	assert not any('JOIN "usfds_graph"."User" u2' in s for s in all_sqls)
+

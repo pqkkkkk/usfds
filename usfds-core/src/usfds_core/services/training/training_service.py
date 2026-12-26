@@ -24,7 +24,7 @@ from usfds_core.domain.entities.enums import (
     ValidationStatus,
 )
 from usfds_core.domain.entities.model import Model, ModelVersion, TrainingRun
-from usfds_core.domain.exceptions import ResourceConflictError
+from usfds_core.domain.exceptions import RemoteComputeProviderError, ResourceConflictError
 from usfds_core.domain.schemas.model_plugin import ModelPluginManifest
 from usfds_core.domain.schemas.training_config import TrainingRunConfig
 from usfds_core.domain.schemas.training_payload import (
@@ -153,6 +153,7 @@ class TrainingOrchestrationService:
         remote_timeout_seconds: Optional[int] = None,
         project_repo: Optional[IProjectRepository] = None,
         detection_job_repo: Optional[IDetectionJobRepository] = None,
+        async_remote_submit: bool = False,
     ):
         self.dispatcher = dispatcher
         self.training_run_repo = training_run_repo
@@ -170,6 +171,7 @@ class TrainingOrchestrationService:
         self.provider_registry = provider_registry
         self.compute_policy = compute_policy or ComputeSelectionPolicy()
         self.remote_timeout_seconds = remote_timeout_seconds
+        self.async_remote_submit = bool(async_remote_submit)
 
     def _require_writable_project(self, project_id: Optional[UUID]) -> None:
         if project_id is None or self.project_repo is None:
@@ -473,23 +475,53 @@ class TrainingOrchestrationService:
             ),
         )
 
-        # 8. Mark running and dispatch
-        run.status = TrainingRunStatus.RUNNING
-        run.started_at = datetime.now(timezone.utc)
-
         if recommendation.provider is not None:
             if not isinstance(self.dispatcher, RoutingTrainingDispatcher):
                 raise ValueError(
                     "Remote compute dispatch requires RoutingTrainingDispatcher."
                 )
-            external_job_id = self.dispatcher.dispatch_remote(
-                payload=payload,
-                provider_id=recommendation.provider,
-                resource_tier=recommendation.resource_tier,
-                runtime_profile=recommendation.runtime_profile,
-                metadata=compute_metadata,
-            )
+            if self.async_remote_submit:
+                _job_spec, spec_path = self.dispatcher.stage_remote_job_spec(
+                    payload=payload,
+                    provider_id=recommendation.provider,
+                    resource_tier=recommendation.resource_tier,
+                    runtime_profile=recommendation.runtime_profile,
+                    metadata=compute_metadata,
+                )
+                meta = dict(run.compute_metadata) if isinstance(run.compute_metadata, dict) else {}
+                meta["spec_storage_path"] = spec_path
+                meta["submission_state"] = "QUEUED"
+                run.compute_metadata = meta
+                run.status = TrainingRunStatus.PENDING
+                run.external_job_id = None
+                run.started_at = None
+                self.training_run_repo.save(run)
+                logger.info(
+                    f"Staged remote training run {run.run_id} for async submission to '{recommendation.provider}' "
+                    f"(spec={spec_path}, tier={recommendation.resource_tier})."
+                )
+                return run
+
+            try:
+                external_job_id = self.dispatcher.dispatch_remote(
+                    payload=payload,
+                    provider_id=recommendation.provider,
+                    resource_tier=recommendation.resource_tier,
+                    runtime_profile=recommendation.runtime_profile,
+                    metadata=compute_metadata,
+                )
+            except RemoteComputeProviderError as exc:
+                run.status = TrainingRunStatus.FAILED
+                run.error_message = str(exc)
+                run.completed_at = datetime.now(timezone.utc)
+                meta = dict(run.compute_metadata) if isinstance(run.compute_metadata, dict) else {}
+                meta["submission_state"] = "FAILED"
+                run.compute_metadata = meta
+                self.training_run_repo.save(run)
+                raise
             run.external_job_id = external_job_id
+            run.status = TrainingRunStatus.RUNNING
+            run.started_at = datetime.now(timezone.utc)
             self.training_run_repo.save(run)
             logger.info(
                 f"Submitted remote training run {run.run_id} to '{recommendation.provider}' "
@@ -497,6 +529,8 @@ class TrainingOrchestrationService:
             )
             return run
 
+        run.status = TrainingRunStatus.RUNNING
+        run.started_at = datetime.now(timezone.utc)
         self.training_run_repo.save(run)
         logger.info(f"Dispatching training run {run.run_id} via {type(self.dispatcher).__name__}...")
         self.dispatcher.dispatch_run(payload)

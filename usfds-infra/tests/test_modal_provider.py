@@ -265,3 +265,167 @@ def test_modal_sandbox_provider_zero_deploy_submit_poll_cancel_and_localhost_gua
 	# 10. Cancel calls sb.terminate()
 	assert provider.cancel(sb_id) is True
 	assert fake_sdk.sandboxes[sb_id].terminated is True
+
+
+def test_torch_version_pinned_consistently_across_manifests():
+	"""ISS-081: torch==2.10.0 and torch-geometric>=2.5.0,<3.0.0 are pinned across all manifests; server image includes modal."""
+	from pathlib import Path
+
+	repo_root = Path(__file__).resolve().parents[2]
+	torch_targets = [
+		repo_root / "usfds-core" / "pyproject.toml",
+		repo_root / "usfds-server" / "pyproject.toml",
+		repo_root / "deploy" / "Dockerfile.server",
+		repo_root / "deploy" / "Dockerfile.worker",
+		repo_root / "usfds-infra" / "src" / "usfds_infra" / "compute" / "modal_images.py",
+	]
+	for path in torch_targets:
+		text = path.read_text(encoding="utf-8")
+		assert "torch>=2.2.0" not in text, f"Unpinned torch>=2.2.0 found in {path}"
+		assert 'torch = ">=2.2.0"' not in text, f"Unpinned torch >=2.2.0 found in {path}"
+		assert "torch==2.10.0" in text or 'version = "==2.10.0"' in text or 'torch = "==2.10.0"' in text, (
+			f"Expected torch pinned to 2.10.0 in {path}"
+		)
+
+	pyg_targets = [
+		repo_root / "usfds-core" / "pyproject.toml",
+		repo_root / "deploy" / "Dockerfile.server",
+		repo_root / "deploy" / "Dockerfile.worker",
+		repo_root / "usfds-infra" / "src" / "usfds_infra" / "compute" / "modal_images.py",
+	]
+	for path in pyg_targets:
+		text = path.read_text(encoding="utf-8")
+		assert "torch-geometric>=2.5.0,<3.0.0" in text or 'version = ">=2.5.0,<3.0.0"' in text, (
+			f"Expected torch-geometric>=2.5.0,<3.0.0 in {path}"
+		)
+
+	server_dockerfile = (repo_root / "deploy" / "Dockerfile.server").read_text(encoding="utf-8")
+	assert "modal" in server_dockerfile, "deploy/Dockerfile.server must install modal SDK for ISS-085"
+
+
+def test_modal_provider_hides_gpu_tier_when_gpu_type_empty(s3_storage):
+	"""ISS-086: When gpu_type is empty, supported_tiers exposes only ['cpu']."""
+	fake_sdk = _FakeModalSdk()
+	provider_cpu_only = ModalTrainingProvider(
+		enabled=True,
+		app_name="usfds-training",
+		gpu_type="",
+		file_storage=s3_storage,
+		modal_module=fake_sdk,
+		token_id="ak-test",
+		token_secret="as-test",
+	)
+	assert provider_cpu_only.supported_tiers == ["cpu"]
+
+	provider_gpu = ModalTrainingProvider(
+		enabled=True,
+		app_name="usfds-training",
+		gpu_type="T4",
+		file_storage=s3_storage,
+		modal_module=fake_sdk,
+		token_id="ak-test",
+		token_secret="as-test",
+	)
+	assert provider_gpu.supported_tiers == ["cpu", "gpu"]
+
+
+def test_modal_provider_catches_invalid_error_on_gpu_payment_restriction(s3_storage):
+	"""ISS-086: Modal GPU InvalidError raises RemoteComputeProviderError with actionable Vietnamese message when fallback is off."""
+	import pytest
+	from usfds_core.domain.exceptions import RemoteComputeProviderError
+
+	class InvalidError(Exception):
+		pass
+
+	fake_sdk = _FakeModalSdk()
+
+	def _fail_gpu(*args, **kwargs):
+		if kwargs.get("gpu"):
+			raise InvalidError("Please add a payment method to use T4 GPU sandboxes.")
+		return fake_sdk._sandbox_create(*args, **kwargs)
+
+	fake_sdk.Sandbox = SimpleNamespace(create=_fail_gpu, from_id=fake_sdk._sandbox_from_id)
+	provider = ModalTrainingProvider(
+		enabled=True,
+		app_name="usfds-training",
+		gpu_type="T4",
+		allow_cpu_fallback=False,
+		file_storage=s3_storage,
+		modal_module=fake_sdk,
+		token_id="ak-test",
+		token_secret="as-test",
+	)
+	job_spec = RemoteTrainingJobSpec(
+		payload=TrainingRunPayload(
+			run_id=uuid4(),
+			model_id=uuid4(),
+			model_name="ffnn",
+			execution_type="BUILTIN",
+			train_storage_path="datasets/train.parquet",
+			compute_target="modal",
+		),
+		resource_tier="gpu",
+		runtime_profile="dl-pytorch-gpu",
+		read_urls={},
+		write_urls={},
+		metadata={"spec_get_url": "https://s3.test/spec.json"},
+	)
+	with pytest.raises(RemoteComputeProviderError, match="USFDS_MODAL_GPU_TYPE|thanh toán|CPU"):
+		provider.submit(job_spec)
+
+
+def test_modal_provider_falls_back_to_cpu_when_opt_in_enabled(s3_storage):
+	"""ISS-086: With allow_cpu_fallback=True, GPU payment InvalidError retries on CPU and records fallback metadata."""
+	class InvalidError(Exception):
+		pass
+
+	fake_sdk = _FakeModalSdk()
+	attempts: list[dict] = []
+
+	def _fail_gpu_then_ok(*args, **kwargs):
+		attempts.append(dict(kwargs))
+		if kwargs.get("gpu"):
+			raise InvalidError("Please add a payment method to use T4 GPU sandboxes.")
+		sb_id = "sb-cpu-fallback-1"
+		sb = _FakeModalSandbox(object_id=sb_id, exit_code=None)
+		fake_sdk.sandboxes[sb_id] = sb
+		return sb
+
+	fake_sdk.Sandbox = SimpleNamespace(create=_fail_gpu_then_ok, from_id=fake_sdk._sandbox_from_id)
+	provider = ModalTrainingProvider(
+		enabled=True,
+		app_name="usfds-training",
+		gpu_type="T4",
+		memory_mb=8192,
+		gpu_memory_mb=16384,
+		allow_cpu_fallback=True,
+		file_storage=s3_storage,
+		modal_module=fake_sdk,
+		token_id="ak-test",
+		token_secret="as-test",
+	)
+	job_spec = RemoteTrainingJobSpec(
+		payload=TrainingRunPayload(
+			run_id=uuid4(),
+			model_id=uuid4(),
+			model_name="ffnn",
+			execution_type="BUILTIN",
+			train_storage_path="datasets/train.parquet",
+			compute_target="modal",
+		),
+		resource_tier="gpu",
+		runtime_profile="dl-pytorch-gpu",
+		read_urls={},
+		write_urls={},
+		metadata={"spec_get_url": "https://s3.test/spec.json"},
+	)
+	sb_id = provider.submit(job_spec)
+	assert sb_id == "sb-cpu-fallback-1"
+	assert len(attempts) == 2
+	assert attempts[0].get("gpu") == "T4"
+	assert "gpu" not in attempts[1]
+	assert attempts[1]["memory"] == 8192
+	assert "payment method" in str(job_spec.metadata.get("gpu_fallback_reason", "")).lower()
+	assert job_spec.metadata.get("effective_resource_tier") == "cpu"
+
+

@@ -774,3 +774,110 @@ def test_insight_report_service_separates_oltp_prepare_from_olap_execution():
 	assert exec_bytes and exec_name.endswith(".json")
 
 
+def test_create_bounded_duckdb_connection_respects_env_memory_limit_and_threads(monkeypatch):
+	"""ISS-082: create_bounded_duckdb_connection defaults to 2GB/2 threads and honors USFDS_DUCKDB_* env vars."""
+	from usfds_core.services.warehouse.project_warehouse import create_bounded_duckdb_connection
+
+	monkeypatch.delenv("USFDS_DUCKDB_MEMORY_LIMIT", raising=False)
+	monkeypatch.delenv("USFDS_DUCKDB_THREADS", raising=False)
+	conn_default = create_bounded_duckdb_connection()
+	try:
+		mem_default = str(conn_default.execute("SELECT current_setting('memory_limit')").fetchone()[0])
+		thr_default = int(conn_default.execute("SELECT current_setting('threads')").fetchone()[0])
+		assert "1.8 GiB" in mem_default or "1.9 GiB" in mem_default or "2.0 GiB" in mem_default or "2GB" in mem_default, mem_default
+		assert thr_default == 2
+	finally:
+		conn_default.close()
+
+	monkeypatch.setenv("USFDS_DUCKDB_MEMORY_LIMIT", "1GB")
+	monkeypatch.setenv("USFDS_DUCKDB_THREADS", "1")
+	conn_env = create_bounded_duckdb_connection(preserve_insertion_order=False)
+	try:
+		mem_env = str(conn_env.execute("SELECT current_setting('memory_limit')").fetchone()[0])
+		thr_env = int(conn_env.execute("SELECT current_setting('threads')").fetchone()[0])
+		preserve_val = conn_env.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0]
+		assert "MiB" in mem_env or "0.9 GiB" in mem_env or "1.0 GiB" in mem_env or "1GB" in mem_env, mem_env
+		assert thr_env == 1
+		assert preserve_val is False
+	finally:
+		conn_env.close()
+
+
+def test_batch_inference_evaluate_hybrid_decisions_avoids_full_to_dict_and_fragmentation(monkeypatch):
+	"""ISS-087 / ISS-088: _evaluate_hybrid_decisions avoids full to_dict and column-by-column fragmentation."""
+	import json
+	import warnings
+	import numpy as np
+	import pandas as pd
+	from usfds_core.domain.schemas.inference_payload import ActiveRuleSnapshot
+	from usfds_core.services.inference.executor import BatchInferenceExecutor
+
+	cols = {
+		"event_id": ["E1", "E2", "E3", "E4"],
+		"user_id": ["U1", "U2", "U3", "U4"],
+		"timestamp": ["2026-10-01 00:00:00"] * 4,
+		"amount": [50.0, 900.0, 120.0, 1500.0],
+	}
+	for i in range(400):
+		cols[f"f_{i}"] = [float(i + r) for r in range(4)]
+	raw_df = pd.DataFrame(cols)
+	enr_cols = {
+		"event_id": raw_df["event_id"],
+		"user_id": raw_df["user_id"],
+		"timestamp": raw_df["timestamp"],
+		"amount": raw_df["amount"],
+		"is_night": [False, True, False, False],
+	}
+	enriched_df = pd.DataFrame(enr_cols)
+	rules = [
+		ActiveRuleSnapshot(
+			rule_id="r1",
+			rule_version_id="rv1",
+			rule_code="R-HIGH",
+			rule_name="High amount",
+			action="REJECT",
+			condition={">": [{"var": "amount"}, 1000]},
+		),
+		ActiveRuleSnapshot(
+			rule_id="r2",
+			rule_version_id="rv2",
+			rule_code="R-NIGHT",
+			rule_name="Night high",
+			action="REVIEW",
+			condition={"and": [{"==": [{"var": "enriched.is_night"}, True]}, {">": [{"var": "raw.amount"}, 500]}]},
+		),
+	]
+	scores = np.array([0.05, 0.2, 0.1, 0.9], dtype=float)
+	executor = BatchInferenceExecutor(file_storage=InMemoryFileStorage())
+
+	def _forbid_to_dict(self, *args, **kwargs):
+		raise AssertionError("pd.DataFrame.to_dict must not be called in _evaluate_hybrid_decisions")
+
+	monkeypatch.setattr(pd.DataFrame, "to_dict", _forbid_to_dict)
+
+	with warnings.catch_warnings(record=True) as caught:
+		warnings.simplefilter("always", pd.errors.PerformanceWarning)
+		result_df, summary = executor._evaluate_hybrid_decisions(
+			raw_df=raw_df,
+			enriched_df=enriched_df,
+			model_scores=scores,
+			has_model=True,
+			threshold=0.5,
+			use_rules=True,
+			active_rules=rules,
+		)
+
+	perf_warnings = [w for w in caught if issubclass(w.category, pd.errors.PerformanceWarning)]
+	assert not perf_warnings, f"Unexpected PerformanceWarnings: {[str(w.message) for w in perf_warnings]}"
+	assert list(result_df["final_action"]) == ["ALLOW", "REVIEW", "ALLOW", "REJECT"]
+	assert list(result_df["is_flagged"]) == [0, 1, 0, 1]
+	assert list(result_df["triggered_rules"]) == ["[]", '["R-NIGHT"]', "[]", '["R-HIGH"]']
+	assert result_df.loc[0, "raw_attributes"] is None
+	assert result_df.loc[2, "raw_attributes"] is None
+	parsed_flagged = json.loads(result_df.loc[1, "raw_attributes"])
+	assert parsed_flagged["event_id"] == "E2"
+	assert parsed_flagged["f_0"] == 1.0
+	assert "f_399" in result_df.columns
+	assert summary["reject_count"] == 1
+	assert summary["review_count"] == 1
+	assert summary["allow_count"] == 2

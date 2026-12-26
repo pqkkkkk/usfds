@@ -95,7 +95,8 @@ def test_warehouse_writes_one_file_per_job_and_dedupes_latest_scan(no_pandas_par
 	assert rows["TX-1"][1] == pytest.approx(0.90) and rows["TX-1"][2] == "new"  # latest scan wins
 	assert rows["TX-2"][3] == ["R1"]
 	assert conn.execute("SELECT current_setting('threads')").fetchone()[0] == 2
-	assert conn.execute("SELECT current_setting('memory_limit')").fetchone()[0].endswith("MiB")
+	mem_limit = str(conn.execute("SELECT current_setting('memory_limit')").fetchone()[0])
+	assert any(u in mem_limit for u in ("1.8 GiB", "1.9 GiB", "2.0 GiB", "2GB")), mem_limit
 
 
 def test_warehouse_bootstraps_legacy_completed_jobs(no_pandas_parquet_read):

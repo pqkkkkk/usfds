@@ -39,6 +39,11 @@ class StartDetectionJobRequest(BaseModel):
 		description="If true (requires project:update), persists resolved decision_policy as the Project's default policy.",
 	)
 	job_name: Optional[str] = Field(default=None, max_length=255, description="Human-readable job name")
+	idempotency_key: Optional[str] = Field(
+		default=None,
+		max_length=128,
+		description="Optional idempotency key (also accepted via Idempotency-Key HTTP header)",
+	)
 	created_by: str = Field(default="system", description="User or actor starting the job")
 
 

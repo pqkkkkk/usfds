@@ -18,14 +18,20 @@ function NetworkRouteView({ projectId, readOnly }: { projectId: string; readOnly
 	const seedType = VALID_ENTITY_TYPES.includes(rawSeedType) ? rawSeedType : 'USER_ID';
 	const seedValue = searchParams.get('seed_value') || '';
 	const caseId = searchParams.get('case_id');
+	const parsedDays = Number(searchParams.get('days'));
+	const initialDays =
+		Number.isInteger(parsedDays) && parsedDays >= 1 && parsedDays <= 3650
+			? parsedDays
+			: 90;
 
 	return (
 		<NetworkGraphExplorer
-			key={`${projectId}:${seedType}:${seedValue}:${caseId ?? ''}`}
+			key={`${projectId}:${seedType}:${seedValue}:${caseId ?? ''}:${initialDays}`}
 			projectId={projectId}
 			readOnly={readOnly}
 			initialSeedType={seedType}
 			initialSeedValue={seedValue}
+			initialDays={initialDays}
 			caseId={caseId}
 		/>
 	);

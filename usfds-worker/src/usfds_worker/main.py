@@ -453,7 +453,15 @@ async def _serve(settings: WorkerSettings) -> None:
 	failed_listener = _make_failed_listener(ctx, pending_failure_sync_tasks)
 	workers = []
 	for name in queue_names:
-		worker = Worker(name, processors[name], opts)
+		queue_opts = {
+			**opts,
+			"concurrency": (
+				settings.batch_inference_concurrency
+				if name == QUEUE_BATCH_INFERENCE
+				else settings.concurrency
+			),
+		}
+		worker = Worker(name, processors[name], queue_opts)
 		if name in _TERMINAL_FAILED_LISTENER_QUEUES:
 			worker.on("failed", failed_listener)
 		workers.append(worker)

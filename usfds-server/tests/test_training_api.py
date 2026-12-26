@@ -1278,3 +1278,211 @@ def test_compare_training_runs_enforces_project_own_and_status_guards(server_set
         )
         assert own_ok_res.status_code == 200, own_ok_res.text
         assert [r["run_id"] for r in own_ok_res.json()["data"]["runs"]] == [str(u1_run1), str(u1_run2)]
+
+
+def _seed_remote_fe_project(client, monkeypatch, server_settings, fake_storage):
+    """Helper to seed a project, member, builtin RF model, and FEATURE_ENGINEERED artifact for remote compute tests."""
+    import io
+    import pandas as pd
+    from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
+    from usfds_core.domain.entities.enums import PipelineStage
+    from usfds_infra.database import SqliteDatasetArtifactRepository, SqliteDatasetRepository, session_scope
+    from uuid import UUID
+    from usfds_server import dependencies
+    from usfds_server.api import app
+
+    monkeypatch.setattr(server_settings, "auth_mode", "required")
+    monkeypatch.setattr(server_settings, "auto_compute_row_threshold", 10)
+    monkeypatch.setattr(dependencies, "_storage", fake_storage)
+    tok_res = client.post("/api/v1/auth/login", json={"username": "admin", "password": "admin123"})
+    assert tok_res.status_code == 200, tok_res.text
+    admin_headers = {"Authorization": f"Bearer {tok_res.json()['data']['access_token']}"}
+    proj_res = client.post(
+        "/api/v1/projects",
+        json={"project_name": "RemoteAsyncTestProj"},
+        headers=admin_headers,
+    )
+    assert proj_res.status_code in (200, 201), proj_res.text
+    project_id = proj_res.json()["data"]["project_id"]
+
+    models_res = client.get("/api/v1/training/models", params={"project_id": project_id}, headers=admin_headers)
+    assert models_res.status_code == 200, models_res.text
+    rf_model = next(m for m in models_res.json()["data"]["items"] if m["model_name"] == "random_forest")
+
+    df = pd.DataFrame({
+        "event_id": [f"E{i}" for i in range(20)],
+        "user_id": [f"U{i % 5}" for i in range(20)],
+        "amount": [10.0 + i for i in range(20)],
+        "timestamp": ["2026-10-01 00:00:00"] * 20,
+        "is_fraud": [1 if i % 4 == 0 else 0 for i in range(20)],
+    })
+    buf = io.BytesIO()
+    df.to_parquet(buf, index=False)
+    train_path = f"datasets/{project_id}/fe/train.parquet"
+    fake_storage.save_bytes(train_path, buf.getvalue())
+
+    with session_scope(dependencies._session_factory) as session:
+        from usfds_infra.database import SqlUserRepository
+        admin = SqlUserRepository(session).get_by_username("admin")
+        assert admin is not None
+        ds = SqliteDatasetRepository(session).save(
+            Dataset(
+                project_id=UUID(project_id),
+                user_id=admin.user_id,
+                dataset_name="fe-ds",
+            )
+        )
+        art = SqliteDatasetArtifactRepository(session).save(
+            DatasetArtifact(
+                dataset_id=ds.dataset_id,
+                pipeline_stage=PipelineStage.FEATURE_ENGINEERED,
+                storage_path=train_path,
+                output_paths={"train": train_path},
+                row_count=20,
+                created_by="admin",
+            )
+        )
+        fe_artifact_id = str(art.artifact_id)
+    return app, admin_headers, project_id, rf_model["model_id"], fe_artifact_id
+
+
+def test_start_remote_training_run_returns_201_pending_without_blocking_on_submit(
+    client,
+    server_settings,
+    monkeypatch,
+):
+    """ISS-085: When remote_poller_enabled=True, POST /runs returns 201 PENDING immediately without calling provider.submit()."""
+    from usfds_core.domain.schemas.training_payload import RemoteJobStatus, RemoteTrainingJobSpec
+    from usfds_core.services.training.providers.base_provider import IRemoteComputeProvider, RemoteProviderRegistry
+    from usfds_core.storage.in_memory_storage import InMemoryFileStorage
+    from usfds_server.providers.training import get_remote_provider_registry
+
+    class _PresignedMemStorage(InMemoryFileStorage):
+        def generate_presigned_download_url(self, path: str, expires_in: int = 3600) -> str:
+            return f"https://storage.example.com/get/{path}"
+
+        def generate_presigned_upload_url(self, path: str, expires_in: int = 3600) -> str:
+            return f"https://storage.example.com/put/{path}"
+
+    submit_calls: list[str] = []
+
+    class _SlowSubmitProvider(IRemoteComputeProvider):
+        @property
+        def provider_id(self) -> str:
+            return "modal"
+
+        @property
+        def display_name(self) -> str:
+            return "Modal Serverless"
+
+        def is_available(self):
+            return True, None
+
+        def submit(self, job_spec: RemoteTrainingJobSpec) -> str:
+            submit_calls.append(str(job_spec.payload.run_id))
+            return "sb-never-called-inline"
+
+        def poll(self, external_job_id: str, timeout_seconds: float = 5.0) -> RemoteJobStatus:
+            return RemoteJobStatus(state="RUNNING")
+
+    monkeypatch.setattr(server_settings, "remote_poller_enabled", True)
+    fake_storage = _PresignedMemStorage()
+    app, headers, project_id, model_id, fe_artifact_id = _seed_remote_fe_project(
+        client, monkeypatch, server_settings, fake_storage
+    )
+    registry = RemoteProviderRegistry()
+    registry.register(_SlowSubmitProvider())
+    app.dependency_overrides[get_remote_provider_registry] = lambda: registry
+    try:
+        res = client.post(
+            "/api/v1/training/runs",
+            json={
+                "model_id": model_id,
+                "dataset_artifact_id": fe_artifact_id,
+                "project_id": project_id,
+                "compute_target": "modal",
+                "run_name": "async-remote-run",
+            },
+            headers=headers,
+        )
+        assert res.status_code == 201, res.text
+        data = res.json()["data"]
+        assert data["status"] == "PENDING"
+        assert data["external_job_id"] is None
+        assert data["compute_target"] == "modal"
+        assert data["compute_metadata"]["submission_state"] == "QUEUED"
+        assert data["compute_metadata"]["spec_storage_path"].endswith("remote_job_spec.json")
+        assert submit_calls == []
+    finally:
+        app.dependency_overrides.pop(get_remote_provider_registry, None)
+
+
+def test_training_router_returns_400_on_remote_provider_error_in_sync_mode(
+    client,
+    server_settings,
+    monkeypatch,
+):
+    """ISS-085 / ISS-086: When remote_poller_enabled=False, RemoteComputeProviderError returns HTTP 400 and marks run FAILED."""
+    from usfds_core.domain.exceptions import RemoteComputeProviderError
+    from usfds_core.domain.schemas.training_payload import RemoteJobStatus, RemoteTrainingJobSpec
+    from usfds_core.services.training.providers.base_provider import IRemoteComputeProvider, RemoteProviderRegistry
+    from usfds_core.storage.in_memory_storage import InMemoryFileStorage
+    from usfds_server.providers.training import get_remote_provider_registry
+
+    class _PresignedMemStorage(InMemoryFileStorage):
+        def generate_presigned_download_url(self, path: str, expires_in: int = 3600) -> str:
+            return f"https://storage.example.com/get/{path}"
+
+        def generate_presigned_upload_url(self, path: str, expires_in: int = 3600) -> str:
+            return f"https://storage.example.com/put/{path}"
+
+    class _FailingProvider(IRemoteComputeProvider):
+        @property
+        def provider_id(self) -> str:
+            return "modal"
+
+        @property
+        def display_name(self) -> str:
+            return "Modal Serverless"
+
+        def is_available(self):
+            return True, None
+
+        def submit(self, job_spec: RemoteTrainingJobSpec) -> str:
+            raise RemoteComputeProviderError("GPU Modal không khả dụng do hạn mức thanh toán.")
+
+        def poll(self, external_job_id: str, timeout_seconds: float = 5.0) -> RemoteJobStatus:
+            return RemoteJobStatus(state="FAILED")
+
+    monkeypatch.setattr(server_settings, "remote_poller_enabled", False)
+    fake_storage = _PresignedMemStorage()
+    app, headers, project_id, model_id, fe_artifact_id = _seed_remote_fe_project(
+        client, monkeypatch, server_settings, fake_storage
+    )
+    registry = RemoteProviderRegistry()
+    registry.register(_FailingProvider())
+    app.dependency_overrides[get_remote_provider_registry] = lambda: registry
+    try:
+        res = client.post(
+            "/api/v1/training/runs",
+            json={
+                "model_id": model_id,
+                "dataset_artifact_id": fe_artifact_id,
+                "project_id": project_id,
+                "compute_target": "modal",
+                "run_name": "sync-gpu-fail-run",
+            },
+            headers=headers,
+        )
+        assert res.status_code == 400, res.text
+        assert "thanh toán" in res.text
+
+        runs_res = client.get("/api/v1/training/runs", params={"project_id": project_id}, headers=headers)
+        assert runs_res.status_code == 200
+        failed_runs = [r for r in runs_res.json()["data"]["items"] if r["run_name"] == "sync-gpu-fail-run"]
+        assert len(failed_runs) == 1
+        assert failed_runs[0]["status"] == "FAILED"
+        assert "thanh toán" in (failed_runs[0]["error_message"] or "")
+    finally:
+        app.dependency_overrides.pop(get_remote_provider_registry, None)
+

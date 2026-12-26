@@ -394,5 +394,62 @@ def test_execute_fe_uses_explicit_or_latest_mapped_artifact():
         )
 
 
+def test_feature_compiler_transform_no_dataframe_fragmentation_warning():
+    """ISS-087: CompiledFeaturePipeline.transform() batches missing tail columns and level outputs with 0 PerformanceWarning."""
+    import warnings
+    import numpy as np
+    from usfds_core.domain.entities.enums import FeatureComputeKind, FeatureMegafamily, LogicalDataType
+    from usfds_core.domain.entities.feature import Feature
+    from usfds_core.services.features.compiler import CompiledFeaturePipeline
+
+    base_cols = {
+        "event_id": [f"E{i}" for i in range(6)],
+        "user_id": ["U1", "U1", "U2", "U2", "U1", "U2"],
+        "timestamp": pd.date_range("2026-10-01", periods=6, freq="h"),
+        "amount": [10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+        "is_fraud": [0, 1, 0, 0, 1, 0],
+    }
+    wide_extra = {f"v_{i}": np.linspace(0.0, 1.0, 6) for i in range(400)}
+    train_df = pd.DataFrame({**base_cols, **wide_extra})
+    test_df = train_df.copy()
+    test_df["timestamp"] = pd.date_range("2026-10-02", periods=6, freq="h")
+
+    feats = [
+        Feature(
+            feature_key="hour_of_day",
+            display_name="Hour",
+            megafamily=FeatureMegafamily.ORDERS,
+            compute_kind=FeatureComputeKind.EXPRESSION,
+            output_type=LogicalDataType.NUMERIC,
+            config_json={"expr": "extract_hour(timestamp)"},
+            required_inputs=["timestamp"],
+        ),
+        Feature(
+            feature_key="tx_cnt_1d",
+            display_name="Tx count 1d",
+            megafamily=FeatureMegafamily.ORDERS,
+            compute_kind=FeatureComputeKind.VELOCITY,
+            output_type=LogicalDataType.NUMERIC,
+            config_json={"entity_key": "user_id", "agg_fn": "COUNT", "window": "24h"},
+            required_inputs=["user_id", "timestamp"],
+        ),
+    ]
+    pipeline = CompiledFeaturePipeline(feats, time_col="timestamp")
+    pipeline.fit_transform(train_df)
+    # train_history_tail only keeps velocity key columns, so all 400 wide columns are missing
+    assert pipeline.train_history_tail is not None
+    assert "v_0" not in pipeline.train_history_tail.columns
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", pd.errors.PerformanceWarning)
+        out = pipeline.transform(test_df)
+
+    perf_warnings = [w for w in caught if issubclass(w.category, pd.errors.PerformanceWarning)]
+    assert perf_warnings == [], f"Unexpected PerformanceWarning(s): {[str(w.message) for w in perf_warnings]}"
+    assert len(out) == len(test_df)
+    assert "hour_of_day" in out.columns and "tx_cnt_1d" in out.columns
+    assert np.allclose(out["hour_of_day"].to_numpy(), np.arange(6, dtype=float))
+
+
 if __name__ == "__main__":
     unittest.main()

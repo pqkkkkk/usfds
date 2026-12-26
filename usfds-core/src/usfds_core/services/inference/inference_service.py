@@ -4,6 +4,7 @@ Supports both Built-in models and custom Plugin Model Bundles (model_bundle.zip)
 """
 
 from datetime import datetime, timezone
+import hashlib
 import io
 import json
 import logging
@@ -951,10 +952,28 @@ class InferenceService:
         user_id: Optional[UUID] = None,
         decision_policy: Optional[Dict[str, Any]] = None,
         save_as_project_default: bool = False,
+        idempotency_key: Optional[str] = None,
     ) -> DetectionJob:
         """Starts a hybrid batch detection job (SUC-15 / ISS-079) combining M>=0 APPROVED ModelVersions,
         ACTIVE Rules (`risk_weight` + ALLOW), EntityBlacklist pre-screening, and pluggable Layer 1/3 policy.
         """
+        normalized_key: Optional[str] = None
+        if idempotency_key is not None:
+            stripped = str(idempotency_key).strip()
+            if stripped:
+                if len(stripped) > 128:
+                    raise ValueError("idempotency_key must not exceed 128 characters.")
+                normalized_key = stripped
+
+        if normalized_key and self.detection_job_repo is not None:
+            existing_job = self.detection_job_repo.get_by_idempotency_key(project_id, normalized_key)
+            if existing_job is not None:
+                if existing_job.user_id != user_id:
+                    raise ResourceConflictError(
+                        f"Idempotency-Key '{normalized_key}' đã được sử dụng bởi một tác vụ khác."
+                    )
+                return existing_job
+
         job_id = uuid4()
 
         # 1. Resolve and validate input source (RAW artifact or direct file path)
@@ -1144,6 +1163,25 @@ class InferenceService:
                 )
 
             policy_dump = resolved_policy_obj.model_dump(mode="json")
+            fingerprint_payload = {
+                "target_artifact_id": str(effective_target_artifact_id) if effective_target_artifact_id else None,
+                "input_path": None if effective_target_artifact_id else resolved_input_path,
+                "model_version_id": str(primary_model_version_id) if primary_model_version_id else None,
+                "use_rules": effective_use_rules,
+                "score_threshold": round(effective_threshold, 4),
+                "decision_policy": policy_dump,
+            }
+            policy_fingerprint = hashlib.sha256(
+                json.dumps(fingerprint_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+
+            if self.detection_job_repo is not None:
+                active_dup = self.detection_job_repo.find_active_duplicate(project_id, policy_fingerprint)
+                if active_dup is not None:
+                    raise ResourceConflictError(
+                        f"Đã có tác vụ phát hiện trùng cấu hình đang chạy (job_id={active_dup.job_id}, "
+                        f"trạng thái={active_dup.status}). Vui lòng chờ hoàn tất hoặc truyền Idempotency-Key."
+                    )
 
             # 4. Initialize and persist DetectionJob
             engine_tag = str(primary_model_version_id) if primary_model_version_id else "rule-only"
@@ -1186,10 +1224,27 @@ class InferenceService:
                 status=DetectionJobStatus.PENDING,
                 summary_metrics=initial_meta,
                 created_by=user_name or "system",
+                idempotency_key=normalized_key,
+                policy_fingerprint=policy_fingerprint,
             )
 
             if self.detection_job_repo:
-                self.detection_job_repo.save(job)
+                from usfds_core.repositories.base_detection_job_repo import DuplicateDetectionIdempotencyKeyError
+
+                try:
+                    self.detection_job_repo.save(job)
+                except DuplicateDetectionIdempotencyKeyError:
+                    if auto_dataset_id is not None:
+                        self._cleanup_auto_registered_dataset(auto_dataset_id, resolved_input_path)
+                    if normalized_key:
+                        existing = self.detection_job_repo.get_by_idempotency_key(project_id, normalized_key)
+                        if existing is not None:
+                            if existing.user_id != user_id:
+                                raise ResourceConflictError(
+                                    f"Idempotency-Key '{normalized_key}' đã được sử dụng bởi một tác vụ khác."
+                                )
+                            return existing
+                    raise
             if save_as_project_default and project_obj is not None and self.project_repo is not None:
                 project_obj.default_decision_policy = policy_dump
                 project_obj.updated_at = datetime.now(timezone.utc)

@@ -52,7 +52,7 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 | File storage | `LocalFileStorage` (`USFDS_STORAGE_BACKEND=local`) | `S3FileStorage` (`USFDS_STORAGE_BACKEND=s3`) on **RustFS** (S3v4 path-style; internal `endpoint_url` vs `public_endpoint_url` for presigning) |
 | Job dispatch | `sync` (in the server process) | `queue` (**BullMQ on PostgreSQL**, schema `bullmq`), consumed by `usfds-worker` |
 | Authentication | `USFDS_AUTH_MODE=local_auto` (auto-login `bootstrap_admin`) | `USFDS_AUTH_MODE=required` (HS256 JWT bearer + rotating refresh sessions) |
-| Remote training | Off (`USFDS_MODAL_ENABLED=false`) | Optional **Modal** (CPU 4 vCPU/8 GB, GPU T4/16 GB); the server runs `RemoteTrainingPoller` every 15 s (independent of `usfds-worker`) |
+| Remote training | Off (`USFDS_MODAL_ENABLED=false`) | Optional **Modal** (CPU 4 vCPU/8 GB, GPU T4/16 GB; `modal` SDK installed in `Dockerfile.server`, `torch==2.10.0` + `torch-geometric>=2.5.0,<3.0.0` pinned); `POST /api/v1/training/runs` returns `201 PENDING` immediately and `RemoteTrainingPoller` performs worker-less async submission (`submit_pending_once`, 0 DB session in Phase 2) and status polling every 15 s (opt-in CPU fallback via `USFDS_MODAL_ALLOW_CPU_FALLBACK`, default `false`; empty `USFDS_MODAL_GPU_TYPE=""` hides `gpu` tier) <!-- [26-12-26] ISS-081, ISS-085, ISS-086 --> |
 | Default ports | Server `8200`, web dev `5173` | Server `8000`, web nginx `5173`, Postgres `5400`, RustFS `9000/9001`, ClickHouse (optional `clickhouse` profile) `8123` |
 
 ### Storage concepts → as-built
@@ -61,12 +61,12 @@ Deployment settings come from `USFDS_*` env vars (`usfds-server/src/usfds_server
 |---|---|---|
 | OLTP DB | PostgreSQL (SQLite locally), 36 ORM tables via Alembic <!-- [26-12-06] +5 ISS-070 ingestion tables, +1 ISS-071 label_feedback_jobs table (system_configs consolidated into system_settings) --> | See [`04-data-model-erd.md`](04-data-model-erd.md). |
 | File storage (data lake) | RustFS (S3-compatible) or local filesystem behind `IFileStorage` | Raw / mapped / enriched Parquet, model artifacts, `predictions.parquet`, exports. |
-| Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`duckdb\|clickhouse`, runtime-configured via `system_settings` `storage_engine.olap` with `USFDS_OLAP_ENGINE` `.env` fallback and maintenance-mode migration <!-- [26-12-12] ISS-074 -->): default **Bounded DuckDB** (`:memory:`) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
-| Graph DB | **Pluggable `IGraphEngineProvider`** (`ladybug\|apache_age`, runtime-configured via `system_settings` `storage_engine.graph` with `USFDS_GRAPH_ENGINE` `.env` fallback and maintenance-mode migration <!-- [26-12-12] ISS-074 -->) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] --> |
+| Analytic DB (OLAP) | **Pluggable `IAnalyticEngineProvider`** (`duckdb\|clickhouse`, runtime-configured via `system_settings` `storage_engine.olap` with `USFDS_OLAP_ENGINE` `.env` fallback and maintenance-mode migration <!-- [26-12-12] ISS-074 -->): default **Bounded DuckDB** (`:memory:`, env-driven `USFDS_DUCKDB_MEMORY_LIMIT` default `2GB` & `USFDS_DUCKDB_THREADS` default `2` <!-- [26-12-26] ISS-082 -->) over Parquet facts, or optional **ClickHouse** (`ReplacingMergeTree`, push-synced via `JOB_OLAP_SYNC`, tracked in `olap_sync_state`) | Adapters live in `usfds-infra/analytics/*`; shared `SqlInsightEngine` runs in `usfds-core` (`P-02`, `P-04`, `ISS-067`). <!-- [26-11-30] --> |
+| Graph DB | **Pluggable `IGraphEngineProvider`** (`ladybug\|apache_age`, runtime-configured via `system_settings` `storage_engine.graph` with `USFDS_GRAPH_ENGINE` `.env` fallback and maintenance-mode migration <!-- [26-12-12] ISS-074 -->) | Default: embedded **LadybugDB** (`:memory:`, PyArrow, LRU + TTL cache). Optional: persistent **PostgreSQL Apache AGE** (`usfds_graph`, dedicated `psycopg` session, composite B-tree `idx_*_{end,start}_pid_day` indexes, `SET LOCAL statement_timeout`, auto/manual sync via `JOB_GRAPH_SYNC` & `graph_sync_state`). <!-- [26-11-30] [26-12-26] ISS-089 --> |
 | Job queue | **BullMQ on PostgreSQL** (`bullmq` schema) | No Redis / RabbitMQ. |
 
 ## 4. Client–server–worker runtime & remote compute
-<!-- [26-11-28] Clarify BullMQ and remote worker communication. -->
+<!-- [26-11-28] Clarify BullMQ and remote worker communication. [26-12-26] ISS-085: worker-less async remote submission via RemoteTrainingPoller. -->
 
 ```mermaid
 flowchart LR
@@ -92,11 +92,13 @@ flowchart LR
     W -->|"completion / failure"| Queue
     W -->|"update job / facts"| DB
     W -->|"read/write Parquet & models"| S3
-    API -->|"submit job spec + presigned URLs"| Remote
-    Remote -.->|"external job ID"| API
+    API -->|"stage remote_job_spec.json + 201 PENDING"| S3
+    API -.->|"notify_remote_poller() after commit"| Poller
+    Poller -->|"async submit (0 DB session in Phase 2)"| Remote
+    Remote -.->|"external job ID"| Poller
     Poller -->|"poll external job ID (default: 15 s)"| Remote
     Remote -.->|"status / result"| Poller
-    Poller -->|"update terminal status"| DB
+    Poller -->|"update RUNNING / terminal status"| DB
     Remote -.->|"presigned GET/PUT, no storage credentials"| S3
 ```
 
@@ -106,7 +108,7 @@ flowchart LR
 |---|---|---|---|
 | `usfds-training` (`training`) | `training_run` | Fire-and-forget (`enqueue`) | `attempts=1`; handler skips if DB status is already terminal |
 | `usfds-training` (`training`) | `plugin_dry_run` | Request/reply (`enqueue_and_wait`) | `USFDS_QUEUE_WAIT_TIMEOUT_SECONDS` (300 s), `attempts=1` |
-| `usfds-batch-inference` (`batch_inference`) | `batch_inference` | Fire-and-forget | `attempts=1`; skips terminal status |
+| `usfds-batch-inference` (`batch_inference`) | `batch_inference` | Fire-and-forget | `attempts=1`; skips terminal status; dedicated concurrency `USFDS_WORKER_BATCH_INFERENCE_CONCURRENCY` (default `1`) <!-- [26-12-26] ISS-088 --> |
 | `usfds-batch-inference` (`batch_inference`) | `rule_backtest` | Request/reply | 300 s, `attempts=1` |
 | `usfds-data-pipeline` (`data_pipeline`) | `dataset_ingestion`, `schema_mapping`, `feature_engineering` | Request/reply | 300 s, `attempts=1` |
 | `usfds-data-pipeline` (`data_pipeline`) | `source_ingestion` | Fire-and-forget (`enqueue`, `job_id=ingest-run-{run_id}`) | **`attempts=1`**; 3-phase DB hygiene (`INV-008`): short session → external extract with **no** session → short session; skips non-`PENDING` runs; terminal BullMQ failure marks `ingestion_runs` `FAILED` (`ISS-070`) <!-- [26-12-06] --> |
@@ -123,7 +125,7 @@ flowchart LR
 **Data source ingestion runtime (`ISS-070`).** External sources are read by pluggable `IDataSourceConnector` adapters (`usfds-infra/ingestion/`, `P-02`): `sql_database` (PostgreSQL; SQLite only with `USFDS_INGESTION_ALLOW_SQLITE=true`) and `external_s3`; Banking Push API (`POST /api/v1/datasets/ingest/push`) writes a temp file → `IFileStorage.upload_file`. Connection secrets are Fernet/MultiFernet-encrypted (`USFDS_CREDENTIALS_ENCRYPTION_KEY`, shared by server and worker; refused in `AUTH_MODE=required` when unset) and never returned by the API. Auto-Pull: `IngestionSchedulerPoller` in `usfds-server` (tick `USFDS_INGESTION_SCHEDULER_TICK_SECONDS`, gated by DB policy `ingestion.policy.scheduler_enabled`) claims due `ingestion_schedules` by compare-and-set on `next_run_at` + live-run guard, then enqueues `source_ingestion`. Business limits (max file size, batch/row caps, timeouts, min/default interval, stale-run timeout) live in `system_settings` key `ingestion.policy` (`P-01`); env holds only infrastructure/secrets. SSRF guard blocks link-local, IPv4/IPv6 loopback, unspecified (`0.0.0.0`, `::`), CGNAT (`100.64.0.0/10`) and cloud metadata hosts, with DNS-rebinding mitigation via libpq `hostaddr` pinning (`sql_database`) and per-client `urllib3` `PoolManager` DNS pinning (`external_s3`); schedule execution enforces a single live run per schedule via `uq_active_ingestion_run_per_schedule` <!-- [26-12-06] -->. Push API hardening: the API key is verified (read-only) before the body is read, multipart requires `Content-Length` (`411` otherwise) and is capped by `max_file_size_mb`, and the DB transaction is committed before the body streams so no connection or write lock is held during the upload; a RUNNING run older than `stale_run_timeout_minutes` is failed on BullMQ redelivery, and an enqueue failure marks the run `FAILED`.
 
 Failure semantics (`ISS-021`, `INV-008`):
-- Deterministic errors (`ValueError`, `LookupError`, `FileNotFoundError`, `TypeError`, `MemoryError`, `ResourceConflictError`) are wrapped in `bullmq.UnrecoverableError` → no retry; the server re-raises the original exception.
+- Deterministic errors (`ValueError`, `LookupError`, `FileNotFoundError`, `TypeError`, `MemoryError`, `ResourceConflictError`) are wrapped in `bullmq.UnrecoverableError` → no retry; the server re-raises the original exception (`MemoryError` maps to HTTP `507 Insufficient Storage` on schema mapping <!-- [26-12-26] ISS-082 -->).
 - `enqueue_and_wait` timeout: if the job has not started (`waiting` / `delayed` / `prioritized` / `waiting-children`) the server removes it and returns `504` (`cancelled=True`); if it is running, the job continues and the server returns `504` (`cancelled=False`, with `job_id`).
 
 ## 5. Storage key layout

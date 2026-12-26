@@ -55,6 +55,7 @@ def get_remote_provider_registry(
             timeout_seconds=settings.modal_timeout_seconds,
             file_storage=storage,
             s3_public_endpoint_url=settings.s3_public_endpoint_url or settings.s3_endpoint_url or "",
+            allow_cpu_fallback=settings.modal_allow_cpu_fallback,
         )
     )
     return registry
@@ -120,6 +121,7 @@ def _assemble_training_service(
         provider_registry=provider_registry,
         compute_policy=compute_policy,
         remote_timeout_seconds=settings.modal_timeout_seconds,
+        async_remote_submit=settings.remote_poller_enabled,
     )
     executor = TrainingRunExecutor(
         file_storage=storage,

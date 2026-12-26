@@ -95,14 +95,15 @@ class RoutingTrainingDispatcher(ITrainingRunDispatcher):
 			metadata=dict(metadata or {}),
 		)
 
-	def dispatch_remote(
+	def stage_remote_job_spec(
 		self,
 		payload: TrainingRunPayload,
 		provider_id: str,
 		resource_tier: str = "cpu",
 		runtime_profile: str = "tabular-sklearn",
 		metadata: Optional[Dict[str, object]] = None,
-	) -> str:
+	) -> tuple[RemoteTrainingJobSpec, str]:
+		"""Build and persist RemoteTrainingJobSpec JSON with presigned URLs without calling provider.submit()."""
 		provider = self.provider_registry.get(provider_id)
 		if provider is None:
 			raise ValueError(f"Remote compute provider '{provider_id}' is not registered.")
@@ -129,6 +130,25 @@ class RoutingTrainingDispatcher(ITrainingRunDispatcher):
 			)
 		job_spec.metadata["spec_get_url"] = spec_get_url
 		job_spec.metadata["spec_storage_path"] = spec_path
+		return job_spec, spec_path
+
+	def dispatch_remote(
+		self,
+		payload: TrainingRunPayload,
+		provider_id: str,
+		resource_tier: str = "cpu",
+		runtime_profile: str = "tabular-sklearn",
+		metadata: Optional[Dict[str, object]] = None,
+	) -> str:
+		job_spec, _spec_path = self.stage_remote_job_spec(
+			payload=payload,
+			provider_id=provider_id,
+			resource_tier=resource_tier,
+			runtime_profile=runtime_profile,
+			metadata=metadata,
+		)
+		provider = self.provider_registry.get(provider_id)
+		assert provider is not None
 		return provider.submit(job_spec)
 
 	def dispatch_run(self, payload: TrainingRunPayload) -> None:

@@ -35,9 +35,11 @@ from usfds_core.domain.schemas.system_metadata import (
 	resolve_canonical_column,
 )
 from usfds_core.services.inference.decision_engine import DecisionEngine
+from usfds_core.services.inference.decision_engine.hybrid_policies import _ENTITY_TYPE_CANONICAL_LOOKUP
 from usfds_core.services.inference.scoring_service import ModelScorer
 from usfds_core.services.inference.workspace import InferenceWorkspace
 from usfds_core.services.rule_engine.executor import JsonLogicEvaluator, RuleExecutor, _to_json_primitive
+from usfds_core.services.rule_engine.sql_compiler import _STRIPPED_PREFIXES
 from usfds_core.services.sandbox_env import build_sanitized_subprocess_env
 from usfds_core.services.training.models.deep.frame_models import FRAME_MODEL_ARTIFACT_FORMAT, validate_probabilities
 from usfds_core.services.training.plugins.register import extract_zip_bytes_to_directory
@@ -620,8 +622,6 @@ class BatchInferenceExecutor:
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """Evaluates blacklist pre-screening, multi-model Layer 1 aggregation, weighted JsonLogic rules, and Layer 3 fusion."""
         total_records = len(enriched_df)
-        raw_records = raw_df.to_dict(orient="records")
-        enriched_records = enriched_df.to_dict(orient="records")
 
         amount_col: Optional[str] = None
         for cand in ("amount", "tx_amount", "transaction_amount", "amt", "Amount"):
@@ -667,6 +667,71 @@ class BatchInferenceExecutor:
                 ml_decision_threshold=float(threshold) if has_model else None,
             )
 
+        needed_cols: set[str] = {"event_id"}
+        if id_col:
+            needed_cols.add(str(id_col))
+        if amount_col:
+            needed_cols.add(str(amount_col))
+        needed_lower_cols: set[str] = set()
+        needs_all_cols = False
+
+        if use_rules and active_rules:
+            def _walk_vars(node: Any) -> None:
+                nonlocal needs_all_cols
+                if needs_all_cols:
+                    return
+                if isinstance(node, dict):
+                    for k, v in node.items():
+                        if k == "var":
+                            raw_var = v[0] if isinstance(v, list) and v else v
+                            if not isinstance(raw_var, str) or not raw_var.strip():
+                                needs_all_cols = True
+                                return
+                            var_s = raw_var.strip()
+                            needed_cols.add(var_s)
+                            stripped = var_s
+                            for prefix in _STRIPPED_PREFIXES:
+                                if stripped.startswith(prefix):
+                                    stripped = stripped[len(prefix):]
+                                    break
+                            needed_cols.add(stripped)
+                            if "." in stripped:
+                                needed_cols.add(stripped.split(".", 1)[0])
+                        else:
+                            _walk_vars(v)
+                elif isinstance(node, list):
+                    for item in node:
+                        _walk_vars(item)
+
+            for r in active_rules:
+                _walk_vars(r.condition or {})
+
+        if effective_policy.use_blacklist and blacklist_entries:
+            for entry in blacklist_entries:
+                etype = str(entry.entity_type or "").strip().upper()
+                if not etype:
+                    continue
+                canonical_key, aliases = _ENTITY_TYPE_CANONICAL_LOOKUP.get(
+                    etype, (etype.lower(), (etype.lower(),))
+                )
+                needed_lower_cols.add(canonical_key.lower())
+                for alias in aliases:
+                    needed_lower_cols.add(str(alias).lower())
+                for alias in DEFAULT_SYSTEM_COLUMN_ALIASES.get(canonical_key, ()):
+                    needed_lower_cols.add(str(alias).lower())
+
+        raw_col_lists: list[Tuple[str, list[Any]]] = [
+            (str(col), raw_df.iloc[:, pos].tolist())
+            for pos, col in enumerate(raw_df.columns)
+            if needs_all_cols or str(col) in needed_cols or str(col).lower() in needed_lower_cols
+        ]
+        enr_col_lists: list[Tuple[str, list[Any]]] = [
+            (str(col), enriched_df.iloc[:, pos].tolist())
+            for pos, col in enumerate(enriched_df.columns)
+            if needs_all_cols or str(col) in needed_cols or str(col).lower() in needed_lower_cols
+        ]
+        raw_len = len(raw_df)
+
         engine = DecisionEngine(
             policy=effective_policy,
             active_rules=active_rules if use_rules else (),
@@ -677,7 +742,6 @@ class BatchInferenceExecutor:
         ensemble_scores_col: list[float] = []
         triggered_rules_col: list[str] = []
         triggered_details_col: list[str] = []
-        raw_attributes_col: list[str] = []
         rule_action_col: list[str] = []
         final_action_col: list[str] = []
         is_flagged_col: list[int] = []
@@ -686,6 +750,7 @@ class BatchInferenceExecutor:
         unified_risk_score_col: list[float] = []
         watchlist_hit_col: list[Optional[str]] = []
         decision_trace_col: list[str] = []
+        flagged_indices: list[int] = []
 
         reject_count = 0
         review_count = 0
@@ -694,13 +759,13 @@ class BatchInferenceExecutor:
         amount_at_risk = 0.0
 
         for idx in range(total_records):
-            raw_row = raw_records[idx] if idx < len(raw_records) else {}
-            enr_row = enriched_records[idx]
-
-            clean_raw: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in raw_row.items()}
-            clean_enr: Dict[str, Any] = {str(k): _to_json_primitive(v) for k, v in enr_row.items()}
+            clean_raw: Dict[str, Any] = (
+                {k: _to_json_primitive(vals[idx]) for k, vals in raw_col_lists}
+                if idx < raw_len
+                else {}
+            )
+            clean_enr: Dict[str, Any] = {k: _to_json_primitive(vals[idx]) for k, vals in enr_col_lists}
             merged_features = {**clean_raw, **clean_enr}
-            raw_attributes_col.append(json.dumps(clean_raw, default=str, allow_nan=False))
 
             tx_id = str(
                 merged_features.get(id_col)
@@ -738,15 +803,23 @@ class BatchInferenceExecutor:
                 watchlist_hit_count += 1
 
             flagged = 1 if row_res.final_action in ("REJECT", "REVIEW") else 0
-            if flagged and amount_col and merged_features.get(amount_col) is not None:
-                try:
-                    amount_at_risk += float(merged_features[amount_col])
-                except (ValueError, TypeError):
-                    pass
+            if flagged:
+                flagged_indices.append(idx)
+                if amount_col and merged_features.get(amount_col) is not None:
+                    try:
+                        amount_at_risk += float(merged_features[amount_col])
+                    except (ValueError, TypeError):
+                        pass
 
             ensemble_scores_col.append(row_res.model_score)
-            triggered_rules_col.append(json.dumps(row_res.triggered_rule_codes))
-            triggered_details_col.append(json.dumps(row_res.triggered_rule_details, default=str))
+            triggered_rules_col.append(
+                json.dumps(row_res.triggered_rule_codes) if row_res.triggered_rule_codes else "[]"
+            )
+            triggered_details_col.append(
+                json.dumps(row_res.triggered_rule_details, default=str)
+                if row_res.triggered_rule_details
+                else "[]"
+            )
             rule_action_col.append(row_res.rule_action)
             final_action_col.append(row_res.final_action)
             is_flagged_col.append(flagged)
@@ -764,26 +837,70 @@ class BatchInferenceExecutor:
             )
             decision_trace_col.append(json.dumps(row_res.decision_trace, default=str))
 
-        result_df = enriched_df.copy()
-        for col in raw_df.columns:
-            if col not in result_df.columns:
-                result_df[col] = raw_df[col].values
+        raw_attributes_col: list[Optional[str]] = [None] * total_records
+        if flagged_indices and len(flagged_indices) * len(raw_df.columns) <= 2_000_000:
+            valid_flagged = [i for i in flagged_indices if i < raw_len]
+            if valid_flagged:
+                flagged_raw_sub = raw_df.iloc[valid_flagged]
+                flagged_raw_lists = [
+                    (str(col), flagged_raw_sub.iloc[:, pos].tolist())
+                    for pos, col in enumerate(flagged_raw_sub.columns)
+                ]
+                for out_pos, row_idx in enumerate(valid_flagged):
+                    row_attr = {k: _to_json_primitive(vals[out_pos]) for k, vals in flagged_raw_lists}
+                    raw_attributes_col[row_idx] = json.dumps(row_attr, default=str, allow_nan=False)
+
+        decision_col_names = {
+            "model_score",
+            "fraud_probability",
+            "triggered_rules",
+            "triggered_rule_details",
+            "raw_attributes",
+            "rule_action",
+            "final_action",
+            "is_flagged",
+            "prediction",
+            "model_scores_breakdown",
+            "rule_risk_score",
+            "unified_risk_score",
+            "watchlist_hit",
+            "decision_trace",
+        }
+        base_drop = [c for c in enriched_df.columns if c in decision_col_names]
+        base_enr = enriched_df.drop(columns=base_drop) if base_drop else enriched_df
+        enr_col_set = set(enriched_df.columns)
+        missing_raw_positions = [
+            pos for pos, col in enumerate(raw_df.columns)
+            if col not in enr_col_set and col not in decision_col_names
+        ]
 
         ensemble_arr = np.asarray(ensemble_scores_col, dtype=float)
-        result_df["model_score"] = np.round(ensemble_arr, 6)
-        result_df["fraud_probability"] = np.round(ensemble_arr, 6)
-        result_df["triggered_rules"] = triggered_rules_col
-        result_df["triggered_rule_details"] = triggered_details_col
-        result_df["raw_attributes"] = raw_attributes_col
-        result_df["rule_action"] = rule_action_col
-        result_df["final_action"] = final_action_col
-        result_df["is_flagged"] = is_flagged_col
-        result_df["prediction"] = is_flagged_col
-        result_df["model_scores_breakdown"] = model_breakdown_col
-        result_df["rule_risk_score"] = np.asarray(rule_risk_score_col, dtype=float)
-        result_df["unified_risk_score"] = np.asarray(unified_risk_score_col, dtype=float)
-        result_df["watchlist_hit"] = pd.Series(watchlist_hit_col, dtype=object)
-        result_df["decision_trace"] = decision_trace_col
+        decision_df = pd.DataFrame(
+            {
+                "model_score": np.round(ensemble_arr, 6),
+                "fraud_probability": np.round(ensemble_arr, 6),
+                "triggered_rules": triggered_rules_col,
+                "triggered_rule_details": triggered_details_col,
+                "raw_attributes": pd.Series(raw_attributes_col, index=enriched_df.index, dtype=object),
+                "rule_action": rule_action_col,
+                "final_action": final_action_col,
+                "is_flagged": is_flagged_col,
+                "prediction": is_flagged_col,
+                "model_scores_breakdown": model_breakdown_col,
+                "rule_risk_score": np.asarray(rule_risk_score_col, dtype=float),
+                "unified_risk_score": np.asarray(unified_risk_score_col, dtype=float),
+                "watchlist_hit": pd.Series(watchlist_hit_col, index=enriched_df.index, dtype=object),
+                "decision_trace": decision_trace_col,
+            },
+            index=enriched_df.index,
+        )
+        frames = [base_enr]
+        if missing_raw_positions:
+            missing_raw_df = raw_df.iloc[:, missing_raw_positions].copy()
+            missing_raw_df.index = enriched_df.index
+            frames.append(missing_raw_df)
+        frames.append(decision_df)
+        result_df = pd.concat(frames, axis=1)
 
         bins = np.linspace(0.0, 1.0, 11)
         clipped_scores = np.clip(ensemble_arr, 0.0, 1.0)
@@ -966,6 +1083,7 @@ class BatchInferenceExecutor:
                 if model_specs
                 else np.zeros(len(rule_fe_df), dtype=float)
             )
+            fe_cache.clear()
 
             # 5. Evaluate Blacklist + Layer 1 Multi-Model + Layer 2 Rules + Layer 3 Hybrid Policy
             result_df, summary_metrics = self._evaluate_hybrid_decisions(
@@ -986,10 +1104,14 @@ class BatchInferenceExecutor:
             # 6. Write predictions to workspace
             result_df.to_parquet(workspace.output_predictions_path, index=False)
 
-            # 7. Persist results to storage
-            with open(workspace.output_predictions_path, "rb") as pf:
-                output_bytes = pf.read()
-            self.file_storage.save_bytes(payload.output_storage_path, output_bytes)
+            # 7. Persist results to storage (stream from disk when supported to avoid duplicating bytes in RAM)
+            upload_fn = getattr(self.file_storage, "upload_file", None)
+            if callable(upload_fn):
+                upload_fn(workspace.output_predictions_path, payload.output_storage_path)
+            else:
+                with open(workspace.output_predictions_path, "rb") as pf:
+                    output_bytes = pf.read()
+                self.file_storage.save_bytes(payload.output_storage_path, output_bytes)
 
             warehouse_facts_written = False
             warehouse_fact_path = payload.warehouse_fact_path

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { apiClient } from '@/api/client';
 import { API, server } from '@/test/server';
 import { renderWithProviders } from '@/test/renderWithProviders';
 import type { Case, Workbench } from '@/types/investigation';
@@ -646,5 +647,63 @@ describe('NetworkGraphExplorer & Investigation network integration (ISS-041 / SU
 		await waitFor(() => {
 			expect(requestedSeeds).toContainEqual({ type: 'DEVICE_ID', value: 'DEV-HUB' });
 		});
+	});
+
+	it('respects ?days=3650 URL param without duplicate days=90 fetch and passes AbortSignal', async () => {
+		const requestedDays: string[] = [];
+		const getSpy = vi.spyOn(apiClient, 'get');
+
+		server.use(
+			http.get(`${API}/v1/network/engine-status`, () => HttpResponse.json({ success: true, data: LADYBUG_ENGINE_STATUS })),
+			http.get(`${API}/v1/network/hubs`, ({ request }) => {
+				const url = new URL(request.url);
+				requestedDays.push(`hubs:${url.searchParams.get('days')}`);
+				return HttpResponse.json({ success: true, data: { ...HUBS_PAYLOAD, days: Number(url.searchParams.get('days')) } });
+			}),
+			http.get(`${API}/v1/network/subgraph`, ({ request }) => {
+				const url = new URL(request.url);
+				requestedDays.push(`subgraph:${url.searchParams.get('days')}`);
+				return HttpResponse.json({ success: true, data: { ...SUBGRAPH_PAYLOAD, days: Number(url.searchParams.get('days')) } });
+			}),
+			http.get(`${API}/v1/projects`, () =>
+				HttpResponse.json({
+					success: true,
+					data: {
+						items: [{ project_id: PROJECT_ID, project_name: 'Net Test', status: 'ACTIVE', created_at: '2026-11-01T00:00:00Z' }],
+						nextCursor: null,
+					},
+				})
+			),
+			http.get(`${API}/v1/projects/${PROJECT_ID}`, () =>
+				HttpResponse.json({
+					success: true,
+					data: { project_id: PROJECT_ID, project_name: 'Net Test', status: 'ACTIVE', created_at: '2026-11-01T00:00:00Z' },
+				})
+			)
+		);
+
+		try {
+			renderWithProviders(
+				<Routes>
+					<Route path="/investigation/*" element={<InvestigationModule />} />
+				</Routes>,
+				{
+					initialEntries: [`/investigation/network?seed_type=USER_ID&seed_value=U-1&days=3650`],
+				}
+			);
+
+			await waitFor(() => {
+				expect(requestedDays).toContain('hubs:3650');
+				expect(requestedDays).toContain('subgraph:3650');
+			});
+			expect(requestedDays).not.toContain('hubs:90');
+			expect(requestedDays).not.toContain('subgraph:90');
+			const hubsCall = getSpy.mock.calls.find(([url]) => url === '/v1/network/hubs');
+			const subgraphCall = getSpy.mock.calls.find(([url]) => url === '/v1/network/subgraph');
+			expect(hubsCall?.[2]).toEqual(expect.objectContaining({ timeout: 60000, signal: expect.any(AbortSignal) }));
+			expect(subgraphCall?.[2]).toEqual(expect.objectContaining({ timeout: 60000, signal: expect.any(AbortSignal) }));
+		} finally {
+			getSpy.mockRestore();
+		}
 	});
 });

@@ -165,12 +165,13 @@ class TabularEncoder:
 		missing = [c for c in self.num_cols + self.cat_cols if c not in df.columns]
 		if missing:
 			raise ValueError(f"Dữ liệu chấm điểm thiếu cột đặc trưng mô hình cần: {missing}")
-		out = pd.DataFrame(index=df.index)
-		for col in self.num_cols:
-			out[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
+		cols_dict: Dict[str, Any] = {
+			col: pd.to_numeric(df[col], errors="coerce").astype("float64")
+			for col in self.num_cols
+		}
 		for col in self.cat_cols:
-			out[col] = df[col]
-		return out
+			cols_dict[col] = df[col]
+		return pd.DataFrame(cols_dict, index=df.index)
 
 	def _fit_core(
 		self,

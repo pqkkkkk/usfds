@@ -458,7 +458,7 @@ class SchemaMappingExecutor:
 		quality_report: Optional[DataQualityReport] = None
 
 		with self.file_storage.open_local_path(source_path) as local_path:
-			conn = create_utc_bounded_duckdb_connection()
+			conn = create_utc_bounded_duckdb_connection(preserve_insertion_order=False)
 			try:
 				_, raw_types = register_file_view(
 					conn,
@@ -638,6 +638,13 @@ class SchemaMappingExecutor:
 					finally:
 						conn.execute('DROP VIEW IF EXISTS "mapped_out"')
 					self.file_storage.upload_file(tmp_mapped, storage_path)
+			except Exception as exc:
+				if type(exc).__name__ == "OutOfMemoryException" or "OutOfMemoryException" in str(exc):
+					raise MemoryError(
+						"DuckDB hết bộ nhớ (OOM) khi ánh xạ schema trên tập dữ liệu nhiều cột. "
+						"Hãy tăng USFDS_DUCKDB_MEMORY_LIMIT (mặc định 2GB) hoặc giảm số cột tùy chọn giữ lại."
+					) from exc
+				raise
 			finally:
 				conn.close()
 

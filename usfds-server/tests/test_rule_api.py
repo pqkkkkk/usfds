@@ -426,4 +426,67 @@ def test_rule_backtest_router_maps_404_400_500_accurately(monkeypatch, server_se
             assert expected_substr in res.text
 
 
+def test_rule_create_accepts_enriched_feature_and_hints_on_bare_name(server_settings):
+    """ISS-084: POST /api/v1/rules rejects bare 'is_night' with 400 hinting 'enriched.is_night', and accepts 'enriched.is_night' (201)."""
+    from usfds_core.domain.entities.enums import LogicalDataType
+    from usfds_core.domain.entities.system import Project
+    from usfds_infra.database import SqliteProjectRepository, SqlUserRepository
+    from usfds_server import dependencies
+
+    with TestClient(app) as client:
+        project_uuid = uuid4()
+        with dependencies._session_factory() as session:
+            admin_id = SqlUserRepository(session).get_by_username("admin").user_id
+            SqliteProjectRepository(session).save(
+                Project(
+                    project_id=project_uuid,
+                    user_id=admin_id,
+                    project_name="Rule Enriched Prefix Hint",
+                    base_dataset_id=uuid4(),
+                    raw_schema={
+                        "columns": {
+                            "amount": {
+                                "name": "amount",
+                                "logical_type": LogicalDataType.NUMERIC.value,
+                                "physical_dtype": "float64",
+                                "nullable": False,
+                                "sample_values": [100.0],
+                            },
+                        },
+                        "column_count": 1,
+                        "row_count_first_dataset": 10,
+                    },
+                )
+            )
+            session.commit()
+
+        bare_res = client.post(
+            "/api/v1/rules",
+            json={
+                "project_id": str(project_uuid),
+                "rule_code": "R_BARE_NIGHT",
+                "name": "Bare Night Rule",
+                "condition": {"==": [{"var": "is_night"}, 1]},
+                "action": "REVIEW",
+                "status": "ACTIVE",
+            },
+        )
+        assert bare_res.status_code == 400, bare_res.text
+        assert "enriched.is_night" in bare_res.text
+
+        prefixed_res = client.post(
+            "/api/v1/rules",
+            json={
+                "project_id": str(project_uuid),
+                "rule_code": "R_ENRICHED_NIGHT",
+                "name": "Enriched Night Rule",
+                "condition": {"==": [{"var": "enriched.is_night"}, 1]},
+                "action": "REVIEW",
+                "status": "ACTIVE",
+            },
+        )
+        assert prefixed_res.status_code == 201, prefixed_res.text
+
+
+
 

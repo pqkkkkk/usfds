@@ -654,3 +654,73 @@ def test_detection_completion_triggers_non_blocking_graph_sync_in_queue_mode(cli
 				assert sync_rec.nodes_synced >= 2
 				assert sync_rec.edges_synced >= 1
 
+
+def test_network_graph_router_releases_oltp_session_before_graph_query(client, server_session_factory):
+	"""ISS-089 / INV-008: network_graph_router closes/releases the OLTP DB transaction before entering graph_service."""
+	from usfds_server.dependencies import get_db
+	from usfds_server.providers.graph import get_network_graph_service
+
+	project_id = uuid4()
+	with server_session_factory() as session:
+		actor_id = SqlUserRepository(session).get_by_username("admin").user_id
+		_seed_network_project(session, get_storage(), actor_id, project_id, name="SessionReleaseProj")
+		session.commit()
+
+	observed_sessions: list = []
+	observed_in_tx: list[tuple[str, bool]] = []
+
+	def _spy_get_db():
+		session = server_session_factory()
+		observed_sessions.append(session)
+		try:
+			yield session
+			if session.is_active:
+				session.commit()
+		except Exception:
+			if session.is_active:
+				session.rollback()
+			raise
+		finally:
+			session.close()
+
+	class _SpyEngine:
+		requires_sync = True
+
+	class _SpyGraphService:
+		engine = _SpyEngine()
+
+		def list_hubs(self, *args, **kwargs):
+			observed_in_tx.append(("hubs", observed_sessions[-1].in_transaction()))
+			return {"available": True, "hubs": [], "total_nodes": 0, "total_edges": 0, "days": kwargs.get("days", 90)}
+
+		def get_subgraph(self, *args, **kwargs):
+			observed_in_tx.append(("subgraph", observed_sessions[-1].in_transaction()))
+			return {
+				"available": True,
+				"seed_node_id": "USER_ID:U-BLK",
+				"hops": kwargs.get("hops", 2),
+				"days": kwargs.get("days", 90),
+				"nodes": [],
+				"edges": [],
+				"patterns": [],
+			}
+
+	app.dependency_overrides[get_db] = _spy_get_db
+	app.dependency_overrides[get_network_graph_service] = lambda: _SpyGraphService()
+	try:
+		r_hubs = client.get("/api/v1/network/hubs", params={"project_id": str(project_id), "days": 90})
+		assert r_hubs.status_code == 200, r_hubs.text
+		r_sub = client.get(
+			"/api/v1/network/subgraph",
+			params={"project_id": str(project_id), "seed_type": "USER_ID", "seed_value": "U-BLK", "days": 3650},
+		)
+		assert r_sub.status_code == 200, r_sub.text
+	finally:
+		app.dependency_overrides.pop(get_db, None)
+		app.dependency_overrides.pop(get_network_graph_service, None)
+
+	assert observed_in_tx == [("hubs", False), ("subgraph", False)], (
+		f"Expected OLTP transaction to be released before graph_service calls, got {observed_in_tx}"
+	)
+
+

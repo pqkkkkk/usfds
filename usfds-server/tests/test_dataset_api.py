@@ -881,3 +881,120 @@ def test_fe_endpoint_forwards_mapped_artifact_id_to_service(client_queue_mode, s
 	assert fe_bad.status_code == 400
 
 
+def test_archive_dataset_with_completed_training_run_succeeds_without_json_distinct(client, server_session_factory):
+	"""ISS-090 / INV-011: Archiving a dataset with a completed TrainingRun succeeds (200) and RUNNING blocks (409)."""
+	from usfds_core.domain.entities.dataset import Dataset, DatasetArtifact
+	from usfds_core.domain.entities.enums import ExecutionType, PipelineStage, TrainingRunStatus
+	from usfds_core.domain.entities.model import Model, TrainingRun
+	from usfds_infra.database import (
+		SqliteDatasetArtifactRepository,
+		SqliteDatasetRepository,
+		SqliteModelRepository,
+		SqliteTrainingRunRepository,
+		session_scope,
+	)
+
+	dataset_id = uuid4()
+	artifact_id = uuid4()
+	with session_scope(server_session_factory) as session:
+		user_id, project_id = _seed_admin_project(session)
+		SqliteDatasetRepository(session).save(
+			Dataset(dataset_id=dataset_id, project_id=project_id, user_id=user_id, dataset_name="ds_archive_090")
+		)
+		SqliteDatasetArtifactRepository(session).save(
+			DatasetArtifact(
+				artifact_id=artifact_id,
+				dataset_id=dataset_id,
+				pipeline_stage=PipelineStage.RAW,
+				storage_path=f"datasets/{dataset_id}/raw/data.parquet",
+			)
+		)
+		model = SqliteModelRepository(session).save(
+			Model(project_id=project_id, user_id=user_id, model_name="m_090", execution_type=ExecutionType.BUILTIN)
+		)
+		run = SqliteTrainingRunRepository(session).save(
+			TrainingRun(
+				project_id=project_id,
+				user_id=user_id,
+				model_id=model.model_id,
+				run_name="run_090",
+				status=TrainingRunStatus.RUNNING,
+			)
+		)
+		SqliteTrainingRunRepository(session).link_dataset(run.run_id, artifact_id)
+
+	res_conflict = client.post(f"/api/v1/datasets/{dataset_id}/archive", params={"project_id": str(project_id)})
+	assert res_conflict.status_code == 409, res_conflict.text
+
+	with session_scope(server_session_factory) as session:
+		repo = SqliteTrainingRunRepository(session)
+		loaded = repo.get_by_id(run.run_id)
+		loaded.status = TrainingRunStatus.COMPLETED
+		repo.save(loaded)
+
+	res_ok = client.post(f"/api/v1/datasets/{dataset_id}/archive", params={"project_id": str(project_id)})
+	assert res_ok.status_code == 200, res_ok.text
+	assert res_ok.json()["data"]["status"] == "ARCHIVED"
+
+
+def test_schema_mapping_disables_preserve_insertion_order_and_maps_oom_to_507(
+	client, client_queue_mode, server_settings, monkeypatch
+):
+	"""ISS-082: SchemaMappingExecutor disables preserve_insertion_order and dataset_router maps OOM to HTTP 507 (sync & queue)."""
+	from usfds_core.services.data_management import executor as dm_executor
+
+	captured_kwargs: list[dict] = []
+	real_factory = dm_executor.create_utc_bounded_duckdb_connection
+
+	def _spy_oom(*args, **kwargs):
+		captured_kwargs.append(dict(kwargs))
+		raise MemoryError(
+			"DuckDB hết bộ nhớ (OOM) khi ánh xạ schema trên tập dữ liệu nhiều cột. "
+			"Hãy tăng USFDS_DUCKDB_MEMORY_LIMIT (mặc định 2GB) hoặc giảm số cột tùy chọn giữ lại."
+		)
+
+	for label, active_client in (("sync", client), ("queue", client_queue_mode)):
+		captured_kwargs.clear()
+		monkeypatch.setattr(dm_executor, "create_utc_bounded_duckdb_connection", real_factory)
+
+		proj_res = active_client.post("/api/v1/projects", json={"project_name": f"OOM Proj {label}"})
+		assert proj_res.status_code == 201, proj_res.text
+		project_id = proj_res.json()["data"]["project_id"]
+
+		csv_path = Path(server_settings.storage_dir) / f"oom_{label}.csv"
+		csv_path.parent.mkdir(parents=True, exist_ok=True)
+		pd.DataFrame(
+			{
+				"tx_id": ["T1", "T2"],
+				"tx_time": ["2026-01-01 10:00:00", "2026-01-01 10:01:00"],
+				"tx_amount": [10.0, 20.0],
+				"cust_id": ["U1", "U2"],
+				"is_fraud": [0, 1],
+			}
+		).to_csv(csv_path, index=False)
+
+		imp_res = active_client.post(
+			"/api/v1/datasets/import",
+			json={"file_path": str(csv_path), "dataset_name": f"ds_oom_{label}", "project_id": project_id},
+		)
+		assert imp_res.status_code == 201, imp_res.text
+		ds_id = imp_res.json()["data"]["dataset"]["dataset_id"]
+
+		monkeypatch.setattr(dm_executor, "create_utc_bounded_duckdb_connection", _spy_oom)
+		map_res = active_client.post(
+			f"/api/v1/datasets/{ds_id}/schema-mapping",
+			json={
+				"event_id_column": "tx_id",
+				"time_column": "tx_time",
+				"amount_column": "tx_amount",
+				"user_id_column": "cust_id",
+				"target_column": "is_fraud",
+				"optional_columns": {},
+			},
+		)
+		assert captured_kwargs and captured_kwargs[-1].get("preserve_insertion_order") is False
+		assert map_res.status_code == 507, f"[{label}] expected 507, got {map_res.status_code}: {map_res.text}"
+		assert "USFDS_DUCKDB_MEMORY_LIMIT" in map_res.text
+
+
+
